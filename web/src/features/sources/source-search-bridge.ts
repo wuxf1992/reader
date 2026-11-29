@@ -92,10 +92,7 @@ export function classifySources(
   return classified;
 }
 
-export function sourcesForMediaScope(
-  sources: readonly BridgeSource[],
-  scope: MediaChannel | 'all',
-): BridgeSource[] {
+export function sourcesForMediaScope(sources: readonly BridgeSource[], scope: MediaChannel | 'all'): BridgeSource[] {
   if (scope === 'video') return sources.filter((item) => item.channel === 'video');
   if (scope === 'audiobook') return sources.filter((item) => item.channel === 'audiobook');
   if (scope === 'music') return sources.filter((item) => item.channel === 'music');
@@ -108,11 +105,7 @@ export function sourcesForBookShelf(sources: readonly BridgeSource[]): BridgeSou
 }
 
 export function sourceManageLink(item: BridgeSource): string {
-  const pageId = item.pageId ?? item.source.descriptor?.extensions?.pages?.[0]?.id;
-  if (pageId) {
-    return `/sources/${encodeURIComponent(item.source.id)}/${encodeURIComponent(pageId)}`;
-  }
-  return '/sources?tab=sources';
+  return `/sources?tab=sources&manageSource=${encodeURIComponent(item.source.id)}`;
 }
 
 /** Where a source's categories are browsed without a keyword. */

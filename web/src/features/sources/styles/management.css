@@ -14,12 +14,14 @@
   max-width: 32rem;
 }
 
-.source-manager-content .sources-body {
+.source-manager .source-manager-content .sources-body {
   overflow: visible;
+  width: 100%;
   padding: 0;
 }
 
-.source-manager-content .extension-toolbar {
+.source-manager .source-manager-content .extension-toolbar {
+  width: 100%;
   padding: 0;
 }
 
@@ -31,4 +33,18 @@
 
 .extension-toolbar > .extension-tabs {
   flex: 1;
+}
+
+.source-manager form[data-form-id$="-filter"] label {
+  flex: 1 1 8rem;
+  margin: 0;
+}
+
+.source-manager form[data-form-id$="-filter"] label[data-field-type="text"] {
+  flex-basis: 16rem;
+}
+
+.source-manager .source-description {
+  max-height: none;
+  line-height: 1.6;
 }

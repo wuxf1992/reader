@@ -43,13 +43,13 @@ export function SourceManagement({
                     next.set('manageSource', id);
                     return next;
                   },
-                  { replace: true },
+                  { replace: true, state: location.state },
                 );
               }}
             >
               {sources.map((source) => (
                 <option key={source.id} value={source.id}>
-                  {source.name}
+                  {source.name.replace('（多源搜索）', '')}
                   {source.isDefault ? '（默认）' : !source.enabled ? '（已暂停）' : ''}
                 </option>
               ))}

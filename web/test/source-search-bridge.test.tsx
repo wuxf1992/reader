@@ -710,7 +710,7 @@ describe('music, browsing and original-site entries', () => {
     expect([...bar.querySelectorAll('a')].map((link) => link.getAttribute('href'))).toEqual([
       '/media/search?scope=video',
       '/sources/video-1/media-sources?tab=discover',
-      '/sources/video-1/media-sources',
+      '/sources?tab=sources&manageSource=video-1',
     ]);
   });
 
@@ -854,14 +854,18 @@ describe('music, browsing and original-site entries', () => {
         <LocationProbe />
         <Routes>
           <Route path="/media/:channel/:category?" element={<MediaCatalogPage />} />
-          <Route path="/sources/:sourceId/:pageId" element={<SourceExtensionPage />} />
+          <Route path="/sources" element={<SourcesPage />} />
         </Routes>
       </>,
       runtime,
       '/media/video',
     );
-    await vi.waitFor(() => expect(root.querySelector('a[href="/sources/video-1/media-sources"]')).not.toBeNull());
-    await act(async () => root.querySelector<HTMLAnchorElement>('a[href="/sources/video-1/media-sources"]')!.click());
+    await vi.waitFor(() =>
+      expect(root.querySelector('a[href="/sources?tab=sources&manageSource=video-1"]')).not.toBeNull(),
+    );
+    await act(async () =>
+      root.querySelector<HTMLAnchorElement>('a[href="/sources?tab=sources&manageSource=video-1"]')!.click(),
+    );
     await vi.waitFor(() => expect(root.querySelector('a[aria-label="返回"]')).not.toBeNull());
     await act(async () => root.querySelector<HTMLAnchorElement>('a[aria-label="返回"]')!.click());
     await vi.waitFor(() => expect(root.querySelector('[data-testid="loc"]')?.textContent).toBe('/media/video'));

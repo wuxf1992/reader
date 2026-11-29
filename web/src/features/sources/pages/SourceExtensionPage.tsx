@@ -169,6 +169,7 @@ function FormView({
 }) {
   return (
     <form
+      data-form-id={form.id}
       className={form.layout === 'inline' ? 'extension-form-inline' : undefined}
       onSubmit={(event) => {
         event.preventDefault();
@@ -445,6 +446,7 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
       if (payload !== undefined) request.values = payload;
       const next = await action.mutateAsync(request);
       queryClient.setQueryData(queryKey, next);
+      if (next.activeTab && next.activeTab !== activeTab) setValues({});
       if (next.activeTab) setActiveTab(next.activeTab);
       if (submittedForm?.selectionOnly) setSelected(new Set());
       if (submittedKey)
