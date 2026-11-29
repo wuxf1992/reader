@@ -20,7 +20,7 @@ import type { ExtensionField, SourceEntry, SourcePage } from '../../../api/sourc
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
 import { useAuthStore } from '../../../shared/stores/auth.store.ts';
-import { useSources, useSourceTypes } from '../hooks/sourceQueries.ts';
+import { useSources } from '../hooks/sourceQueries.ts';
 import { SearchableSelect } from '../../../ui/searchable-select.tsx';
 import {
   mergePages,
@@ -31,6 +31,7 @@ import {
 } from '../../../ui/source-results.ts';
 import { SourceBookDetails } from '../components/SourceBookDetails.tsx';
 import { CatalogFeedback } from '../../../ui/catalog-feedback.tsx';
+import { SourceManagement } from '../components/SourceManagement.tsx';
 import { PluginManager } from '../components/PluginManager.tsx';
 import { newId } from '../../../core/id.ts';
 
@@ -49,7 +50,6 @@ export function SourcesPage() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const pluginsPath = location.pathname === '/sources/plugins';
-  const here = location.pathname + location.search;
   const requested = params.get('tab') as SourceTab | null;
   const tab: SourceTab = requested && SOURCE_TABS.includes(requested) ? requested : pluginsPath ? 'plugins' : 'search';
   const setTab = (next: SourceTab) =>
@@ -84,7 +84,6 @@ export function SourcesPage() {
   const searchRun = useRef<AbortController | null>(null);
   const catalogEpoch = useRef(0);
   const sources = useSources();
-  const types = useSourceTypes();
   const subscriptions = useQuery({
     queryKey: ['subscriptions', runtime.api.baseUrl],
     queryFn: () => runtime.api.subscriptions(),
@@ -140,7 +139,6 @@ export function SourcesPage() {
   useEffect(() => {
     if (selectedSourceId && sourceId !== selectedSourceId) setSourceId(selectedSourceId);
   }, [selectedSourceId, sourceId]);
-  const sourceTypeLabel = (id: string) => types.data?.find((item) => item.id === id)?.label ?? id;
   const stopSearch = () => {
     searchRun.current?.abort();
     searchRun.current = null;
@@ -282,7 +280,7 @@ export function SourcesPage() {
   const tabList = [
     ['search', '搜书'],
     ...(exploreSources.length || tab === 'explore' ? [['explore', '浏览']] : []),
-    ['sources', '书源管理'],
+    ['sources', '来源管理'],
     ['updates', '自动追更'],
     ...(admin ? [['plugins', '插件管理']] : []),
   ] as Array<[SourceTab, string]>;
@@ -355,7 +353,7 @@ export function SourcesPage() {
                 <IconTextButton
                   className="primary source-picker-cta"
                   icon="plus"
-                  label="前往书源管理"
+                  label="前往来源管理"
                   onClick={() => setTab('sources')}
                 />
               )}
@@ -600,102 +598,18 @@ export function SourcesPage() {
         )}
         {tab === 'explore' && <SourceExplore sources={exploreSources} />}
         {tab === 'sources' && (
-          <section className="sources-card sources-list">
-            <div className="sources-list-heading">
-              <h2>
-                我的来源 <span className="source-count">{sources.data?.length ?? 0}</span>
-              </h2>
-              {admin && (
-                <Link className="button source-add" to="/sources/manage/new" state={{ returnTo: here }}>
-                  <Icon name="plus" size={16} />
-                  添加来源
-                </Link>
-              )}
-            </div>
-            {sources.isPending && <FloatingNotice message="正在加载书源…" busy />}
+          <>
+            {sources.isPending && <FloatingNotice message="正在加载来源…" busy />}
             {sources.error && <p className="notice error">{describeError(sources.error)}</p>}
-            {!sources.isPending && !sources.data?.length && (
-              <p className="muted">还没有配置书源。请添加来源或启用插件。</p>
+            {sources.isSuccess && (
+              <SourceManagement
+                sources={sources.data}
+                admin={admin}
+                busy={busy}
+                onUpdate={(id, patch) => void updateSource(id, patch)}
+              />
             )}
-            {(sources.data ?? []).map((source) => (
-              <article className="sources-row source-entry" key={source.id}>
-                <div className="source-entry-top">
-                  <div className="source-entry-info">
-                    <strong>
-                      {source.name}
-                      {source.isDefault && <span className="source-default-badge">默认</span>}
-                    </strong>
-                    <small>{source.descriptor?.label ?? sourceTypeLabel(source.sourceType)}</small>
-                    <span className={'source-state' + (source.enabled ? ' is-enabled' : '')}>
-                      {source.enabled ? '已启用' : '已暂停'}
-                    </span>
-                  </div>
-                  <div className="source-entry-actions">
-                    {admin &&
-                      source.enabled &&
-                      !source.descriptor?.capabilities.length &&
-                      source.descriptor?.extensions?.pages?.map((page) => (
-                        <Link
-                          className="button"
-                          key={page.id}
-                          to={'/sources/' + encodeURIComponent(source.id) + '/' + encodeURIComponent(page.id)}
-                          state={{ returnTo: here }}
-                        >
-                          {page.title}
-                        </Link>
-                      ))}
-                    {source.descriptor?.credentialKeys?.length ? (
-                      <Link
-                        className="button"
-                        to={'/sources/' + encodeURIComponent(source.id) + '/credentials'}
-                        state={{ returnTo: here }}
-                      >
-                        书源登录
-                      </Link>
-                    ) : null}
-                    {admin && (
-                      <ActionMenu
-                        label="管理"
-                        title={`${source.name}管理`}
-                        items={[
-                          ...(source.enabled && !source.descriptor?.capabilities.length
-                            ? []
-                            : (source.descriptor?.extensions?.pages ?? [])
-                          ).map((page) => ({
-                            label: page.title,
-                            onSelect: () =>
-                              navigate('/sources/' + encodeURIComponent(source.id) + '/' + encodeURIComponent(page.id), {
-                                state: { returnTo: here },
-                              }),
-                          })),
-                          {
-                            label: '基本设置',
-                            onSelect: () =>
-                              navigate('/sources/manage/' + encodeURIComponent(source.id), {
-                                state: { returnTo: here },
-                              }),
-                          },
-                          {
-                            label: source.isDefault ? '取消默认' : '设为默认',
-                            disabled:
-                              busy === source.id ||
-                              (!source.isDefault &&
-                                (!source.enabled || !source.descriptor?.capabilities.includes('search'))),
-                            onSelect: () => void updateSource(source.id, { isDefault: !source.isDefault }),
-                          },
-                          {
-                            label: source.enabled ? '暂停' : '启用',
-                            disabled: busy === source.id,
-                            onSelect: () => void updateSource(source.id, { enabled: !source.enabled }),
-                          },
-                        ]}
-                      />
-                    )}
-                  </div>
-                </div>
-              </article>
-            ))}
-          </section>
+          </>
         )}
         {tab === 'updates' && (
           <section className="sources-card">

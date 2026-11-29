@@ -175,7 +175,12 @@ function FormView({
         onSubmit(form, { ...values, ...(form.id === 'batch' ? { ids: [...selected] } : {}) }, formKey);
       }}
     >
-      {form.title && <h3>{form.title}</h3>}
+      {form.title && (
+        <h3>
+          {form.title}
+          {form.selectionOnly ? ` · 已选 ${selected.size} 个` : ''}
+        </h3>
+      )}
       {form.fields.map((field) => (
         <label key={field.key} data-field-type={field.type}>
           {field.label}
@@ -230,23 +235,25 @@ function ContentView({
           ))}
         </div>
       )}
-      {content.forms.map((form) => {
-        const key = `${scope}:form:${form.id}`;
-        return (
-          <section className="sources-card" key={key}>
-            <FormView
-              form={form}
-              formKey={key}
-              values={values[key] ?? initialValues(form)}
-              busy={busy}
-              selected={selected}
-              onChange={(field, value) => onChange(key, field, value)}
-              onSubmit={onSubmit}
-              onSelectAction={onSelectAction}
-            />
-          </section>
-        );
-      })}
+      {content.forms
+        .filter((form) => !form.selectionOnly || selected.size > 0)
+        .map((form) => {
+          const key = `${scope}:form:${form.id}`;
+          return (
+            <section className="sources-card" key={key}>
+              <FormView
+                form={form}
+                formKey={key}
+                values={values[key] ?? initialValues(form)}
+                busy={busy}
+                selected={selected}
+                onChange={(field, value) => onChange(key, field, value)}
+                onSubmit={onSubmit}
+                onSelectAction={onSelectAction}
+              />
+            </section>
+          );
+        })}
     </>
   );
   const output = (
@@ -338,10 +345,13 @@ function ContentView({
   );
 }
 
-export function SourceExtensionPage() {
+export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: string; pageId: string } } = {}) {
   const runtime = useRuntime();
   const { api } = runtime;
-  const { sourceId, pluginId, pageId = '' } = useParams();
+  const route = useParams();
+  const sourceId = embedded?.sourceId ?? route.sourceId;
+  const pluginId = route.pluginId;
+  const pageId = embedded?.pageId ?? route.pageId ?? '';
   const [searchParams] = useSearchParams();
   const linkedTab = searchParams.get('tab') ?? '';
   const linkedSearch = useRef<{ query: string; site: string } | null>(
@@ -375,6 +385,10 @@ export function SourceExtensionPage() {
   const busy = action.isPending;
   const tabs = page?.tabs ?? [];
   const selectedTab = useMemo(() => tabs.find((tab) => tab.id === activeTab), [tabs, activeTab]);
+  const visibleTabs = tabs.filter(
+    (tab) => tab.purpose !== 'tool' && (!embedded || !tabs.some((item) => item.purpose === 'manage') || tab.purpose),
+  );
+  const toolTabs = tabs.filter((tab) => tab.purpose === 'tool');
   useEffect(() => {
     setActiveTab('');
     setValues({});
@@ -389,11 +403,13 @@ export function SourceExtensionPage() {
     setActiveTab((current) =>
       linkedTab && !current && tabs.some((tab) => tab.id === linkedTab)
         ? linkedTab
-        : page.activeTab && !current
-          ? page.activeTab
-        : current && tabs.some((tab) => tab.id === current)
-          ? current
-          : (tabs[0]?.id ?? ''),
+        : embedded && !current && tabs.some((tab) => tab.purpose === 'manage')
+          ? tabs.find((tab) => tab.purpose === 'manage')!.id
+          : page.activeTab && !current
+            ? page.activeTab
+            : current && tabs.some((tab) => tab.id === current)
+              ? current
+              : (tabs[0]?.id ?? ''),
     );
     setNoticeTab((current) => current || page.activeTab || tabs[0]?.id || '');
   }, [page, tabs]);
@@ -429,6 +445,8 @@ export function SourceExtensionPage() {
       if (payload !== undefined) request.values = payload;
       const next = await action.mutateAsync(request);
       queryClient.setQueryData(queryKey, next);
+      if (next.activeTab) setActiveTab(next.activeTab);
+      if (submittedForm?.selectionOnly) setSelected(new Set());
       if (submittedKey)
         setValues((previous) => {
           const copy = { ...previous };
@@ -436,7 +454,7 @@ export function SourceExtensionPage() {
           return copy;
         });
       if (submittedKey) setEditing((current) => (current?.key === submittedKey ? null : current));
-      setNoticeTab(activeTab);
+      setNoticeTab(next.activeTab ?? activeTab);
       setConfirmation(null);
       return true;
     } catch (reason) {
@@ -475,7 +493,7 @@ export function SourceExtensionPage() {
   };
   if (!sourceId && !admin)
     return (
-      <div className="sources-screen extension-screen">
+      <div className={embedded ? 'extension-screen' : 'sources-screen extension-screen'}>
         <FloatingNotice message="只有管理员可以访问插件配置。" error />
       </div>
     );
@@ -497,21 +515,24 @@ export function SourceExtensionPage() {
   if (!page) return null;
   const status = busy ? '正在处理…' : error || (noticeTab === activeTab ? (page.notice ?? '') : '');
   const statusError = Boolean(error || (!busy && page.noticeKind === 'error'));
+  const Body = embedded ? 'div' : 'main';
   return (
-    <div className="sources-screen extension-screen">
-      <SourcesHeader
-        title={page.title}
-        backTo={sourceId ? '/sources?tab=sources' : '/sources?tab=plugins'}
-        actions={
-          <Button disabled={busy} onClick={() => void execute()}>
-            刷新
-          </Button>
-        }
-      />
+    <div className={embedded ? 'extension-screen source-manager-content' : 'sources-screen extension-screen'}>
+      {!embedded && (
+        <SourcesHeader
+          title={page.title}
+          backTo={sourceId ? '/sources?tab=sources' : '/sources?tab=plugins'}
+          actions={
+            <Button disabled={busy} onClick={() => void execute()}>
+              刷新
+            </Button>
+          }
+        />
+      )}
       {tabs.length > 0 && (
         <div className="extension-toolbar">
           <div className="extension-tabs" role="tablist" aria-label="配置分类">
-            {tabs.map((tab, index) => (
+            {visibleTabs.map((tab, index) => (
               <button
                 type="button"
                 key={tab.id}
@@ -527,13 +548,13 @@ export function SourceExtensionPage() {
                 }}
                 onKeyDown={(event) => {
                   let next = index;
-                  if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
-                  else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+                  if (event.key === 'ArrowRight') next = (index + 1) % visibleTabs.length;
+                  else if (event.key === 'ArrowLeft') next = (index + visibleTabs.length - 1) % visibleTabs.length;
                   else if (event.key === 'Home') next = 0;
-                  else if (event.key === 'End') next = tabs.length - 1;
+                  else if (event.key === 'End') next = visibleTabs.length - 1;
                   else return;
                   event.preventDefault();
-                  const nextTab = tabs[next]!;
+                  const nextTab = visibleTabs[next]!;
                   setActiveTab(nextTab.id);
                   document.getElementById(`extension-tab-${nextTab.id}`)?.focus({ preventScroll: true });
                 }}
@@ -542,10 +563,24 @@ export function SourceExtensionPage() {
               </button>
             ))}
           </div>
+          {toolTabs.length > 0 && (
+            <ActionMenu
+              label="来源工具"
+              text="更多"
+              items={toolTabs.map((tab) => ({
+                label: tab.title,
+                checked: activeTab === tab.id,
+                onSelect: () => {
+                  setActiveTab(tab.id);
+                  if (tab.loadAction) void execute(tab.loadAction);
+                },
+              }))}
+            />
+          )}
         </div>
       )}
       {status && <FloatingNotice message={status} busy={busy} error={statusError} kind="success" />}
-      <main className="sources-body" aria-busy={busy} tabIndex={-1}>
+      <Body className="sources-body" aria-busy={busy} tabIndex={-1}>
         {page.description && <p className="extension-description">{page.description}</p>}
         {page.playback && <SourceVideo key={page.playback.path} playback={page.playback} baseUrl={api.baseUrl} />}
         <ContentView
@@ -562,11 +597,13 @@ export function SourceExtensionPage() {
         />
         {selectedTab && (
           <div
-            role="tabpanel"
+            role={selectedTab.purpose === 'tool' ? 'region' : 'tabpanel'}
             id={`extension-panel-${selectedTab.id}`}
-            aria-labelledby={`extension-tab-${selectedTab.id}`}
+            aria-label={selectedTab.purpose === 'tool' ? selectedTab.title : undefined}
+            aria-labelledby={selectedTab.purpose === 'tool' ? undefined : `extension-tab-${selectedTab.id}`}
             tabIndex={-1}
           >
+            {selectedTab.purpose === 'tool' && <h2>{selectedTab.title}</h2>}
             {selectedTab.description && <p className="extension-description">{selectedTab.description}</p>}
             <ContentView
               content={selectedTab}
@@ -582,7 +619,7 @@ export function SourceExtensionPage() {
             />
           </div>
         )}
-      </main>
+      </Body>
       {editing && (
         <Sheet
           title={editing.title}

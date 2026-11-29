@@ -15,6 +15,7 @@ export interface ExtensionField {
   options?: Array<{ value: string; label: string; parentValues?: string[] }>;
 }
 export interface ExtensionForm {
+  selectionOnly?: boolean;
   layout?: 'inline';
   confirm?: string;
   id: string;
@@ -24,6 +25,7 @@ export interface ExtensionForm {
   values?: Record<string, unknown>;
 }
 export interface ExtensionContent {
+  purpose?: 'manage' | 'add' | 'tool';
   loadAction?: string;
   layout?: 'workbench';
   links?: Array<{ title: string; url: string }>;
@@ -150,6 +152,7 @@ export function extensionPage(input: unknown): ExtensionPage {
       label(form.title);
       label(form.submit);
       if (form.layout !== undefined) check(form.layout === 'inline');
+      if (form.selectionOnly !== undefined) check(typeof form.selectionOnly === 'boolean');
       if (form.confirm !== undefined) label(form.confirm);
       extensionFields(form.fields);
       if (form.values !== undefined) extensionValues(form.values);
@@ -158,6 +161,7 @@ export function extensionPage(input: unknown): ExtensionPage {
     }
   };
   const content = (input: Record<string, unknown>) => {
+    if (input.purpose !== undefined) check(['manage', 'add', 'tool'].includes(String(input.purpose)));
     if (input.loadAction !== undefined)
       check(typeof input.loadAction === 'string' && identifier.test(input.loadAction));
     if (input.layout !== undefined) check(input.layout === 'workbench');

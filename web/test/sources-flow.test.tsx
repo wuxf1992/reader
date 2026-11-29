@@ -133,7 +133,7 @@ it.each(['暂停', '设为默认'])('reports failed %s updates and leaves the so
     const api = await mount();
     const saveSource = vi.fn().mockRejectedValueOnce(new Error('更新失败，请重试')).mockResolvedValueOnce({});
     Object.assign(api, { saveSource });
-    await act(async () => button(root, '书源管理').click());
+    await act(async () => button(root, '来源管理').click());
     await act(async () => button(root, '管理').click());
     await act(async () => button(document, action).click());
     expect(notify).toHaveBeenCalledWith('更新失败，请重试', { kind: 'error' });

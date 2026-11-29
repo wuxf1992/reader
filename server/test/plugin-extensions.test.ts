@@ -121,3 +121,26 @@ test('read-only extension outputs are text-only and bounded', () => {
     assert.throws(() => extensionPage({ title: 'Debug', forms: [], outputs }));
   }
 });
+
+test('management purposes and selection-only actions validate without changing older extension pages', () => {
+  const page = {
+    title: '来源管理',
+    forms: [],
+    tabs: [
+      {
+        id: 'manage',
+        title: '来源列表',
+        purpose: 'manage',
+        forms: [{ id: 'batch', title: '批量操作', submit: '执行', selectionOnly: true, fields: [] }],
+      },
+    ],
+  };
+  assert.equal(extensionPage(page), page);
+  assert.throws(() => extensionPage({ ...page, tabs: [{ ...page.tabs[0], purpose: 'unknown' }] }));
+  assert.throws(() =>
+    extensionPage({
+      ...page,
+      tabs: [{ ...page.tabs[0], forms: [{ ...page.tabs[0]!.forms[0], selectionOnly: 'true' }] }],
+    }),
+  );
+});

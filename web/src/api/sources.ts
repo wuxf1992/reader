@@ -102,6 +102,7 @@ export interface ExtensionField {
   options?: Array<{ value: string; label: string; parentValues?: string[] }>;
 }
 export interface ExtensionForm {
+  selectionOnly?: boolean;
   layout?: 'inline';
   confirm?: string;
   id: string;
@@ -111,6 +112,7 @@ export interface ExtensionForm {
   values?: Record<string, unknown>;
 }
 export interface ExtensionContent {
+  purpose?: 'manage' | 'add' | 'tool';
   loadAction?: string;
   layout?: 'workbench';
   links?: Array<{ title: string; url: string }>;

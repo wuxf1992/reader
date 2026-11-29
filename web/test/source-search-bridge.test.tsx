@@ -22,6 +22,7 @@ import { SearchPage } from '../src/features/search/pages/SearchPage.tsx';
 import { MediaSearchPage } from '../src/features/media/pages/MediaSearchPage.tsx';
 import { MediaCatalogPage } from '../src/features/media/pages/MediaCatalogPage.tsx';
 import { ShelfPage } from '../src/features/shelf/pages/ShelfPage.tsx';
+import { SourceManagement } from '../src/features/sources/components/SourceManagement.tsx';
 import { SourceExtensionPage } from '../src/features/sources/pages/SourceExtensionPage.tsx';
 import { SourceEditorPage } from '../src/features/sources/pages/SourceEditorPage.tsx';
 import { SourcesPage } from '../src/features/sources/pages/SourcesPage.tsx';
@@ -346,7 +347,16 @@ function createRuntime(overrides: Record<string, unknown> = {}) {
       }
       if (action === 'episodes') return makeEpisodesPage(false);
       if (action === 'play') return makeEpisodesPage(true);
-      return makeVideoPage({ tabs: [{ id: 'search', title: '搜片与播放', forms: [{ id: 'search', title: '', submit: '搜索', fields: [] }], sections: [] }] });
+      return makeVideoPage({
+        tabs: [
+          {
+            id: 'search',
+            title: '搜片与播放',
+            forms: [{ id: 'search', title: '', submit: '搜索', fields: [] }],
+            sections: [],
+          },
+        ],
+      });
     }),
     listBooks: vi.fn(async () => ({ items: [], total: 0, page: 1, pageSize: 24 })),
     shelfGroups: vi.fn(async () => ({ series: [], tags: [] })),
@@ -609,11 +619,18 @@ describe('music, browsing and original-site entries', () => {
     expect(sourceExploreLink(novel!)).toBe('/sources?tab=explore&source=novel-1');
     expect(sourceExploreLink(video!)).toBe('/sources/video-1/media-sources?tab=discover');
     expect(safeHttpUrl('https://a.example/x?y=1')).toBe('https://a.example/x?y=1');
-    for (const unsafe of ['javascript:alert(1)', 'data:text/html,x', 'https://u:p@a.example/', '/relative', 7, undefined])
+    for (const unsafe of [
+      'javascript:alert(1)',
+      'data:text/html,x',
+      'https://u:p@a.example/',
+      '/relative',
+      7,
+      undefined,
+    ])
       expect(safeHttpUrl(unsafe)).toBeUndefined();
-    expect(
-      entryOriginLinks({ metadata: { originUrl: 'https://a.example/', bookUrl: 'javascript:1' } }),
-    ).toEqual({ site: 'https://a.example/' });
+    expect(entryOriginLinks({ metadata: { originUrl: 'https://a.example/', bookUrl: 'javascript:1' } })).toEqual({
+      site: 'https://a.example/',
+    });
   });
 
   it('renders no link for an entry without safe addresses and opens the rest in a new tab', async () => {
@@ -667,7 +684,15 @@ describe('music, browsing and original-site entries', () => {
         browse: vi.fn(async () => ({
           total: 1,
           items: [
-            { id: 'v1', libraryId: 'lib', kind: 'video', title: '本地影片', parentId: null, metadata: {}, overrides: {} },
+            {
+              id: 'v1',
+              libraryId: 'lib',
+              kind: 'video',
+              title: '本地影片',
+              parentId: null,
+              metadata: {},
+              overrides: {},
+            },
           ],
         })),
       },
@@ -723,9 +748,7 @@ describe('music, browsing and original-site entries', () => {
       runtime,
       '/sources/video-1/media-sources?tab=discover',
     );
-    await vi.waitFor(() =>
-      expect(root.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('发现浏览'),
-    );
+    await vi.waitFor(() => expect(root.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe('发现浏览'));
   });
 
   it('offers a one-click add link on music/audiobook homepages when the plugin type exists but no instance is added yet', async () => {
@@ -843,25 +866,37 @@ describe('music, browsing and original-site entries', () => {
     await act(async () => root.querySelector<HTMLAnchorElement>('a[aria-label="返回"]')!.click());
     await vi.waitFor(() => expect(root.querySelector('[data-testid="loc"]')?.textContent).toBe('/media/video'));
 
-    // 2. From /sources?tab=sources -> 在线视频 -> 返回 -> /sources?tab=sources (still on 书源管理 tab)
+    // Type changes stay inside management; basic settings return to the selected type.
     act(() => render(null, root));
     mount(
       <>
         <LocationProbe />
         <Routes>
           <Route path="/sources" element={<SourcesPage />} />
-          <Route path="/sources/:sourceId/:pageId" element={<SourceExtensionPage />} />
+          <Route path="/sources/manage/:sourceId" element={<SourceEditorPage />} />
         </Routes>
       </>,
       runtime,
       '/sources?tab=sources',
     );
-    await vi.waitFor(() => expect(root.querySelector('a[href="/sources/video-1/media-sources"]')).not.toBeNull());
-    await act(async () => root.querySelector<HTMLAnchorElement>('a[href="/sources/video-1/media-sources"]')!.click());
+    await vi.waitFor(() => expect(root.querySelector('select[aria-label="管理类型"]')).not.toBeNull());
+    const manageType = root.querySelector<HTMLSelectElement>('select[aria-label="管理类型"]')!;
+    await act(async () => {
+      manageType.value = 'video-1';
+      manageType.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(runtime.api.sourcePage).toHaveBeenCalledWith('video-1', 'media-sources'));
+    expect(root.querySelector('#sources-tab-sources')?.getAttribute('aria-selected')).toBe('true');
+    await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="管理"]')!.click());
+    const settings = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((button) =>
+      button.textContent?.includes('基本设置'),
+    )!;
+    await act(async () => settings.click());
     await vi.waitFor(() => expect(root.querySelector('a[aria-label="返回"]')).not.toBeNull());
     await act(async () => root.querySelector<HTMLAnchorElement>('a[aria-label="返回"]')!.click());
-    await vi.waitFor(() => expect(root.querySelector('[data-testid="loc"]')?.textContent).toBe('/sources?tab=sources'));
-    expect(root.querySelector('#sources-tab-sources')?.getAttribute('aria-selected')).toBe('true');
+    await vi.waitFor(() =>
+      expect(root.querySelector('[data-testid="loc"]')?.textContent).toBe('/sources?tab=sources&manageSource=video-1'),
+    );
 
     // 3. From /media/music/albums (no music source) -> 添加在线音乐源 -> 取消 -> /media/music/albums
     act(() => render(null, root));
@@ -898,5 +933,85 @@ describe('music, browsing and original-site entries', () => {
     const cancelBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '取消')!;
     await act(async () => cancelBtn.click());
     await vi.waitFor(() => expect(root.querySelector('[data-testid="loc"]')?.textContent).toBe('/media/music/albums'));
+  });
+});
+
+describe('unified source management', () => {
+  it('switches source types in place, shows the list first, and keeps tools in a menu', async () => {
+    const managementPage = (sourceId: string) => ({
+      title: sourceId,
+      forms: [],
+      activeTab: 'search',
+      tabs: [
+        { id: 'search', title: '搜索内容', forms: [] },
+        {
+          id: 'manage',
+          title: '来源列表',
+          purpose: 'manage',
+          forms: [{ id: 'batch', title: '批量操作', submit: '执行', selectionOnly: true, fields: [] }],
+          sections: [{ title: '已配置来源', items: [{ title: sourceId + '测试站', key: 'one', selectable: true }] }],
+        },
+        {
+          id: 'import',
+          title: '添加来源',
+          purpose: 'add',
+          forms: [{ id: 'import', title: '', submit: '导入', fields: [] }],
+        },
+        {
+          id: 'diagnostics',
+          title: '检测调试',
+          purpose: 'tool',
+          forms: [],
+          outputs: [{ title: '检测结果', text: '尚未检测', format: 'text' }],
+        },
+      ],
+    });
+    const sourcePage = vi.fn(async (id: string, _page: string, action?: string) => ({
+      ...managementPage(id),
+      ...(action === 'import' ? { activeTab: 'manage' } : {}),
+    }));
+    const runtime = createRuntime({ api: { sourcePage } });
+    mount(
+      <SourceManagement
+        sources={sampleSources.filter((source) => ['novel-1', 'video-1'].includes(source.id))}
+        admin
+        busy={null}
+        onUpdate={vi.fn()}
+      />,
+      runtime,
+      '/sources?tab=sources',
+    );
+    await vi.waitFor(() => expect(root.textContent).toContain('novel-1测试站'));
+    expect(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('来源列表');
+    expect(root.textContent).not.toContain('搜索内容');
+    expect(root.textContent).not.toContain('批量操作');
+    expect(root.querySelector('.sources-header')).toBeNull();
+    await act(async () => root.querySelector<HTMLInputElement>('input[aria-label="选择 novel-1测试站"]')!.click());
+    expect(root.textContent).toContain('批量操作 · 已选 1 个');
+    await act(async () => root.querySelector<HTMLButtonElement>('[aria-label="来源工具"]')!.click());
+    const tool = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], [role="menuitem"]')].find(
+      (button) => button.textContent?.includes('检测调试'),
+    )!;
+    await act(async () => tool.click());
+    expect(root.querySelector('[role="region"][aria-label="检测调试"]')?.textContent).toContain('尚未检测');
+    const type = root.querySelector<HTMLSelectElement>('select[aria-label="管理类型"]')!;
+    await act(async () => {
+      type.value = 'video-1';
+      type.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(root.textContent).toContain('video-1测试站'));
+    expect(root.textContent).not.toContain('已选 1 个');
+    expect(sourcePage).toHaveBeenCalledWith('video-1', 'media-sources');
+    await act(async () =>
+      [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find((button) => button.textContent === '添加来源')!
+        .click(),
+    );
+    await act(async () =>
+      [...root.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent === '导入')!.click(),
+    );
+    await vi.waitFor(() =>
+      expect(root.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('来源列表'),
+    );
   });
 });
