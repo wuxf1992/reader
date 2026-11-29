@@ -4665,14 +4665,16 @@ svg.icon {
   flex-shrink: 0;
   vertical-align: middle;
 }
-.reader-system-edge {
+.reader-system-edge,
+.app-system-edge {
   display: none;
 }
 @supports (-webkit-touch-callout: none) {
   /* WebKit samples 4px inside the edge; 11px clears its 10px color-read threshold.
      https://zenn.dev/uakihir0/articles/260920-ios27-pwa-blur
      shortcut: private WebKit sampling behavior; revisit when iOS changes it. */
-  .reader-system-edge {
+  .reader-system-edge,
+  .app-system-edge {
     display: block;
     position: fixed;
     inset: 0 0 auto;
@@ -4682,6 +4684,9 @@ svg.icon {
     background-color: var(--reader-browser-paper, var(--reader-paper));
     -webkit-background-clip: text;
     background-clip: text;
+  }
+  .app-system-edge {
+    background-color: var(--color-bg);
   }
 }
 .reader-screen {

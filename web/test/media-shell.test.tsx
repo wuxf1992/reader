@@ -48,6 +48,20 @@ afterEach(() => {
 });
 
 describe('shell navigation', () => {
+  it('keeps one unobtrusive iOS edge sampler on shell pages and leaves full-screen surfaces to their own chrome', () => {
+    for (const path of ['/', '/shelf', '/media/video', '/media/music/albums', '/media/audiobook/books']) {
+      paint(path);
+      const edge = root.querySelector('.app-system-edge');
+      expect(root.querySelectorAll('.app-system-edge')).toHaveLength(1);
+      expect(edge?.getAttribute('aria-hidden')).toBe('true');
+      expect(edge?.childNodes).toHaveLength(0);
+    }
+    for (const path of ['/book/abc', '/media/video/player']) {
+      paint(path);
+      expect(root.querySelector('.app-system-edge')).toBeNull();
+    }
+  });
+
   it('decides where the bar shows: top-level pages, pushed pages, and the full-screen ones', () => {
     expect(
       [

@@ -77,6 +77,7 @@ function AuthenticatedShell() {
   }, [mode]);
   return (
     <div className="app-shell">
+      {mode !== 'hidden' && <div className="app-system-edge" aria-hidden="true" />}
       <div className="app-shell-body">
         <Outlet />
       </div>
