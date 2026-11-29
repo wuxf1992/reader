@@ -49,6 +49,7 @@ export interface SourceEntry {
   metadata?: { publicationId?: string; [key: string]: unknown };
 }
 export interface SourcePage {
+  originUrl?: string;
   limitReached?: boolean;
   items: SourceEntry[];
   navigation?: Array<{ ref: string; title: string }>;

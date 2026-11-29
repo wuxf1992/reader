@@ -75,6 +75,7 @@ export function decodeCatalogPage(input: unknown): CatalogPage {
     if ((batch.completed as number) < (batch.total as number) && !value.nextCursor && !value.limitReached)
       invalid('unfinished catalog batch requires a cursor');
   }
+  if (value.originUrl !== undefined) string(value.originUrl, 'catalog origin URL');
   if (value.navigation !== undefined) {
     if (!Array.isArray(value.navigation)) invalid('plugin navigation must be an array');
     for (const entry of value.navigation) {

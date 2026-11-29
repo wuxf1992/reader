@@ -14,6 +14,7 @@ import { SourceBookDetails } from './SourceBookDetails.tsx';
 import { Sheet } from '../../../ui/sheet.tsx';
 import { BookMetadataSheet } from '../../../ui/book-metadata-sheet.tsx';
 import { ChangeCoverSheet, type CoverBook } from '../../../ui/change-cover-sheet.tsx';
+import { safeHttpUrl } from '../source-search-bridge.ts';
 
 /** What a scan found, in the words of ui.md §4: what changed, or that nothing did. */
 export function describeScan(result: LibraryScanResult): string {
@@ -98,7 +99,7 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
       const next = await runtime.api.sourceCatalog(selectedId, ref ? { ref } : {});
       if (epoch.current !== run) return;
       setPage(next);
-      setTrail([...crumbs, { ...(ref ? { ref } : {}), title: next.title || (crumbs.length ? '…' : '发现') }]);
+      setTrail([...crumbs, { ...(ref ? { ref } : {}), title: next.title || (crumbs.length ? '…' : '浏览') }]);
     } catch (reason) {
       if (epoch.current === run) setError(reason instanceof Error ? reason.message : '加载失败，请重试');
     } finally {
@@ -106,6 +107,7 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
     }
   };
   const current = trail.at(-1);
+  const website = safeHttpUrl(page?.originUrl);
   const upload = async (files: File[]) => {
     setUploading(true);
     setError('');
@@ -176,11 +178,18 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
       });
       if (epoch.current !== run) return;
       const seen = new Set(page.items.map((entry) => entry.ref));
+      const navigationRefs = new Set(page.navigation?.map((entry) => entry.ref));
       const { nextCursor: _previous, ...rest } = page,
-        cursor = next.items.length ? next.nextCursor : undefined;
+        cursor = next.items.length || next.navigation?.length ? next.nextCursor : undefined;
       setPage({
         ...rest,
         items: [...page.items, ...next.items.filter((entry) => !seen.has(entry.ref))],
+        ...((page.navigation || next.navigation) && {
+          navigation: [
+            ...(page.navigation ?? []),
+            ...(next.navigation ?? []).filter((entry) => !navigationRefs.has(entry.ref)),
+          ],
+        }),
         ...(cursor ? { nextCursor: cursor } : {}),
       });
     } catch (reason) {
@@ -230,7 +239,7 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
   if (!sources.length)
     return (
       <section className="sources-card">
-        <p className="muted">还没有支持发现的书源。添加并启用带发现规则的书源库后，就能在这里按分类浏览。</p>
+        <p className="muted">暂无可浏览的来源。添加并启用支持分类浏览的来源后，可在这里选择分类和榜单。</p>
       </section>
     );
   const links = page?.navigation ?? [],
@@ -268,6 +277,12 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
             }))}
             onChange={setSourceId}
           />
+          {website && (
+            <a className="button" href={website} target="_blank" rel="noopener noreferrer">
+              <Icon name="external" size={18} />
+              <span>打开网站</span>
+            </a>
+          )}
           {canUpload && (
             <label className={'button' + (uploading || busy ? ' is-disabled' : '')}>
               <Icon name="upload" size={18} />
@@ -342,7 +357,7 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
               </span>
             ),
           )}
-          {!trail.length && <strong>发现</strong>}
+          {!trail.length && <strong>浏览</strong>}
         </nav>
         {error && (
           <Callout tone="error" onDismiss={() => setError('')}>

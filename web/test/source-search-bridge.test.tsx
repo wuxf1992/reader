@@ -657,7 +657,7 @@ describe('music, browsing and original-site entries', () => {
     expect(runtime.api.sourcePage).toHaveBeenCalledTimes(1);
     expect(runtime.api.sourcePage).not.toHaveBeenCalledWith('video-1', expect.anything(), 'search', expect.anything());
     expect(root.querySelector('.source-bridge-site')).toBeNull();
-    expect(root.querySelector('a[href="/sources/music-1/media-sources?tab=discover"]')?.textContent).toContain('发现浏览');
+    expect(root.querySelector('a[href="/sources/music-1/media-sources?tab=discover"]')?.textContent).toContain('浏览');
     expect(root.textContent).toContain('在线音乐源');
   });
 

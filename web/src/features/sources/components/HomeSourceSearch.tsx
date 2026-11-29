@@ -236,7 +236,7 @@ function CatalogSourcePanel({
         <div className="source-bridge-bar-right">
           {item.browsable && (
             <Link className="source-bridge-link" to={sourceExploreLink(item)} state={returnState}>
-              发现浏览
+              浏览
               <Icon name="chevron-right" size={16} />
             </Link>
           )}
@@ -497,7 +497,7 @@ function ExtensionMediaPanel({
         </div>
         <div className="source-bridge-bar-right">
           <Link className="source-bridge-link" to={sourceExploreLink(item)} state={returnState}>
-            发现浏览
+            浏览
             <Icon name="chevron-right" size={16} />
           </Link>
           <Link className="source-bridge-link" to={sourceSearchLink(item, query, pool)} state={returnState}>
@@ -856,7 +856,7 @@ export function ChannelSourceEntry({ channel, compact = false }: { channel: Medi
           </Link>
           {browsable && (
             <Link className="source-bridge-link" to={sourceExploreLink(browsable)} state={returnState}>
-              发现浏览
+              浏览
             </Link>
           )}
           <Link className="source-bridge-link" to={sourceManageLink(primary)} state={returnState}>
@@ -877,7 +877,7 @@ export function ChannelSourceEntry({ channel, compact = false }: { channel: Medi
         </Link>
         {browsable && (
           <Link className="source-bridge-action" to={sourceExploreLink(browsable)} state={returnState}>
-            发现浏览
+            浏览
           </Link>
         )}
         <Link className="source-bridge-action" to={sourceManageLink(primary)} state={returnState}>

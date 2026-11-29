@@ -281,7 +281,7 @@ export function SourcesPage() {
   const exploreSources = enabledSources.filter((source) => source.descriptor?.capabilities.includes('browse'));
   const tabList = [
     ['search', '搜书'],
-    ...(exploreSources.length || tab === 'explore' ? [['explore', '发现']] : []),
+    ...(exploreSources.length || tab === 'explore' ? [['explore', '浏览']] : []),
     ['sources', '书源管理'],
     ['updates', '自动追更'],
     ...(admin ? [['plugins', '插件管理']] : []),

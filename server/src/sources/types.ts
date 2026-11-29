@@ -104,6 +104,7 @@ export interface SearchRequest {
 }
 
 export interface CatalogPage {
+  readonly originUrl?: string;
   readonly limitReached?: boolean;
   readonly items: readonly CatalogEntry[];
   readonly navigation?: readonly NavigationEntry[];

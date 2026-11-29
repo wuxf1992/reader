@@ -93,6 +93,59 @@ afterEach(() => {
 });
 
 describe('发现', () => {
+  it('loads later source-list pages and deduplicates navigation entries', async () => {
+    catalog.mockImplementationOnce(async () => ({
+      title: '备用源',
+      items: [],
+      navigation: [{ title: '来源一', ref: 'one' }],
+      nextCursor: '2',
+    }));
+    await paint('/sources?tab=explore');
+    catalog.mockImplementationOnce(async () => ({
+      title: '备用源',
+      items: [],
+      navigation: [
+        { title: '来源一', ref: 'one' },
+        { title: '来源二', ref: 'two' },
+      ],
+      nextCursor: '3',
+    }));
+    await act(async () => root.querySelector<HTMLButtonElement>('.catalog-pagination button')!.click());
+    expect(buttons('.explore-link')).toEqual(['来源一', '来源二']);
+    expect(root.querySelector('.catalog-pagination button')).not.toBeNull();
+    catalog.mockImplementationOnce(async () => ({
+      title: '备用源',
+      items: [],
+      navigation: [{ title: '来源三', ref: 'three' }],
+    }));
+    await act(async () => root.querySelector<HTMLButtonElement>('.catalog-pagination button')!.click());
+    expect(buttons('.explore-link')).toEqual(['来源一', '来源二', '来源三']);
+    expect(root.querySelector('.catalog-pagination button')).toBeNull();
+  });
+  it('opens source websites safely and keeps the website available while browsing categories', async () => {
+    catalog.mockImplementationOnce(async () => ({
+      title: '备用源',
+      items: [],
+      navigation: [
+        { title: '个人来源', ref: 'explore:personal' },
+        { title: '另一个来源', ref: 'explore:other' },
+      ],
+    }));
+    await paint('/sources?tab=explore');
+    expect(root.querySelector('.explore-tools a')).toBeNull();
+    catalog.mockImplementationOnce(async () => ({
+      title: '个人来源',
+      originUrl: 'https://source.example/',
+      items: [],
+      navigation: [{ title: '热门', ref: 'category' }],
+    }));
+    await act(async () => root.querySelector<HTMLButtonElement>('.explore-link')!.click());
+    expect(root.querySelector<HTMLAnchorElement>('.explore-tools a')?.href).toBe('https://source.example/');
+    expect(root.querySelector<HTMLAnchorElement>('.explore-tools a')?.rel).toBe('noopener noreferrer');
+    catalog.mockImplementationOnce(async () => ({ title: '热门', originUrl: 'https://source.example/', items: [] }));
+    await act(async () => root.querySelector<HTMLButtonElement>('.explore-link')!.click());
+    expect(root.querySelector<HTMLAnchorElement>('.explore-tools a')?.href).toBe('https://source.example/');
+  });
   it('opens the local library from 书库’s address, with reading, upload and the file manager', async () => {
     useAuthStore.setState({
       verifiedUser: { id: 'u', username: 'a', displayName: 'A', role: 'admin', createdAt: 0 } as any,

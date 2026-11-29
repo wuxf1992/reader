@@ -117,7 +117,7 @@ try {
           await window.readerApp.updateSettings({ theme: 'parchment-day' });
           location.hash = '#/sources';
         });
-        const toggle = page.getByRole('tab', { name: '发现', exact: true });
+        const toggle = page.getByRole('tab', { name: '浏览', exact: true });
         await toggle.waitFor();
         assert.equal(catalogs, 0, 'entering the page does not fetch discovery');
         assert.equal(await toggle.getAttribute('aria-selected'), 'false');

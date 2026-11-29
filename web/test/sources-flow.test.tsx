@@ -173,7 +173,7 @@ it('opens discovery in its own tab and keeps navigation-only pages free of empty
     items: [],
     navigation: [{ title: '示例书源', ref: 'explore:one' }],
   });
-  await act(async () => button(root, '发现').click());
+  await act(async () => button(root, '浏览').click());
   await settle();
   expect(api.sourceCatalog).toHaveBeenCalledExactlyOnceWith('demo', {});
   expect(root.querySelector('.explore-links')?.textContent).toContain('示例书源');
@@ -198,7 +198,7 @@ it('opens discovery in its own tab and keeps navigation-only pages free of empty
 
 it('loads a browse-only source through the discovery tab', async () => {
   const api = await mount(['browse']);
-  await act(async () => button(root, '发现').click());
+  await act(async () => button(root, '浏览').click());
   await settle();
   expect(api.sourceCatalog).toHaveBeenCalledExactlyOnceWith('demo', {});
   expect(root.querySelectorAll('.explore-book')).toHaveLength(2);
