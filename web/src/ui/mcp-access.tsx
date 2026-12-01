@@ -43,7 +43,8 @@ export function McpAccess({ api, onSignedOut }: { api: ReaderApi; onSignedOut():
     const value = await api.mcpCredentials();
     if (!active.current) return;
     setItems(value.credentials);
-    setUrl(new URL(value.endpointUrl, api.baseUrl || location.href).href);
+    const base = api.baseUrl ? `${api.baseUrl}/` : location.href;
+    setUrl(new URL(value.endpointUrl === '/mcp' ? 'mcp' : value.endpointUrl, base).href);
   };
 
   useEffect(() => {

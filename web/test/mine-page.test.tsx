@@ -7,6 +7,8 @@ import { MinePage } from '../src/features/account/pages/MinePage.tsx';
 import { RuntimeContext } from '../src/app/providers/runtime-context.tsx';
 import { useAuthStore } from '../src/shared/stores/auth.store.ts';
 import { updatePwa } from '../src/core/pwa.ts';
+import { McpAccess } from '../src/ui/mcp-access.tsx';
+import type { ReaderApi } from '../src/api/client.ts';
 
 vi.mock('../src/core/pwa.ts', () => ({ updatePwa: vi.fn() }));
 
@@ -116,6 +118,16 @@ describe('我的', () => {
     });
     expect(signOut).toHaveBeenCalledTimes(1);
   });
+});
+
+it.each([
+  ['https://reader.example.com/reader', '/mcp', 'https://reader.example.com/reader/mcp'],
+  ['https://reader.example.com', '/mcp', 'https://reader.example.com/mcp'],
+  ['https://reader.example.com/reader', 'https://alt.example.com/access/mcp', 'https://alt.example.com/access/mcp'],
+])('displays the MCP address for API base %s and endpoint %s', async (baseUrl, endpointUrl, expected) => {
+  const api = { baseUrl, mcpCredentials: async () => ({ credentials: [], endpointUrl }) } as unknown as ReaderApi;
+  await act(async () => render(<McpAccess api={api} onSignedOut={vi.fn()} />, root));
+  expect(root.querySelector<HTMLInputElement>('input[readonly]')?.value).toBe(expected);
 });
 
 it('offers manual updates to members, disables repeated clicks and announces the result', async () => {
