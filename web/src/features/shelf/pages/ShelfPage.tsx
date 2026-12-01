@@ -66,7 +66,7 @@ export function BookCard({
             </span>
           )}
           <span className="format-badge">
-            {book.format?.toUpperCase() === 'CHAPTERS' && menu ? '连载' : book.format || '书籍'}
+            {book.format?.toLowerCase() === 'chapters' ? '连载' : book.format || '书籍'}
           </span>
           {showProgress && progress !== undefined && progress > 0 && (
             <div className="cover-progress">

@@ -175,7 +175,7 @@ it('does not show an empty result while an empty placeholder is being replaced',
   expect(root.querySelector('.shelf-count')?.textContent).toBe('正在更新');
 });
 
-it('labels chapter collections as a shelf format without changing shared cards', async () => {
+it('labels chapter collections consistently on shelf and shared cards', async () => {
   paint('/shelf');
   const chapterBook = { ...book, id: 'chapters', format: 'chapters' };
   const { BookCard } = await import('../src/features/shelf/pages/ShelfPage.tsx');
@@ -209,7 +209,7 @@ it('labels chapter collections as a shelf format without changing shared cards',
       root,
     ),
   );
-  expect(root.querySelector('.format-badge')?.textContent).toBe('chapters');
+  expect(root.querySelector('.format-badge')?.textContent).toBe('连载');
 });
 
 it("keeps a local book's 编辑信息 and 更换封面 to administrators; a reader's source book is theirs", async () => {

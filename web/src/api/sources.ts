@@ -168,3 +168,12 @@ export interface SourceChapter {
   title: string;
   seq: number;
 }
+
+export type McpScope = 'read' | 'write';
+export interface McpCredential {
+  id: string;
+  name: string;
+  scope: McpScope;
+  createdAt: number;
+  expiresAt: number;
+}

@@ -336,3 +336,12 @@ export function OpdsPage() {
     </Suspense>
   );
 }
+
+const Mcp = deferred(() => import('../../features/account/pages/AccountPages.tsx'), 'McpPage');
+export function McpPage() {
+  return (
+    <Suspense fallback={fallback}>
+      <Mcp />
+    </Suspense>
+  );
+}

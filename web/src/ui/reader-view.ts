@@ -13,10 +13,12 @@ import { BOOK_RESOURCE_MARKER, chapterRefFromLink } from '../formats/book-resour
 import { anchorRange, selectedAnchor, textNodes, type TextAnchor } from './text-anchor.ts';
 import { paginateLines, nearestTextPage, type TextPage } from './line-pages.ts';
 import { ChineseChapterText, type ChineseVariant } from '../render/chinese.ts';
+import { findGlossaryRanges, type GlossaryTermRef } from './glossary-marks.ts';
 import { isNoteReference, noteAt } from './footnote.ts';
 
 export interface ReaderViewOptions {
   onSelection?(anchor: TextAnchor | null, rect: DOMRect | null): void;
+  onGlossary?(key: string, rect: DOMRect): void;
   onAnnotation?(id: string, rect: DOMRect): void;
   transformText?(root: HTMLElement, sectionId: string): void;
   container: HTMLElement;
@@ -291,6 +293,7 @@ export class ReaderView {
   private maskedAt: number | null = null;
   private maskTimer: ReturnType<typeof setTimeout> | undefined;
   private noteAnchors: Array<{ id?: string; anchor: TextAnchor; color: string }> = [];
+  private glossaryTerms: GlossaryTermRef[] = [];
   private searchAnchor: TextAnchor | null = null;
   private textPageCache: TextPage[] | null = null;
   private textPagesMeasured = false;
@@ -1212,6 +1215,25 @@ export class ReaderView {
     return text.length <= limit ? text : '';
   }
 
+  /** Plain text of the currently rendered chapter (pierces Shadow DOM, skips overlays/styles). */
+  chapterText(): string {
+    if (this.doc.layout === 'fixed') return '';
+    const walker = this.host.ownerDocument.createTreeWalker(this.host.flow, NodeFilter.SHOW_TEXT);
+    const parts: string[] = [];
+    let lastBlock: Element | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || parent.closest('script, style, noscript, template, [data-reader-mark]')) continue;
+      const text = node.nodeValue ?? '';
+      if (!text.trim()) continue;
+      const block = parent.closest('p, li, h1, h2, h3, h4, h5, h6, blockquote, pre, dd, dt, td, th, div, section');
+      if (parts.length > 0 && block !== lastBlock) parts.push('\n');
+      parts.push(text.trim());
+      lastBlock = block;
+    }
+    return parts.join('').trim();
+  }
+
   showTextAnchor(anchor: TextAnchor): boolean {
     if (this.doc.sections[this.sectionIndex]?.id !== anchor.sectionId) return false;
     const range = this.textAnchorRange(anchor);
@@ -1235,6 +1257,32 @@ export class ReaderView {
       if (anchor.sectionId !== sectionId) continue;
       const range = this.textAnchorRange(anchor);
       if (range) this.paintRange(range, /^#[0-9a-f]{6}$/i.test(color) ? color : '#ffd54f', 'note', id);
+    }
+  }
+
+  /** Paints subtle clickable dotted underlines for spoiler-free glossary terms in the open chapter. */
+  paintGlossary(terms: GlossaryTermRef[]): void {
+    this.glossaryTerms = terms;
+    for (const mark of this.host.flow.querySelectorAll('[data-reader-mark="glossary"]')) mark.remove();
+    if (this.doc.layout === 'fixed' || !terms.length) return;
+    const box = this.host.flow.getBoundingClientRect();
+    for (const { term, range } of findGlossaryRanges(this.host.flow, terms)) {
+      const rects = typeof range.getClientRects === 'function' ? [...range.getClientRects()] : [];
+      for (const rect of rects) {
+        if (rect.width < 1 || rect.height < 1) continue;
+        const mark = document.createElement('button');
+        mark.dataset['readerMark'] = 'glossary';
+        mark.dataset['glossaryKey'] = term.key;
+        mark.setAttribute('type', 'button');
+        mark.setAttribute('aria-label', `查看词条：${term.label}`);
+        mark.addEventListener('click', (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.options.onGlossary?.(term.key, mark.getBoundingClientRect());
+        });
+        mark.style.cssText = `position:absolute;pointer-events:auto;cursor:pointer;border:0;border-bottom:1.5px dotted var(--reader-accent, var(--color-brand-text));padding:0;margin:0;min-width:0;min-height:0;background:transparent;left:${rect.left - box.left + this.host.flow.scrollLeft}px;top:${rect.top - box.top + this.host.flow.scrollTop}px;width:${rect.width}px;height:${rect.height}px;`;
+        this.host.flow.append(mark);
+      }
     }
   }
 
@@ -1374,6 +1422,7 @@ export class ReaderView {
     this.scheduleFocus();
     if (this.doc.layout === 'fixed') return;
     this.paintAnnotations(this.noteAnchors);
+    this.paintGlossary(this.glossaryTerms);
     const search = this.searchAnchor;
     if (!search || this.doc.sections[this.sectionIndex]?.id !== search.sectionId) return;
     const range = this.textAnchorRange(search);
@@ -2457,25 +2506,36 @@ export class ReaderView {
     } catch {
       return;
     }
-    const rect = rangeRect(range);
-    if (!rect) return;
-    const hostRect = this.host.flow.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) return;
-
-    const mark = document.createElement('div');
-    mark.className = 'reader-speech-highlight';
-    mark.style.cssText = [
-      'position:absolute',
-      `left:${rect.left - hostRect.left + this.host.flow.scrollLeft}px`,
-      `top:${rect.top - hostRect.top + this.host.flow.scrollTop}px`,
-      `width:${rect.width}px`,
-      `height:${rect.height}px`,
-    ].join(';');
-    // The overlay lives inside the shadow root's flow so it scrolls with the
-    // text; `position: relative` on the flow is what anchors it.
-    this.host.flow.append(mark);
-    this.speechHighlight = mark;
     this.scrollIntoView(chunk);
+    const rawRects =
+      typeof range.getClientRects === 'function'
+        ? [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0)
+        : [];
+    const fallback = rawRects.length === 0 ? rangeRect(range) : null;
+    const rects =
+      rawRects.length > 0 ? rawRects : fallback && (fallback.width > 0 || fallback.height > 0) ? [fallback] : [];
+    if (rects.length === 0) return;
+
+    const hostRect = this.host.flow.getBoundingClientRect();
+    let firstMark: HTMLElement | null = null;
+    for (const rect of rects) {
+      const mark = document.createElement('div');
+      mark.className = 'reader-speech-highlight';
+      mark.dataset['readerMark'] = 'speech';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.style.cssText = [
+        'position:absolute',
+        `left:${rect.left - hostRect.left + this.host.flow.scrollLeft}px`,
+        `top:${rect.top - hostRect.top + this.host.flow.scrollTop}px`,
+        `width:${rect.width}px`,
+        `height:${rect.height}px`,
+      ].join(';');
+      // The overlay lives inside the shadow root's flow so it scrolls with the
+      // text; `position: relative` on the flow is what anchors it.
+      this.host.flow.append(mark);
+      if (!firstMark) firstMark = mark;
+    }
+    this.speechHighlight = firstMark;
   }
 
   /**
@@ -2537,10 +2597,19 @@ export class ReaderView {
       if (x < flow.scrollLeft || x >= flow.scrollLeft + flow.clientWidth) this.scrollToColumnAt(x);
       return;
     }
-    this.revealRange(range);
+    const scroller = this.scroller;
+    const hostRect = scroller.getBoundingClientRect();
+    if (this.usesTextPages()) {
+      if (rect.bottom <= hostRect.top || rect.top >= hostRect.bottom) this.revealRange(range);
+      return;
+    }
+    if (rect.top < hostRect.top + 8 || rect.bottom > hostRect.bottom - 8) {
+      scroller.scrollTop += rect.top - hostRect.top - hostRect.height / 3;
+    }
   }
 
   clearSpeechHighlight(): void {
+    for (const mark of this.host.flow.querySelectorAll('[data-reader-mark="speech"]')) mark.remove();
     this.speechHighlight?.remove();
     this.speechHighlight = null;
   }
@@ -2548,23 +2617,38 @@ export class ReaderView {
   /**
    * The sentence to start reading from, for "read from here".
    *
-   * Found by asking the flow which block is at the top of the reading area and
-   * then taking the first sentence inside it. Measuring the viewport rather than
-   * scaling the position fraction matters: in paged mode the leading edge of a
-   * page is a column boundary, and a fraction of the chapter maps to a sentence
-   * that can be a whole paragraph away from what the reader is looking at.
+   * Found by asking the viewport scroller which sentence is at the leading edge
+   * of the visible reading area. In scroll mode `this.host` is the scroller
+   * while `this.host.flow` is the full chapter; measuring against `this.scroller`
+   * ensures we inspect the visible viewport rather than the chapter's top.
    */
   speechAnchor(): SpokenChunk | null {
     if (this.spokenChunks.length === 0) return null;
     const hostRect = this.scroller.getBoundingClientRect();
-    if (hostRect.width === 0 && hostRect.height === 0) return this.spokenChunks[0] ?? null;
-    const edge = this.usesColumns() ? hostRect.left + 4 : hostRect.top + 4;
     const first = this.spokenChunks[0] ?? null;
+    if (hostRect.width === 0 && hostRect.height === 0) return first;
+    if (this.usesColumns()) {
+      const leftEdge = hostRect.left - 2;
+      const rightEdge = hostRect.right;
+      for (const chunk of this.spokenChunks) {
+        const rect = this.chunkRect(chunk);
+        if (!rect) return first;
+        if (rect.width === 0 && rect.height === 0) continue;
+        if (rect.right > hostRect.left + 4 && rect.left < rightEdge && rect.left >= leftEdge) return chunk;
+      }
+      for (const chunk of this.spokenChunks) {
+        const rect = this.chunkRect(chunk);
+        if (!rect) return first;
+        if (rect.right > hostRect.left + 4 && rect.left < rightEdge) return chunk;
+      }
+      return this.spokenChunks[this.spokenChunks.length - 1] ?? first;
+    }
+    const topEdge = hostRect.top + 4;
     for (const chunk of this.spokenChunks) {
       const rect = this.chunkRect(chunk);
       if (!rect) return first;
-      const start = this.usesColumns() ? rect.left : rect.top;
-      if (start >= edge) return chunk;
+      if (rect.width === 0 && rect.height === 0) continue;
+      if (rect.bottom > topEdge) return chunk;
     }
     return this.spokenChunks[this.spokenChunks.length - 1] ?? first;
   }
