@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ReaderView } from '../src/ui/reader-view.ts';
+import { ReaderScreen } from '../src/ui/reader-screen.tsx';
 import type { BookDoc } from '../src/formats/types.ts';
 import { AiCompanionSheet, type CompanionData, type CompanionEntity } from '../src/ui/ai-companion.tsx';
 import { computeForceLayout } from '../src/ui/character-graph.tsx';
@@ -39,6 +40,52 @@ function makeDoc(html: string): BookDoc {
   };
 }
 
+it('uses the active chapter for the glossary and discards late results after returning to an earlier chapter', async () => {
+  vi.useFakeTimers();
+  try {
+    const pending: Array<
+      (response: { items: Array<Pick<CompanionEntity, 'category' | 'name' | 'aliases'>>; uptoSeq: number }) => void
+    > = [];
+    const aiGlossary = vi.fn(
+      (_bookId: string, _input: { sectionIndex: number }) => new Promise((resolve) => pending.push(resolve)),
+    );
+    const paintGlossary = vi.fn();
+    const screen = Object.create(ReaderScreen.prototype);
+    Object.assign(screen, {
+      book: { id: 'fixture-book' },
+      chrome: { currentSectionId: '', chapterIndex: 0, aiCompanionAvailable: true },
+      options: { api: { aiGlossary } },
+      view: { paintGlossary },
+      viewEpoch: 1,
+      loadingToken: 1,
+      activeGlossaryKey: null,
+      readingTime: { activity() {} },
+      paintNotes() {},
+      bookmarksHere: () => [],
+      startPrefetch() {},
+      recordSpeechAnchor() {},
+      patch(values: object) {
+        Object.assign(this.chrome, values);
+      },
+    });
+    screen.onPosition({ sectionId: 'chapter-3', chapterPosition: 2, locator: 'chapter-3' });
+    // onChapterChange also updates the section ID before onPosition runs.
+    screen.chrome.currentSectionId = 'chapter-1';
+    screen.onPosition({ sectionId: 'chapter-1', chapterPosition: 0, locator: 'chapter-1' });
+    expect(aiGlossary.mock.calls).toEqual([
+      ['fixture-book', { sectionIndex: 2 }],
+      ['fixture-book', { sectionIndex: 0 }],
+    ]);
+    pending[1]!({ items: [{ category: 'term', name: '第一章人物', aliases: [] }], uptoSeq: 0 });
+    await Promise.resolve();
+    pending[0]!({ items: [{ category: 'term', name: '第三章剧透', aliases: [] }], uptoSeq: 2 });
+    await Promise.resolve();
+    expect(paintGlossary).toHaveBeenLastCalledWith([expect.objectContaining({ label: '第一章人物' })]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe('ReaderView E2E: Shadow DOM chapterText, TTS anchor & highlight', () => {
   it('extracts chapterText through Shadow DOM while skipping style and reader-mark overlays', async () => {
     const container = document.createElement('div');
@@ -69,58 +116,64 @@ describe('ReaderView E2E: Shadow DOM chapterText, TTS anchor & highlight', () =>
     container.remove();
   });
 
-  it('picks the visible sentence in scroll mode (not chunk 0) and paints multi-rect speech highlights', async () => {
-    const container = document.createElement('div');
-    document.body.append(container);
-    const view = new ReaderView({
-      container,
-      doc: makeDoc('<p>第一句在顶部。</p><p>第二句在当前屏幕。</p><p>第三句在下面。</p>'),
-    });
-    await view.open(0, 0);
-    view.applySettings({ mode: 'scroll' });
+  it.each([
+    ['epub', 'scroll'],
+    ['txt', 'paged'],
+  ] as const)(
+    'picks the visible sentence in %s %s mode and paints multi-rect speech highlights',
+    async (format, mode) => {
+      const container = document.createElement('div');
+      document.body.append(container);
+      const view = new ReaderView({
+        container,
+        doc: { ...makeDoc('<p>第一句在顶部。</p><p>第二句在当前屏幕。</p><p>第三句在下面。</p>'), format },
+      });
+      await view.open(0, 0);
+      view.applySettings({ mode });
 
-    const host = container.querySelector('book-content') as HTMLElement & { flow: HTMLElement };
-    // Simulate scroll mode where host (the viewport scroller) is at top=48..648,
-    // while host.flow (the full chapter) has been scrolled up to top=-952.
-    host.getBoundingClientRect = () => makeRect(0, 48, 400, 600);
-    host.flow.getBoundingClientRect = () => makeRect(0, -952, 400, 2000);
+      const host = container.querySelector('book-content') as HTMLElement & { flow: HTMLElement };
+      // Simulate scroll mode where host (the viewport scroller) is at top=48..648,
+      // while host.flow (the full chapter) has been scrolled up to top=-952.
+      host.getBoundingClientRect = () => makeRect(0, 48, 400, 600);
+      host.flow.getBoundingClientRect = () => makeRect(0, -952, 400, 2000);
 
-    // Mock Range geometry per sentence text.
-    const origCreateRange = document.createRange.bind(document);
-    const spyRange = vi.spyOn(document, 'createRange').mockImplementation(() => {
-      const r = origCreateRange();
-      const rectFor = (): DOMRect => {
-        const txt = r.toString();
-        if (txt.includes('第一句')) return makeRect(20, -900, 200, 24);
-        if (txt.includes('第二句')) return makeRect(20, 120, 240, 24);
-        return makeRect(20, 420, 220, 24);
-      };
-      r.getBoundingClientRect = () => rectFor();
-      r.getClientRects = () => {
-        const main = rectFor();
-        return [main, makeRect(main.left, main.top + 28, main.width / 2, 24)] as unknown as DOMRectList;
-      };
-      return r;
-    });
+      // Mock Range geometry per sentence text.
+      const origCreateRange = document.createRange.bind(document);
+      const spyRange = vi.spyOn(document, 'createRange').mockImplementation(() => {
+        const r = origCreateRange();
+        const rectFor = (): DOMRect => {
+          const txt = r.toString();
+          if (txt.includes('第一句')) return makeRect(20, -900, 200, 24);
+          if (txt.includes('第二句')) return makeRect(20, 120, 240, 24);
+          return makeRect(20, 420, 220, 24);
+        };
+        r.getBoundingClientRect = () => rectFor();
+        r.getClientRects = () => {
+          const main = rectFor();
+          return [main, makeRect(main.left, main.top + 28, main.width / 2, 24)] as unknown as DOMRectList;
+        };
+        return r;
+      });
 
-    const anchor = view.speechAnchor();
-    expect(anchor).not.toBeNull();
-    expect(anchor?.text).toBe('第二句在当前屏幕。');
+      const anchor = view.speechAnchor();
+      expect(anchor).not.toBeNull();
+      expect(anchor?.text).toBe('第二句在当前屏幕。');
 
-    // Highlight the anchored chunk and verify multiple line overlays are painted with data-reader-mark="speech".
-    view.highlightSpokenChunk(anchor);
-    const marks = host.flow.querySelectorAll('[data-reader-mark="speech"]');
-    expect(marks.length).toBe(2);
-    expect(marks[0]?.className).toBe('reader-speech-highlight');
+      // Highlight the anchored chunk and verify multiple line overlays are painted with data-reader-mark="speech".
+      view.highlightSpokenChunk(anchor);
+      const marks = host.flow.querySelectorAll('[data-reader-mark="speech"]');
+      expect(marks.length).toBe(2);
+      expect(marks[0]?.className).toBe('reader-speech-highlight');
 
-    // Clear removes all painted overlays.
-    view.clearSpeechHighlight();
-    expect(host.flow.querySelectorAll('[data-reader-mark="speech"]').length).toBe(0);
+      // Clear removes all painted overlays.
+      view.clearSpeechHighlight();
+      expect(host.flow.querySelectorAll('[data-reader-mark="speech"]').length).toBe(0);
 
-    spyRange.mockRestore();
-    view.dispose();
-    container.remove();
-  });
+      spyRange.mockRestore();
+      view.dispose();
+      container.remove();
+    },
+  );
 
   it('picks the sentence on the current column in paged mode', async () => {
     const container = document.createElement('div');

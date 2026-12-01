@@ -289,7 +289,11 @@ export class ReaderScreen {
   private glossaryEntries = new Map<string, CompanionEntity>();
   private glossaryUptoSeq = 0;
   private activeGlossaryKey: string | null = null;
-  private glossaryLoadedKey = '';
+  private glossaryContext: {
+    key: string;
+    load: (options: Parameters<ReaderApi['aiCompanion']>[1]) => ReturnType<ReaderApi['aiCompanion']>;
+    updatedByCompanion: boolean;
+  } | null = null;
   private toolsSelection: TextAnchor | null = null;
   private toolsReturn = '';
   private preview: SpeechEngine | null = null;
@@ -447,6 +451,7 @@ export class ReaderScreen {
     this.element.style.setProperty('--reader-brightness', String(clampBrightness(this.settings.brightness)));
     document.documentElement.dataset.readerBrightness = String(clampBrightness(this.settings.brightness));
     document.documentElement.dataset.readerChrome = this.chromeVisible ? 'visible' : 'hidden';
+    const companion = this.companionOpen ? this.glossaryContext : null;
     flushSync(() =>
       this.ui.render(
         <ReaderChrome
@@ -489,18 +494,13 @@ export class ReaderScreen {
                   }}
                 />
               )}
-              {this.companionOpen && this.book && (
+              {companion && (
                 <AiCompanionSheet
-                  key={`${this.book.id}:${this.chrome.chapterIndex}`}
-                  load={({ window: windowSize, backfill, generateRecap }) =>
-                    this.options.api.aiCompanion(this.book!.id, {
-                      ...(this.chrome.chapterIndex > 0 ? { sectionIndex: this.chrome.chapterIndex - 1 } : {}),
-                      window: windowSize,
-                      ...(backfill ? { backfill: true } : {}),
-                      ...(generateRecap !== undefined ? { generateRecap } : {}),
-                    })
-                  }
+                  key={companion.key}
+                  load={companion.load}
                   onLoaded={(data) => {
+                    if (this.disposed || this.glossaryContext !== companion) return;
+                    companion.updatedByCompanion = true;
                     this.applyGlossary(data.entities, data.uptoSeq);
                   }}
                   onClose={() => {
@@ -877,6 +877,8 @@ export class ReaderScreen {
     this.annotation = null;
     this.footnote = null;
     this.assist = null;
+    this.companionOpen = false;
+    this.clearGlossary();
     this.viewer = null;
     this.viewerOverNativePage = false;
     this.toolsReturn = '';
@@ -901,6 +903,8 @@ export class ReaderScreen {
       refreshingChapter: false,
       sourceName: '',
       chapterUrl: '',
+      currentSectionId: '',
+      chapterIndex: 0,
       toc: [],
     });
     this.setStatus('loading', '正在载入…');
@@ -1243,6 +1247,7 @@ export class ReaderScreen {
     this.chapterRefresh?.abort();
     this.stopPreview();
     this.disposed = true;
+    this.glossaryContext = null;
     this.loadingToken += 1;
     this.viewEpoch += 1;
     this.tts?.dispose();
@@ -1370,19 +1375,31 @@ export class ReaderScreen {
     );
   }
 
-  private async refreshGlossary(force = false): Promise<void> {
+  private clearGlossary(): void {
+    this.glossaryContext = null;
+    this.activeGlossaryKey = null;
+    this.applyGlossary([], 0);
+  }
+
+  private async refreshGlossary(): Promise<void> {
     const book = this.book;
-    if (!book || !this.chrome.aiCompanionAvailable || typeof this.options.api.aiGlossary !== 'function') return;
-    const sectionIndex = Math.max(0, this.chrome.chapterIndex - 1);
-    const key = `${book.id}:${sectionIndex}`;
-    if (!force && key === this.glossaryLoadedKey) {
-      if (this.glossaryEntries.size > 0) this.applyGlossary([...this.glossaryEntries.values()], this.glossaryUptoSeq);
-      return;
-    }
-    this.glossaryLoadedKey = key;
+    const sectionIndex = this.chrome.chapterIndex - 1;
+    if (!book || !this.view || !this.chrome.aiCompanionAvailable || sectionIndex < 0) return;
+    const key = `${this.loadingToken}:${this.viewEpoch}:${sectionIndex}`;
+    if (this.glossaryContext?.key === key) return;
+    const shouldRender = this.companionOpen || this.activeGlossaryKey !== null;
+    this.clearGlossary();
+    const context: NonNullable<ReaderScreen['glossaryContext']> = {
+      key,
+      load: (options) => this.options.api.aiCompanion(book.id, { ...options, sectionIndex }),
+      updatedByCompanion: false,
+    };
+    this.glossaryContext = context;
+    if (shouldRender) this.patch({});
+    if (typeof this.options.api.aiGlossary !== 'function') return;
     try {
       const result = await this.options.api.aiGlossary(book.id, { sectionIndex });
-      if (this.disposed || this.book?.id !== book.id) return;
+      if (this.disposed || this.glossaryContext !== context || context.updatedByCompanion) return;
       this.applyGlossary(result.items, result.uptoSeq);
     } catch {
       // Glossary underlines are a best-effort progressive enhancement.
@@ -2100,6 +2117,8 @@ export class ReaderScreen {
       await doc.loadSection(index);
       if (token !== this.loadingToken) return;
       this.stopSpeech();
+      this.companionOpen = false;
+      this.clearGlossary();
       this.pendingPosition = null;
       if (this.progressTimer) clearTimeout(this.progressTimer);
       this.manifest = { ...previous, ...content, content };
@@ -2310,6 +2329,7 @@ export class ReaderScreen {
     this.stopPrefetch();
     this.prefetchChapter = null;
     const epoch = ++this.viewEpoch;
+    this.clearGlossary();
     this.detachGestures?.();
     for (const off of this.viewListeners) off();
     this.viewListeners.length = 0;
@@ -2388,6 +2408,7 @@ export class ReaderScreen {
       onChapterChange: (index, section) => {
         if (epoch !== this.viewEpoch) return;
         this.annotation = null;
+        if (section.id !== this.chrome.currentSectionId) this.clearGlossary();
         // One patch, and `syncTocPosition` folds its own correction into the same
         // one rather than issuing a second. A chapter change is the one moment
         // several pieces of chrome move together (label, section, progress, the
@@ -2918,7 +2939,6 @@ export class ReaderScreen {
     const title = position.chapterTitle;
     const sectionId = position.sectionId;
     const chapterMoved = sectionId !== this.chrome.currentSectionId;
-    if (chapterMoved) void this.refreshGlossary();
     this.patch({
       bookmarked: this.bookmarksHere(position.locator).length > 0,
       progress: position.percentage,
@@ -2930,6 +2950,7 @@ export class ReaderScreen {
       ...(title ? { chapterLabel: title } : {}),
       ...(chapterMoved ? { currentSectionId: sectionId } : {}),
     });
+    void this.refreshGlossary();
 
     this.startPrefetch(position);
     this.pendingPosition = position;
