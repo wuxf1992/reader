@@ -848,7 +848,16 @@ async function runMediaReview(browser, fixture, checks, errors) {
   assert.equal(await page.locator('.art-video-player').count(), 1);
   assert.equal(await page.locator('.art-control-fullscreen').count(), 0, 'Reader owns fullscreen');
   const sessionVideo = await page.locator('.media-player video').elementHandle();
-  await sessionVideo.evaluate((video) => video.pause());
+  // The fixture's part ends at 2s. Reset after the playback and screenshot checks,
+  // so the transport assertions do not play into the part boundary.
+  await sessionVideo.evaluate((video) => {
+    video.pause();
+    video.currentTime = 0;
+  });
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.media-player video');
+    return video.paused && !video.seeking && video.currentTime < 0.1;
+  });
   await page.locator('.art-control-playAndPause').click();
   await page.waitForFunction(() => !document.querySelector('.media-player video').paused);
   await page.locator('.art-control-playAndPause').click();
@@ -935,7 +944,7 @@ async function runMediaReview(browser, fixture, checks, errors) {
   await page.goto(`${origin}/#/media/video`);
   await waitMediaHeading(page, '影视');
   await page.getByRole('link', { name: '搜索', exact: true }).click();
-  await page.waitForURL(/#\/media\/search$/);
+  await page.waitForURL(/#\/media\/search\?scope=video$/);
   await waitMediaHeading(page, '搜索');
   await page.goBack();
   await waitMediaHeading(page, '影视');

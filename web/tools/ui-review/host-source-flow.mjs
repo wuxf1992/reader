@@ -64,17 +64,29 @@ async function shot(name) {
   );
   await page.screenshot({ path: join(shots, 'sources-e2e-' + name + '.png'), animations: 'disabled' });
 }
-// 添加来源 opens the editor page (/sources/manage/new); saving returns to the hub.
+const manageType = () => page.getByRole('combobox', { name: '管理类型', exact: true });
+async function pickManagedSource(name) {
+  await manageType().click();
+  await page.getByRole('option', { name, exact: true }).click();
+}
+async function openAddSource() {
+  await page.locator('.source-manager').getByRole('button', { name: '管理', exact: true }).click();
+  await page.getByRole('menuitem', { name: '添加来源类型', exact: true }).click();
+}
 async function addSource(name) {
-  await page.getByRole('link', { name: '添加来源', exact: true }).click();
+  await openAddSource();
   await page.getByLabel('来源类型').and(page.locator('select')).selectOption('reader.source.demo/demo-chapters');
   await page.getByLabel('名称', { exact: true }).fill(name);
   await button('保存').click();
-  await tab('书源管理').click();
-  await page.locator('.sources-row').getByText(name, { exact: true }).waitFor();
+  await selectedTab('来源管理');
+  await pickManagedSource(name);
+  await page
+    .locator('.source-manager')
+    .getByText(name + '已启用，可在“搜书”或“浏览”中使用。')
+    .waitFor();
   await idle();
   assert.equal(await page.getByRole('dialog').count(), 0);
-  assert.equal(new URL(page.url()).hash, '#/sources?tab=sources');
+  assert.match(new URL(page.url()).hash, /^#\/sources\?tab=sources(?:&|$)/);
 }
 async function openInstaller(mode) {
   await button('安装插件').click();
@@ -213,13 +225,13 @@ try {
   assert.ok((await page.locator('.sources-row').filter({ hasText: 'Upload example' }).innerText()).includes('1.1.0'));
   await shot('plugins-enabled-desktop');
   await page.setViewportSize({ width: 390, height: 844 });
-  await tab('书源管理').click();
+  await tab('来源管理').click();
   await addSource('示例章节源');
   await addSource('第二个章节源');
   await page.reload();
-  await tab('书源管理').click();
-  await page.locator('.sources-row').getByText('示例章节源', { exact: true }).waitFor();
-  await tab('书源管理').focus();
+  await tab('来源管理').click();
+  await pickManagedSource('示例章节源');
+  await tab('来源管理').focus();
   await page.keyboard.press('ArrowRight');
   await selectedTab('自动追更');
   await shot('hub-updates-mobile');
@@ -230,12 +242,12 @@ try {
   await selectedTab('搜书');
   assert.equal(await page.getByRole('link', { name: '添加来源', exact: true }).count(), 0);
   await shot('search-empty-mobile');
-  await tab('书源管理').click();
-  const row = page.locator('.sources-row').filter({ hasText: '示例章节源' });
-  await row.getByRole('button', { name: '管理', exact: true }).click();
+  await tab('来源管理').click();
+  await pickManagedSource('示例章节源');
+  await page.locator('.source-manager').getByRole('button', { name: '管理', exact: true }).click();
   await page.getByRole('menuitem', { name: '设为默认', exact: true }).click();
   await idle();
-  await row.locator('.source-default-badge').waitFor();
+  await manageType().getByText('示例章节源（默认）', { exact: true }).waitFor();
   await shot('hub-management-mobile');
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 844 });
@@ -243,9 +255,7 @@ try {
   }
   await page.reload();
   await tab('搜书').click();
-  await page.waitForFunction(
-    () => document.querySelector('[aria-label="选择来源"]')?.selectedOptions[0]?.textContent === '示例章节源（默认）',
-  );
+  await button('选择来源').getByText('示例章节源（默认）', { exact: true }).waitFor();
   await page.getByLabel('搜索书籍', { exact: true }).waitFor();
   const searchAlignment = await button('搜索').evaluate((node) => {
     const icon = node.querySelector('svg').getBoundingClientRect();
@@ -400,8 +410,8 @@ try {
     }
   }
   await page.goto(base + '/#/sources');
-  await tab('书源管理').click();
-  await page.getByRole('link', { name: '添加来源', exact: true }).click();
+  await tab('来源管理').click();
+  await openAddSource();
   await page.getByLabel('来源类型').and(page.locator('select')).selectOption('reader.source.demo/demo-chapters');
   await page.getByLabel('名称', { exact: true }).fill('保留的草稿');
   await page.route('**/api/v1/sources', (route) =>
@@ -411,7 +421,7 @@ try {
   );
   for (const width of [390, 1920]) {
     await page.setViewportSize({ width, height: 900 });
-    const feedback = page.locator('.sources-body [role=alert]').filter({ hasText: '保存失败，请稍后重试。' });
+    const feedback = page.getByRole('alert').filter({ hasText: '保存失败，请稍后重试。' });
     await button('保存').click();
     await feedback.waitFor();
     assert.equal(await page.getByLabel('名称', { exact: true }).inputValue(), '保留的草稿');
@@ -419,7 +429,7 @@ try {
     await shot('source-draft-save-error-' + width);
   }
   await button('取消').click();
-  await page.waitForURL(/#\/sources(?:\?tab=sources)?$/);
+  await page.waitForURL(/#\/sources\?tab=sources(?:&|$)/);
   assert.deepEqual(errors, []);
   console.log(
     'PASS insecure HTTP without crypto.randomUUID + SQLite + stdio plugin + production Web: registration, tgz upload, npm registry install, auto-enable, independent instances, tabs, layout, streamed search, acquisition and chapter reading',

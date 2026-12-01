@@ -37,6 +37,9 @@ if (process.env.MEDIA_REVIEW_MEMBER === '1')
 const ctx = { config, db, users, settings: new BusinessSettings(db, config) } as AppContext;
 registerErrorHandler(app);
 registerAuthRoutes(app, ctx);
+// Online-source shortcuts use these queries even when the media fixture has no plugins.
+app.get('/api/v1/sources', async () => ({ sources: [] }));
+app.get('/api/v1/sources/types', async () => ({ types: [] }));
 registerMediaRoutes(app, ctx, {
   metadataProviders:
     process.env.MEDIA_REVIEW_LIVE_TMDB === '1'

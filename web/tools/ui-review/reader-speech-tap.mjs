@@ -86,12 +86,12 @@ try {
               controls = bar.querySelector('.tts-controls').getBoundingClientRect(),
               progress = bar.querySelector('.tts-progress').getBoundingClientRect(),
               box = bar.getBoundingClientRect(),
-              start = d.querySelector('.speech-start').getBoundingClientRect();
+              settings = d.querySelector('.speech-rate').getBoundingClientRect();
             return {
               controls: controls.toJSON(),
               progress: progress.toJSON(),
               bar: box.toJSON(),
-              start: start.toJSON(),
+              settings: settings.toJSON(),
               buttons: [...bar.querySelectorAll('button')].map((b) => b.getBoundingClientRect().toJSON()),
               scrollWidth: d.scrollWidth,
               clientWidth: d.clientWidth,
@@ -99,10 +99,10 @@ try {
           });
           await page.screenshot({ path: output + `${engine}-${width}.png` });
           assert(
-            layout.progress.top >= layout.controls.bottom - 1,
+            layout.controls.top >= layout.progress.bottom - 1,
             `${engine} ${width}: speech progress overlaps transport controls ${JSON.stringify(layout)}`,
           );
-          assert(layout.start.top >= layout.bar.bottom - 1, 'speech bar must not cover the start button/settings');
+          assert(layout.settings.top >= layout.bar.bottom - 1, 'speech bar must not cover the rate controls');
           assert(
             layout.buttons.every((b) => b.x >= layout.bar.x - 1 && b.right <= layout.bar.right + 1 && b.width >= 43),
             'all speech buttons must fit and remain tappable',
@@ -110,8 +110,13 @@ try {
           assert(layout.scrollWidth <= layout.clientWidth + 1, 'speech settings overflow horizontally');
           await dialog.getByRole('button', { name: '暂停朗读', exact: true }).click();
           await dialog.getByRole('button', { name: '继续朗读', exact: true }).click();
-          await dialog.getByRole('button', { name: '停止朗读', exact: true }).click();
-          await dialog.locator('.tts-bar').waitFor({ state: 'detached' });
+          await dialog.getByRole('button', { name: '从本页重新朗读', exact: true }).click();
+          await dialog.getByRole('button', { name: '暂停朗读', exact: true }).waitFor();
+          await dialog
+            .getByRole('group', { name: '朗读控制' })
+            .getByRole('button', { name: '停止', exact: true })
+            .click();
+          await dialog.locator('.tts-bar[data-state="idle"]').waitFor();
           await dialog.getByRole('button', { name: '关闭', exact: true }).click();
           await dialog.waitFor({ state: 'detached' });
           const scrub = page.locator('.progress-scrubber'),

@@ -3657,10 +3657,8 @@ export class ReaderScreen {
    *
    * The trim is what makes the HTTP engine work at all: the server refuses an
    * utterance over 800 characters, and a TXT chapter with no punctuation in it
-   * produces exactly one of those. Splitting a long sentence into ≤700-character
-   * pieces *for the engine only* keeps the highlight anchored to the original
-   * chunk, because `speechQueue` still holds the untrimmed list and the index
-   * arithmetic is done against that.
+   * produces exactly one of those. Each ≤700-character piece keeps its offset
+   * in the original text. The highlight and transport use the engine's queue.
    */
   private rememberSpeechChunks(view: ReaderView): SpokenChunk[] {
     const chunks = view.speechChunks as SpokenChunk[];
@@ -3701,20 +3699,10 @@ export class ReaderScreen {
     this.view?.clearSpeechHighlight();
   }
 
-  /**
-   * The index of the sentence being spoken, on the *untrimmed* queue.
-   *
-   * The engine may be speaking a fragment of a long sentence (see
-   * `rememberSpeechChunks`), and the reader's idea of "the current sentence" is
-   * the whole one. Mapping back through the original chunk is what makes the
-   * progress bar's denominator match the highlight.
-   */
+  /** The position of the engine's current sentence or fragment. */
   private speechQueueIndex(): number {
     const chunk = this.speechCursor;
     if (!chunk) return -1;
-    // Searched on the engine's fragment list, because that is the list the index
-    // refers to; the fragment for a split sentence carries the original sentence's
-    // `start`, so identity comparison against the engine's own list is exact.
     return this.lastSpeechQueue.indexOf(chunk);
   }
 

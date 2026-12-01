@@ -513,8 +513,7 @@ export class AiCompanionService {
   }
 
   /**
-   * Fast synchronous lookup of spoiler-free prior-chapter memory relevant to a
-   * selected passage in `AiAssistSheet` (`section_seq <= uptoSeq`).
+   * Looks up the reader's permitted prior-chapter memory for a selected passage.
    */
   async buildSpoilerFreeMemory(userId: string, bookId: string, uptoSeq: number, selectedText: string): Promise<string> {
     const model = this.config().model;
