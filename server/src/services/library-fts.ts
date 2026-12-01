@@ -2,8 +2,7 @@ import type { AppContext } from '../http/context.ts';
 import type { AssetPayload, ContentItem, Manifest } from '../indexer/formats/index.ts';
 import { FilePublications } from '../publications/files.ts';
 import { BookViewModes } from './book-view-modes.ts';
-import { ReadingOverrideService } from './reading-overrides.ts';
-import { correctedSearchText, htmlSearchText, plainSearchText } from './book-search.ts';
+import { htmlSearchText, plainSearchText } from './book-search.ts';
 import { resolveProgressSectionIndex } from './mcp.ts';
 import { badRequest } from '../lib/errors.ts';
 
@@ -34,6 +33,7 @@ interface FtsRow {
 const MAX_AUTO_INDEX_BOOKS = 10;
 const MAX_CHAPTERS_PER_BOOK_INDEX = 500;
 const MAX_SEARCH_HITS = 50;
+const RAW_INDEX_PREFIX = 'raw:';
 
 /**
  * Lazy SQLite FTS5 full-text index across books.
@@ -107,11 +107,12 @@ export class LibraryFtsService {
         'SELECT content_hash FROM book_fts_state WHERE book_id = ?',
         book.id,
       );
-      if (state && state.content_hash === row.content_hash) {
+      const indexHash = RAW_INDEX_PREFIX + row.content_hash;
+      if (state?.content_hash === indexHash) {
         skipped += 1;
         continue;
       }
-      const count = await this.indexOneBook(userId, book.id, book.format, row.content_hash);
+      const count = await this.indexOneBook(userId, book.id, book.format, indexHash);
       if (count > 0) indexed += 1;
       else skipped += 1;
     }
@@ -143,16 +144,21 @@ export class LibraryFtsService {
       return { query, indexedBooks: 0, newlyIndexed, hits: [] };
     }
 
-    const placeholders = allowedIds.map(() => '?').join(',');
-    const indexedBooks =
-      this.ctx.db.get<{ n: number }>(
-        `SELECT COUNT(*) AS n FROM book_fts_state WHERE book_id IN (${placeholders})`,
+    // Old indexes may contain a reader's corrections. Only query indexes built from the current original text.
+    const indexedIds = this.ctx.db
+      .all<{ book_id: string }>(
+        `SELECT s.book_id FROM book_fts_state s JOIN books b ON b.id = s.book_id
+         WHERE s.book_id IN (${allowedIds.map(() => '?').join(',')}) AND s.content_hash = ? || b.content_hash`,
         ...allowedIds,
-      )?.n ?? 0;
+        RAW_INDEX_PREFIX,
+      )
+      .map((row) => row.book_id);
+    const indexedBooks = indexedIds.length;
 
     if (indexedBooks === 0) {
       return { query, indexedBooks: 0, newlyIndexed, hits: [] };
     }
+    const placeholders = indexedIds.map(() => '?').join(',');
 
     // FTS5 trigram handles queries >= 3 chars via index; shorter CJK/word queries fall back to instr().
     const useMatch = this.ftsAvailable && query.length >= 3;
@@ -164,7 +170,7 @@ export class LibraryFtsService {
            FROM book_fts
            WHERE book_id IN (${placeholders}) AND book_fts MATCH ?
            LIMIT ?`,
-          ...allowedIds,
+          ...indexedIds,
           ftsQuery,
           fetchLimit,
         )
@@ -173,7 +179,7 @@ export class LibraryFtsService {
            FROM book_fts
            WHERE book_id IN (${placeholders}) AND instr(lower(content), lower(?)) > 0
            LIMIT ?`,
-          ...allowedIds,
+          ...indexedIds,
           query,
           fetchLimit,
         );
@@ -236,13 +242,12 @@ export class LibraryFtsService {
     const manifest = await this.loadManifest(userId, bookId, format);
     if (!manifest || !['text', 'reflowable'].includes(manifest.kind)) return 0;
 
-    const overrides = new ReadingOverrideService(this.ctx.db).get(userId, bookId);
     const items = manifest.items.slice(0, MAX_CHAPTERS_PER_BOOK_INDEX);
     const extracted: Array<{ seq: number; href: string; title: string; text: string }> = [];
 
     for (let seq = 0; seq < items.length; seq += 1) {
       const item = items[seq]!;
-      const text = await this.tryLoadSectionText(bookId, format, item, overrides);
+      const text = await this.tryLoadSectionText(bookId, format, item);
       if (!text || !text.trim()) continue;
       extracted.push({ seq, href: item.href, title: item.title, text });
     }
@@ -284,12 +289,7 @@ export class LibraryFtsService {
     return handler.manifest(context);
   }
 
-  private async tryLoadSectionText(
-    bookId: string,
-    format: string,
-    item: ContentItem,
-    overrides: ReturnType<ReadingOverrideService['get']>,
-  ): Promise<string | null> {
+  private async tryLoadSectionText(bookId: string, format: string, item: ContentItem): Promise<string | null> {
     const isChapters = this.ctx.sources?.chapters.has(bookId) ?? false;
     let payload: AssetPayload | undefined;
     try {
@@ -318,11 +318,7 @@ export class LibraryFtsService {
       }
       if (!payload.data || payload.data.length > 8 * 1024 * 1024) return null;
       const raw = payload.data.toString('utf8');
-      return correctedSearchText(
-        /html|xml/i.test(payload.contentType) ? htmlSearchText(raw) : plainSearchText(raw),
-        item.href,
-        overrides,
-      );
+      return /html|xml/i.test(payload.contentType) ? htmlSearchText(raw) : plainSearchText(raw);
     } catch {
       return null;
     } finally {

@@ -4,8 +4,7 @@ import type { AppContext } from '../http/context.ts';
 import type { AssetPayload, ContentItem, Manifest } from '../indexer/formats/index.ts';
 import { FilePublications } from '../publications/files.ts';
 import { BookViewModes } from './book-view-modes.ts';
-import { ReadingOverrideService } from './reading-overrides.ts';
-import { correctedSearchText, htmlSearchText, plainSearchText } from './book-search.ts';
+import { htmlSearchText, plainSearchText } from './book-search.ts';
 import { resolveProgressSectionIndex } from './mcp.ts';
 import type { AiConfig } from './ai.ts';
 import { AppError, badRequest } from '../lib/errors.ts';
@@ -288,7 +287,7 @@ export class AiCompanionService {
 
     const uptoSeq = this.resolveUptoSeq(userId, bookId, manifest, options.sectionIndex);
     const windowSize = Math.min(MAX_WINDOW, Math.max(1, Math.trunc(options.window ?? DEFAULT_WINDOW)));
-    const overrides = new ReadingOverrideService(this.ctx.db).get(userId, bookId);
+    const digestPrefix = this.digestPrefix(bookId, manifest.revision);
 
     let newlyExtracted = 0;
     let scannedToStart = false;
@@ -302,18 +301,20 @@ export class AiCompanionService {
       // chapter & model is already digested in ai_chapter_digests.
       if (isChapters) {
         const existing = this.ctx.db.get<{ digest_text: string }>(
-          'SELECT digest_text FROM ai_chapter_digests WHERE book_id = ? AND section_seq = ? AND section_id = ? AND model = ?',
+          `SELECT digest_text FROM ai_chapter_digests
+           WHERE book_id = ? AND section_seq = ? AND section_id = ? AND model = ? AND content_hash GLOB ?`,
           bookId,
           seq,
           item.href,
           c.model,
+          digestPrefix + '*',
         );
         if (existing) return false;
       }
-      const text = await this.tryLoadSectionText(userId, bookId, book.format, item, overrides, signal);
+      const text = await this.tryLoadSectionText(userId, bookId, book.format, item, signal);
       if (!text || text.trim().length < 20) return false;
       const limited = text.slice(0, Math.min(c.maxInputChars, DIGEST_CHAPTER_CHAR_LIMIT));
-      const contentHash = sha256(limited);
+      const contentHash = digestPrefix + sha256(limited);
       const cached = this.ctx.db.get<{ digest_text: string }>(
         'SELECT digest_text FROM ai_chapter_digests WHERE book_id = ? AND section_seq = ? AND content_hash = ? AND model = ?',
         bookId,
@@ -369,7 +370,7 @@ export class AiCompanionService {
     }
 
     // Physical spoiler-free SQL boundary: NEVER select section_seq > uptoSeq.
-    const digests = this.readCachedDigests(bookId, c.model, uptoSeq, manifest.items);
+    const digests = this.readCachedDigests(bookId, c.model, uptoSeq, digestPrefix, manifest.items);
     const graph = mergeCompanionGraph(digests);
     const uncachedChapters = scannedToStart ? 0 : Math.max(0, uptoSeq + 1 - digests.length);
     const hasMoreBackfill = !scannedToStart && uncachedChapters > 0;
@@ -446,7 +447,9 @@ export class AiCompanionService {
     const c = this.config();
     const { book, manifest } = await this.loadManifest(userId, bookId);
     const uptoSeq = this.resolveUptoSeq(userId, bookId, manifest);
-    const digests = c.model ? this.readCachedDigests(bookId, c.model, uptoSeq, manifest.items) : [];
+    const digests = c.model
+      ? this.readCachedDigests(bookId, c.model, uptoSeq, this.digestPrefix(bookId, manifest.revision), manifest.items)
+      : [];
     const graph = mergeCompanionGraph(digests);
     return {
       bookId,
@@ -475,7 +478,9 @@ export class AiCompanionService {
     const model = this.config().model;
     const { book, manifest } = await this.loadManifest(userId, bookId);
     const uptoSeq = this.resolveUptoSeq(userId, bookId, manifest, options.sectionIndex);
-    const digests = model ? this.readCachedDigests(bookId, model, uptoSeq, manifest.items) : [];
+    const digests = model
+      ? this.readCachedDigests(bookId, model, uptoSeq, this.digestPrefix(bookId, manifest.revision), manifest.items)
+      : [];
     const graph = mergeCompanionGraph(digests);
     const needle = (options.query ?? '').trim().toLowerCase();
     const filtered = graph.entities.filter((entity) => {
@@ -511,10 +516,17 @@ export class AiCompanionService {
    * Fast synchronous lookup of spoiler-free prior-chapter memory relevant to a
    * selected passage in `AiAssistSheet` (`section_seq <= uptoSeq`).
    */
-  buildSpoilerFreeMemory(bookId: string, uptoSeq: number, selectedText: string): string {
+  async buildSpoilerFreeMemory(userId: string, bookId: string, uptoSeq: number, selectedText: string): Promise<string> {
     const model = this.config().model;
     if (!model || uptoSeq < 0 || !selectedText.trim()) return '';
-    const digests = this.readCachedDigests(bookId, model, uptoSeq);
+    const { manifest } = await this.loadManifest(userId, bookId);
+    const digests = this.readCachedDigests(
+      bookId,
+      model,
+      this.resolveUptoSeq(userId, bookId, manifest, uptoSeq),
+      this.digestPrefix(bookId, manifest.revision),
+      manifest.items,
+    );
     if (!digests.length) return '';
     const graph = mergeCompanionGraph(digests);
     const needle = selectedText.toLowerCase();
@@ -555,31 +567,41 @@ export class AiCompanionService {
     return lines.join('\n').slice(0, 800);
   }
 
+  private digestPrefix(bookId: string, revision: string | undefined): string {
+    const edition =
+      revision ??
+      this.ctx.db.get<{ content_hash: string }>('SELECT content_hash FROM books WHERE id = ?', bookId)?.content_hash;
+    // Legacy digests used personal corrections. Reuse only original-text digests for this edition.
+    return `raw:${sha256(edition ?? '')}:`;
+  }
+
   private readCachedDigests(
     bookId: string,
     model: string,
     uptoSeq: number,
-    items?: readonly ContentItem[],
+    digestPrefix: string,
+    items: readonly ContentItem[],
   ): ChapterDigestRecord[] {
     const rows = this.ctx.db.all<DigestRow>(
       `SELECT section_seq, section_id, digest_text, entities_json, relations_json, open_threads_json, created_at
        FROM ai_chapter_digests
-       WHERE book_id = ? AND model = ? AND section_seq <= ?
+       WHERE book_id = ? AND model = ? AND section_seq <= ? AND content_hash GLOB ?
        ORDER BY section_seq ASC, created_at DESC`,
       bookId,
       model,
       uptoSeq,
+      digestPrefix + '*',
     );
     // Keep only the newest record per section_seq.
     const seen = new Set<number>();
     const result: ChapterDigestRecord[] = [];
     for (const row of rows) {
-      if (seen.has(row.section_seq)) continue;
+      if (seen.has(row.section_seq) || items[row.section_seq]?.href !== row.section_id) continue;
       seen.add(row.section_seq);
       result.push({
         sectionSeq: row.section_seq,
         sectionId: row.section_id,
-        ...(items?.[row.section_seq]?.title ? { chapterTitle: items[row.section_seq]!.title } : {}),
+        ...(items[row.section_seq]?.title ? { chapterTitle: items[row.section_seq]!.title } : {}),
         digestText: row.digest_text,
         entities: safeJsonArray<CompanionEntityInput>(row.entities_json),
         relations: safeJsonArray<CompanionRelationInput>(row.relations_json),
@@ -627,7 +649,6 @@ export class AiCompanionService {
     bookId: string,
     format: string,
     item: ContentItem,
-    overrides: ReturnType<ReadingOverrideService['get']>,
     signal?: AbortSignal,
   ): Promise<string | null> {
     const isChapters = this.ctx.sources?.chapters.has(bookId) ?? false;
@@ -663,11 +684,7 @@ export class AiCompanionService {
       }
       if (!payload.data || payload.data.length > 8 * 1024 * 1024) return null;
       const raw = payload.data.toString('utf8');
-      return correctedSearchText(
-        /html|xml/i.test(payload.contentType) ? htmlSearchText(raw) : plainSearchText(raw),
-        item.href,
-        overrides,
-      );
+      return /html|xml/i.test(payload.contentType) ? htmlSearchText(raw) : plainSearchText(raw);
     } catch (error) {
       if (signal?.aborted) throw error;
       this.log?.warn({ err: error, bookId, href: item.href }, 'ai companion failed to load section text');

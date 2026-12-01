@@ -174,7 +174,7 @@ export function registerAiRoutes(app: FastifyInstance, ctx: AppContext) {
       const { bookId, sectionIndex, ...input } = req.body;
       let context = input.context ?? '';
       if (sectionIndex !== undefined && input.action !== 'translate') {
-        const memory = companion.buildSpoilerFreeMemory(bookId, sectionIndex, input.text);
+        const memory = await companion.buildSpoilerFreeMemory(currentUser(req).id, bookId, sectionIndex, input.text);
         if (memory) context = context ? `${memory}\n\n${context}` : memory;
       }
       return service.assist(currentUser(req).id, bookId, { ...input, ...(context ? { context } : {}) });

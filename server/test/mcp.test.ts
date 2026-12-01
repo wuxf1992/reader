@@ -19,6 +19,9 @@ import { UploadService } from '../src/services/uploads.ts';
 import { buildApp } from '../src/http/app.ts';
 import type { AppContext } from '../src/http/context.ts';
 import { resolveProgressSectionIndex } from '../src/services/mcp.ts';
+import { LibraryFtsService } from '../src/services/library-fts.ts';
+import { ReadingOverrideService } from '../src/services/reading-overrides.ts';
+import { FilePublications } from '../src/publications/files.ts';
 
 let app: FastifyInstance;
 let ctx: AppContext;
@@ -417,4 +420,36 @@ test('MCP reading tools, spoiler protection, notes sync, resources and prompts',
   assert.equal(ftsSafeShortData.hits.length, 1);
   assert.equal(ftsSafeShortData.hits[0].sectionIndex, 0);
   assert.doesNotMatch(ftsSafeShortData.hits[0].excerpt, /反派/);
+});
+
+test('the shared library index excludes private corrections and skips legacy index rows', async () => {
+  const alice = ctx.db.get<{ id: string }>('SELECT id FROM users WHERE username = ?', 'alice')!;
+  const bob = await ctx.users.createAsAdmin({ username: 'second-reader', password: 'fixture-password' });
+  const files = new FilePublications(ctx.db, ctx.config);
+  const manifest = await files.handler('epub')!.manifest({ ...files.context(bookId), bookId });
+  const sectionId = manifest.items[0]!.href;
+  const replacement = '个人校正隔离夹具';
+  new ReadingOverrideService(ctx.db).save(alice.id, bookId, {
+    version: 0,
+    headingPrefix: '',
+    corrections: [
+      {
+        id: 'fixture-correction',
+        anchor: { sectionId, start: 0, end: 4, quote: 'Raft', prefix: '', suffix: '' },
+        replacement,
+      },
+    ],
+  });
+
+  const index = new LibraryFtsService(ctx);
+  ctx.db.run(
+    `INSERT OR REPLACE INTO book_fts_state(book_id, content_hash, chapter_count, indexed_at)
+     SELECT id, content_hash, 1, 0 FROM books WHERE id = ?`,
+    bookId,
+  );
+  ctx.db.run('INSERT INTO book_fts VALUES (?, 0, ?, ?, ?)', bookId, sectionId, '第一章', replacement);
+  assert.equal((await index.search(bob.id, replacement, { bookIds: [bookId], autoIndex: false })).hits.length, 0);
+  assert.equal((await index.search(alice.id, replacement, { bookIds: [bookId] })).hits.length, 0);
+  assert.equal((await index.search(bob.id, replacement, { bookIds: [bookId] })).hits.length, 0);
+  assert.match((await index.search(bob.id, 'Raft', { bookIds: [bookId] })).hits[0]!.excerpt, /Raft/);
 });

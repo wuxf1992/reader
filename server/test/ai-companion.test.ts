@@ -19,6 +19,8 @@ import { UploadService } from '../src/services/uploads.ts';
 import { buildApp } from '../src/http/app.ts';
 import type { AppContext } from '../src/http/context.ts';
 import { mergeCompanionGraph } from '../src/services/ai-companion.ts';
+import { ReadingOverrideService } from '../src/services/reading-overrides.ts';
+import { FilePublications } from '../src/publications/files.ts';
 
 async function makeNovelEpub() {
   const zip = new JSZip();
@@ -233,6 +235,39 @@ test('spoiler-free AI companion enforces section_seq <= uptoSeq, caches digests/
 
   const books = JSON.parse((await app.inject({ method: 'GET', url: '/api/v1/books', headers: authA })).body).items;
   const bookId = books[0].id as string;
+  const owner = db.get<{ id: string }>('SELECT id FROM users WHERE username = ?', 'admin_a')!;
+  const files = new FilePublications(db, config);
+  const manifest = await files.handler('epub')!.manifest({ ...files.context(bookId), bookId });
+  const sectionId = manifest.items[0]!.href;
+  const privateText = '只属于甲读者的文字';
+  new ReadingOverrideService(db).save(owner.id, bookId, {
+    version: 0,
+    headingPrefix: '',
+    corrections: [
+      {
+        id: 'private-correction',
+        anchor: { sectionId, start: 0, end: 3, quote: '青云宗', prefix: '', suffix: '' },
+        replacement: privateText,
+      },
+    ],
+  });
+  db.run(
+    `INSERT INTO ai_chapter_digests(book_id, section_seq, section_id, content_hash, model, digest_text, entities_json, created_at)
+     VALUES (?, 0, ?, 'legacy-digest', 'test-model', ?, ?, ?)`,
+    bookId,
+    sectionId,
+    privateText,
+    JSON.stringify([{ name: privateText, category: 'term' }]),
+    Date.now() + 10_000,
+  );
+  await ctx.users.createAsAdmin({ username: 'second-reader', password: 'fixture-password' });
+  const loginB = await app.inject({
+    method: 'POST',
+    url: '/api/v1/auth/login',
+    payload: { username: 'second-reader', password: 'fixture-password' },
+  });
+  assert.equal(loginB.statusCode, 200);
+  const authB = { authorization: `Bearer ${loginB.json<{ accessToken: string }>().accessToken}` };
 
   // Step A: Extract all 3 chapters (including chapter 3 spoiler) at sectionIndex = 2
   const fullRes = await app.inject({
@@ -246,6 +281,8 @@ test('spoiler-free AI companion enforces section_seq <= uptoSeq, caches digests/
   assert.equal(fullData.uptoSeq, 2);
   assert.equal(fullData.coveredChapters, 3);
   assert.equal(fullData.newlyExtracted, 3);
+  assert.ok(calls.some(({ user }) => user.includes('在青云宗拜师')));
+  for (const { user } of calls) assert.ok(!user.includes(privateText));
   assert.equal(
     fullData.relations.find((r: { from: string; to: string }) => r.from === '林默' && r.to === '苏清')?.label,
     '宿敌',
@@ -301,7 +338,7 @@ test('spoiler-free AI companion enforces section_seq <= uptoSeq, caches digests/
   const itemGlossary = await app.inject({
     method: 'GET',
     url: `/api/v1/ai/glossary?bookId=${encodeURIComponent(bookId)}&category=item&q=${encodeURIComponent('古玉')}&sectionIndex=0`,
-    headers: authA,
+    headers: authB,
   });
   assert.equal(itemGlossary.statusCode, 200);
   const glossaryBody = JSON.parse(itemGlossary.body);
@@ -310,6 +347,14 @@ test('spoiler-free AI companion enforces section_seq <= uptoSeq, caches digests/
   assert.equal(glossaryBody.items[0].name, '神秘玉佩');
   assert.equal(glossaryBody.counts.organization, 1);
   assert.doesNotMatch(JSON.stringify(glossaryBody), /魔教圣女|宿敌/);
+  const sharedGlossary = await app.inject({
+    method: 'GET',
+    url: `/api/v1/ai/glossary?bookId=${encodeURIComponent(bookId)}&sectionIndex=0`,
+    headers: authB,
+  });
+  assert.equal(sharedGlossary.statusCode, 200);
+  assert.match(sharedGlossary.body, /青云宗/);
+  assert.ok(!sharedGlossary.body.includes(privateText));
 
   // Step E: Incremental batch backfill walks backwards from uptoSeq to 0 without re-extracting cached chapters
   db.run('DELETE FROM ai_chapter_digests');
