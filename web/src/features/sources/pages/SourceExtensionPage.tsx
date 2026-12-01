@@ -1,4 +1,3 @@
-import { Select } from '../../../ui/select.tsx';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
@@ -11,26 +10,9 @@ import { ConfirmSheet, Sheet } from '../../../ui/sheet.tsx';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
 import { Button } from '../../../ui/toolkit.tsx';
 import { SourcesHeader } from '../components/SourcesHeader.tsx';
-import { SourceVideo } from '../components/SourceVideo.tsx';
-
-type FormValues = Record<string, unknown>;
-
-function initialValues(form: ExtensionForm): FormValues {
-  const values: FormValues = { ...(form.values ?? {}) };
-  for (const field of form.fields) {
-    if (values[field.key] === undefined) values[field.key] = field.value ?? (field.type === 'boolean' ? false : '');
-  }
-  return values;
-}
-
-function safeExternalUrl(value: string) {
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
-  } catch {
-    return false;
-  }
-}
+import { FormView, initialValues, type FormValues } from '../components/ExtensionFormView.tsx';
+import { safeHttpUrl } from '../source-search-bridge.ts';
+import { SourcePlaybackPlayer } from '../components/SourcePlaybackPlayer.tsx';
 
 const INLINE_URL_RE = /(https?:\/\/[^\s<>"'`]+)/g;
 const TRAILING_PUNCT_RE = /[),.;，。；！!]+$/;
@@ -45,7 +27,7 @@ function DescriptionText({ text }: { text: string }) {
         if (index % 2 === 0) return part;
         const trailing = TRAILING_PUNCT_RE.exec(part)?.[0] ?? '';
         const candidate = trailing ? part.slice(0, -trailing.length) : part;
-        if (!safeExternalUrl(candidate)) return part;
+        if (!safeHttpUrl(candidate, 8192)) return part;
         return (
           <span key={`${index}:${candidate}`}>
             <a className="extension-inline-link" href={candidate} target="_blank" rel="noopener noreferrer">
@@ -60,147 +42,6 @@ function DescriptionText({ text }: { text: string }) {
   );
 }
 
-function fileToValue(file: File): Promise<{ name: string; type: string; data: string }> {
-  return file.arrayBuffer().then((buffer) => {
-    const bytes = new Uint8Array(buffer);
-    let binary = '';
-    for (let index = 0; index < bytes.length; index += 0x8000)
-      binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-    return { name: file.name, type: file.type, data: btoa(binary) };
-  });
-}
-
-function FieldControl({
-  field,
-  value,
-  disabled,
-  onChange,
-  onSelectAction,
-}: {
-  field: ExtensionField;
-  value: unknown;
-  disabled: boolean;
-  onChange(value: unknown): void;
-  onSelectAction?(field: ExtensionField, value: string): void;
-}) {
-  const common = { 'aria-label': field.label, required: field.required, disabled };
-  if (field.type === 'textarea')
-    return (
-      <textarea
-        {...common}
-        placeholder={field.placeholder}
-        value={String(value ?? '')}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      />
-    );
-  if (field.type === 'file')
-    return (
-      <input
-        {...common}
-        type="file"
-        onChange={(event) => {
-          const file = event.currentTarget.files?.[0];
-          if (file) void fileToValue(file).then(onChange);
-        }}
-      />
-    );
-  if (field.type === 'boolean')
-    return (
-      <input
-        {...common}
-        type="checkbox"
-        checked={value === true}
-        onChange={(event) => onChange(event.currentTarget.checked)}
-      />
-    );
-  if (field.type === 'select')
-    return (
-      <Select
-        {...common}
-        value={String(value ?? '')}
-        onChange={(event) => {
-          const next = event.currentTarget.value;
-          onChange(next);
-          if (field.changeAction) onSelectAction?.(field, next);
-        }}
-      >
-        {field.options?.map((option) => (
-          <option key={option.value} value={option.value}>
-            {option.label}
-          </option>
-        ))}
-      </Select>
-    );
-  return (
-    <input
-      {...common}
-      type={field.type === 'password' ? 'password' : field.type === 'number' ? 'number' : 'text'}
-      autoComplete={field.type === 'password' ? 'off' : undefined}
-      placeholder={field.placeholder}
-      min={field.min}
-      max={field.max}
-      value={value === undefined || value === null ? '' : String(value)}
-      onChange={(event) => {
-        const raw = event.currentTarget.value;
-        onChange(field.type === 'number' ? (raw === '' ? '' : Number(raw)) : raw);
-      }}
-    />
-  );
-}
-
-function FormView({
-  form,
-  formKey,
-  values,
-  busy,
-  selected,
-  onChange,
-  onSubmit,
-  onSelectAction,
-}: {
-  form: ExtensionForm;
-  formKey: string;
-  values: FormValues;
-  busy: boolean;
-  selected: Set<string>;
-  onChange(key: string, value: unknown): void;
-  onSubmit(form: ExtensionForm, values: FormValues, formKey: string): void;
-  onSelectAction(field: ExtensionField, value: string, form: ExtensionForm, formKey: string): void;
-}) {
-  return (
-    <form
-      data-form-id={form.id}
-      className={form.layout === 'inline' ? 'extension-form-inline' : undefined}
-      onSubmit={(event) => {
-        event.preventDefault();
-        onSubmit(form, { ...values, ...(form.id === 'batch' ? { ids: [...selected] } : {}) }, formKey);
-      }}
-    >
-      {form.title && (
-        <h3>
-          {form.title}
-          {form.selectionOnly ? ` · 已选 ${selected.size} 个` : ''}
-        </h3>
-      )}
-      {form.fields.map((field) => (
-        <label key={field.key} data-field-type={field.type}>
-          {field.label}
-          <FieldControl
-            field={field}
-            value={values[field.key]}
-            disabled={busy}
-            onChange={(value) => onChange(field.key, value)}
-            onSelectAction={(changed, value) => onSelectAction(changed, value, form, formKey)}
-          />
-        </label>
-      ))}
-      <Button type="submit" disabled={busy}>
-        {form.submit}
-      </Button>
-    </form>
-  );
-}
-
 function ContentView({
   content,
   scope,
@@ -212,19 +53,32 @@ function ContentView({
   onSelectAction,
   onEdit,
   onToggleSelected,
+  onSelectAll,
+  onClearSelected,
 }: {
   content: ExtensionContent;
   scope: string;
   values: Record<string, FormValues>;
   busy: boolean;
   selected: Set<string>;
-  onChange(scope: string, key: string, value: unknown): void;
+  onChange(form: ExtensionForm, scope: string, key: string, value: unknown): void;
   onSubmit(form: ExtensionForm, values: FormValues, formKey: string): void;
   onSelectAction(field: ExtensionField, value: string, form: ExtensionForm, formKey: string): void;
   onEdit(form: ExtensionForm, formKey: string, title: string): void;
   onToggleSelected(key: string): void;
+  onSelectAll(keys: string[]): void;
+  onClearSelected(): void;
 }) {
-  const safeLinks = content.links?.filter((link) => safeExternalUrl(link.url)) ?? [];
+  const safeLinks = content.links?.filter((link) => safeHttpUrl(link.url, 8192)) ?? [];
+  const hasBatchForm = content.forms.some((form) => form.selectionOnly || form.id === 'batch');
+  const selectableKeys = new Set(
+    hasBatchForm
+      ? content.sections?.flatMap((section) =>
+          section.items.flatMap((item) => (item.selectable && item.key ? [item.key] : [])),
+        )
+      : [],
+  );
+  const hiddenSelectedCount = hasBatchForm ? [...selected].filter((key) => !selectableKeys.has(key)).length : 0;
   const editor = (
     <>
       {safeLinks.length > 0 && (
@@ -234,6 +88,21 @@ function ContentView({
               {link.title}
             </a>
           ))}
+        </div>
+      )}
+      {hasBatchForm && (selectableKeys.size > 0 || selected.size > 0) && (
+        <div className="extension-links" role="group" aria-label="批量选择">
+          <Button
+            type="button"
+            disabled={busy || [...selectableKeys].every((key) => selected.has(key))}
+            onClick={() => onSelectAll([...selectableKeys])}
+          >
+            全选当前页
+          </Button>
+          <Button type="button" disabled={busy || selected.size === 0} onClick={onClearSelected}>
+            清空已选
+          </Button>
+          {hiddenSelectedCount > 0 && <small>有 {hiddenSelectedCount} 个已选项不在当前页</small>}
         </div>
       )}
       {content.forms
@@ -248,7 +117,7 @@ function ContentView({
                 values={values[key] ?? initialValues(form)}
                 busy={busy}
                 selected={selected}
-                onChange={(field, value) => onChange(key, field, value)}
+                onChange={(field, value) => onChange(form, key, field, value)}
                 onSubmit={onSubmit}
                 onSelectAction={onSelectAction}
               />
@@ -264,7 +133,7 @@ function ContentView({
           <h2>{section.title}</h2>
           {!section.items.length && section.emptyText && <p className="extension-empty">{section.emptyText}</p>}
           {section.items.map((item, itemIndex) => {
-            const key = `${scope}:item:${sectionIndex}:${itemIndex}`;
+            const key = `${scope}:item:${sectionIndex}:${item.key ? `id:${item.key}` : itemIndex}`;
             const formKey = (form: ExtensionForm) => `${key}:form:${form.id}`;
             // A collapsible item's forms are its row actions: a ⋯ menu, never an in-place expansion.
             // A form with fields opens in a Sheet; a bare button form submits (confirming first if asked).
@@ -311,7 +180,7 @@ function ContentView({
                         values={values[formKey(form)] ?? initialValues(form)}
                         busy={busy}
                         selected={selected}
-                        onChange={(field, value) => onChange(formKey(form), field, value)}
+                        onChange={(field, value) => onChange(form, formKey(form), field, value)}
                         onSubmit={onSubmit}
                         onSelectAction={onSelectAction}
                       />
@@ -401,17 +270,13 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
   }, [owner, pageId]);
   useEffect(() => {
     if (!page) return;
-    setActiveTab((current) =>
-      linkedTab && !current && tabs.some((tab) => tab.id === linkedTab)
-        ? linkedTab
-        : embedded && !current && tabs.some((tab) => tab.purpose === 'manage')
-          ? tabs.find((tab) => tab.purpose === 'manage')!.id
-          : page.activeTab && !current
-            ? page.activeTab
-            : current && tabs.some((tab) => tab.id === current)
-              ? current
-              : (tabs[0]?.id ?? ''),
-    );
+    setActiveTab((current) => {
+      if (current) return tabs.some((tab) => tab.id === current) ? current : (tabs[0]?.id ?? '');
+      if (linkedTab && tabs.some((tab) => tab.id === linkedTab)) return linkedTab;
+      const manageTab = embedded && tabs.find((tab) => tab.purpose === 'manage');
+      if (manageTab) return manageTab.id;
+      return page.activeTab ?? tabs[0]?.id ?? '';
+    });
     setNoticeTab((current) => current || page.activeTab || tabs[0]?.id || '');
   }, [page, tabs]);
   // On a narrow screen the tab row scrolls sideways; keep the selected tab in view (a page
@@ -425,10 +290,9 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
     if (left < list.scrollLeft) list.scrollLeft = left;
     else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
   }, [activeTab, tabs.length]);
-  const updateValue = (key: string, field: string, value: unknown) =>
+  const updateValue = (form: ExtensionForm, key: string, field: string, value: unknown) =>
     setValues((previous) => {
-      const form = findForm(page, key);
-      const base = previous[key] ?? (form ? initialValues(form) : {});
+      const base = previous[key] ?? initialValues(form);
       return { ...previous, [key]: { ...base, [field]: value } };
     });
   const toggleSelected = (key: string) =>
@@ -438,7 +302,14 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
       else next.add(key);
       return next;
     });
-  const execute = async (id?: string, payload?: FormValues, submittedKey?: string, submittedForm?: ExtensionForm) => {
+  const selectAll = (keys: string[]) => setSelected((previous) => new Set([...previous, ...keys]));
+  const clearSelected = () => setSelected(new Set());
+  const execute = async (
+    id?: string,
+    payload?: FormValues,
+    submission?: { key: string; form: ExtensionForm },
+    tabId = activeTab,
+  ) => {
     setError('');
     try {
       const request: { id?: string; values?: FormValues } = {};
@@ -448,26 +319,25 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
       queryClient.setQueryData(queryKey, next);
       if (next.activeTab && next.activeTab !== activeTab) setValues({});
       if (next.activeTab) setActiveTab(next.activeTab);
-      if (submittedForm?.selectionOnly) setSelected(new Set());
-      if (submittedKey)
+      if (submission?.form.selectionOnly) setSelected(new Set());
+      if (submission)
         setValues((previous) => {
           const copy = { ...previous };
-          delete copy[submittedKey];
+          delete copy[submission.key];
           return copy;
         });
-      if (submittedKey) setEditing((current) => (current?.key === submittedKey ? null : current));
-      setNoticeTab(next.activeTab ?? activeTab);
+      if (submission) setEditing((current) => (current?.key === submission.key ? null : current));
+      setNoticeTab(next.activeTab ?? tabId);
       setConfirmation(null);
       return true;
     } catch (reason) {
       if (reason instanceof ApiError && reason.isAuthFailure) void api.signOut();
       else setError(reason instanceof Error ? reason.message : '操作失败');
-      if (submittedKey)
+      if (submission)
         setValues((previous) => {
-          const current = { ...(previous[submittedKey] ?? {}) };
-          const form = submittedForm ?? findForm(page, submittedKey);
-          for (const field of form?.fields ?? []) if (field.type === 'password') current[field.key] = '';
-          return { ...previous, [submittedKey]: current };
+          const current = { ...(previous[submission.key] ?? initialValues(submission.form)) };
+          for (const field of submission.form.fields) if (field.type === 'password') current[field.key] = '';
+          return { ...previous, [submission.key]: current };
         });
       return false;
     }
@@ -482,15 +352,22 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
     linkedSearch.current = null;
     void execute('search', { query: pending.query, site: pending.site });
   }, [page]); // eslint-disable-line react-hooks/exhaustive-deps
+  const selectTab = (tab: (typeof tabs)[number]) => {
+    if (busy) return;
+    setActiveTab(tab.id);
+    if (tab.loadAction) void execute(tab.loadAction, undefined, undefined, tab.id);
+  };
   const submit = (form: ExtensionForm, formValues: FormValues, formKey: string) => {
-    if (form.confirm) setConfirmation({ form, values: formValues, key: formKey });
-    else void execute(form.id, formValues, formKey, form);
+    if (form.selectionOnly && selected.size === 0) return;
+    const payload = form.selectionOnly || form.id === 'batch' ? { ...formValues, ids: [...selected] } : formValues;
+    if (form.confirm) setConfirmation({ form, values: payload, key: formKey });
+    else void execute(form.id, payload, { key: formKey, form });
   };
   const selectAction = (field: ExtensionField, value: string, form: ExtensionForm, formKey: string) => {
     if (!field.changeAction) return;
     const previous = values[formKey]?.[field.key] ?? initialValues(form)[field.key];
     void execute(field.changeAction, { ...(values[formKey] ?? initialValues(form)), [field.key]: value }).then((ok) => {
-      if (!ok) updateValue(formKey, field.key, previous);
+      if (!ok) updateValue(form, formKey, field.key, previous);
     });
   };
   if (!sourceId && !admin)
@@ -543,12 +420,10 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
                 aria-selected={activeTab === tab.id}
                 aria-controls={`extension-panel-${tab.id}`}
                 tabIndex={activeTab === tab.id ? 0 : -1}
-                disabled={busy}
-                onClick={() => {
-                  setActiveTab(tab.id);
-                  if (tab.loadAction) void execute(tab.loadAction);
-                }}
+                aria-disabled={busy}
+                onClick={() => selectTab(tab)}
                 onKeyDown={(event) => {
+                  if (busy) return;
                   let next = index;
                   if (event.key === 'ArrowRight') next = (index + 1) % visibleTabs.length;
                   else if (event.key === 'ArrowLeft') next = (index + visibleTabs.length - 1) % visibleTabs.length;
@@ -557,7 +432,7 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
                   else return;
                   event.preventDefault();
                   const nextTab = visibleTabs[next]!;
-                  setActiveTab(nextTab.id);
+                  if (nextTab.id !== activeTab) selectTab(nextTab);
                   document.getElementById(`extension-tab-${nextTab.id}`)?.focus({ preventScroll: true });
                 }}
               >
@@ -572,10 +447,8 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
               items={toolTabs.map((tab) => ({
                 label: tab.title,
                 checked: activeTab === tab.id,
-                onSelect: () => {
-                  setActiveTab(tab.id);
-                  if (tab.loadAction) void execute(tab.loadAction);
-                },
+                disabled: busy,
+                onSelect: () => selectTab(tab),
               }))}
             />
           )}
@@ -584,18 +457,22 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
       {status && <FloatingNotice message={status} busy={busy} error={statusError} kind="success" />}
       <Body className="sources-body" aria-busy={busy} tabIndex={-1}>
         {page.description && <p className="extension-description">{page.description}</p>}
-        {page.playback && <SourceVideo key={page.playback.path} playback={page.playback} baseUrl={api.baseUrl} />}
+        {page.playback && (
+          <SourcePlaybackPlayer key={page.playback.path} playback={page.playback} baseUrl={api.baseUrl} />
+        )}
         <ContentView
           content={page}
           scope="page"
           values={values}
           busy={busy}
           selected={selected}
-          onChange={updateValue.bind(null)}
+          onChange={updateValue}
           onSubmit={submit}
           onSelectAction={selectAction}
           onEdit={(form, key, title) => setEditing({ form, key, title })}
           onToggleSelected={toggleSelected}
+          onSelectAll={selectAll}
+          onClearSelected={clearSelected}
         />
         {selectedTab && (
           <div
@@ -613,11 +490,13 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
               values={values}
               busy={busy}
               selected={selected}
-              onChange={updateValue.bind(null)}
+              onChange={updateValue}
               onSubmit={submit}
               onSelectAction={selectAction}
               onEdit={(form, key, title) => setEditing({ form, key, title })}
               onToggleSelected={toggleSelected}
+              onSelectAll={selectAll}
+              onClearSelected={clearSelected}
             />
           </div>
         )}
@@ -632,12 +511,13 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
         >
           <div className="extension-sheet-form">
             <FormView
+              key={editing.key}
               form={{ ...editing.form, title: '' }}
               formKey={editing.key}
               values={values[editing.key] ?? initialValues(editing.form)}
               busy={busy}
               selected={selected}
-              onChange={(field, value) => updateValue(editing.key, field, value)}
+              onChange={(field, value) => updateValue(editing.form, editing.key, field, value)}
               onSubmit={submit}
               onSelectAction={selectAction}
             />
@@ -651,18 +531,9 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
           confirmText={`确认${confirmation.form.submit}`}
           cancelText="取消"
           onCancel={() => setConfirmation(null)}
-          onConfirm={() => void execute(confirmation.form.id, confirmation.values, confirmation.key, confirmation.form)}
+          onConfirm={() => void execute(confirmation.form.id, confirmation.values, confirmation)}
         />
       )}
     </div>
   );
-}
-
-function findForm(page: ExtensionPage | undefined, key: string) {
-  if (!page) return undefined;
-  const forms = [page, ...(page.tabs ?? [])].flatMap((content) => [
-    ...content.forms,
-    ...(content.sections ?? []).flatMap((section) => section.items.flatMap((item) => item.forms ?? [])),
-  ]);
-  return forms.find((form) => key.endsWith(`:form:${form.id}`));
 }

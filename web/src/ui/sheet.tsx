@@ -50,6 +50,8 @@ export interface SheetProps {
   /** A pinned action row; the body scrolls and this stays reachable. */
   footer?: SheetContent;
   size?: SheetSize;
+  /** Starts a regular sheet in its expanded mobile position. */
+  initiallyExpanded?: boolean;
   /** Content flavour only (e.g. `media-video-sheet`); geometry belongs to `.sheet`. */
   className?: string;
   /** A selector inside the sheet to focus on open. Defaults to the platform's choice. */
@@ -66,6 +68,7 @@ export function Sheet({
   actions,
   footer,
   size = 'regular',
+  initiallyExpanded = false,
   className,
   initialFocus,
   role = 'dialog',
@@ -106,6 +109,9 @@ export function Sheet({
   useLayoutEffect(() => {
     const dialog = ref.current!;
     const previous = document.activeElement as HTMLElement | null;
+    const focusTarget = initialFocus ? dialog.querySelector<HTMLElement>(initialFocus) : null;
+    const addAutofocus = focusTarget && !focusTarget.hasAttribute('autofocus');
+    if (addAutofocus) focusTarget.setAttribute('autofocus', '');
     native.current = false;
     if (typeof dialog.showModal === 'function') {
       try {
@@ -118,7 +124,7 @@ export function Sheet({
       dialog.setAttribute('open', '');
     }
     const releaseScroll = containSheetScroll(dialog);
-    if (initialFocus) dialog.querySelector<HTMLElement>(initialFocus)?.focus({ preventScroll: true });
+    focusTarget?.focus({ preventScroll: true });
     placeNotifications();
     // A compact sheet on a wide window opens where the hand is, not at the far edge.
     const anchor = size === 'compact' ? anchorPoint(previous) : null;
@@ -132,6 +138,7 @@ export function Sheet({
       cancelExit();
       releaseScroll();
       if (anchor) removeEventListener('resize', place);
+      if (addAutofocus) focusTarget.removeAttribute('autofocus');
       if (typeof dialog.close === 'function' && dialog.open) dialog.close();
       else dialog.removeAttribute('open');
       placeNotifications();
@@ -227,6 +234,7 @@ export function Sheet({
       ref={ref}
       className={className ? `sheet ${className}` : 'sheet'}
       data-size={size}
+      data-expanded={initiallyExpanded && size !== 'compact' ? '' : undefined}
       data-host={host}
       role={role}
       aria-label={title}

@@ -298,7 +298,7 @@ try {
   await page.getByRole('dialog', { name: '目录', exact: true }).waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '切换书源', exact: true }).click();
   await page.getByRole('button', { name: /^查看此源目录/ }).click();
-  await page.getByLabel('切换后阅读的章节').and(page.locator('select')).selectOption('new-two');
+  await page.getByRole('button', { name: '第二章 远行', exact: true }).click();
   await page.screenshot({ path: join(shots, 'plugin-switch-mobile.png') });
   await page.getByRole('button', { name: '确认换源并阅读', exact: true }).click();
   await page.locator('.global-notice').getByText('测试：新源暂时不可用', { exact: true }).waitFor();

@@ -26,6 +26,7 @@ import { SourceManagement } from '../src/features/sources/components/SourceManag
 import { SourceExtensionPage } from '../src/features/sources/pages/SourceExtensionPage.tsx';
 import { SourceEditorPage } from '../src/features/sources/pages/SourceEditorPage.tsx';
 import { SourcesPage } from '../src/features/sources/pages/SourcesPage.tsx';
+import { SourcePlaybackPlayer } from '../src/features/sources/components/SourcePlaybackPlayer.tsx';
 import { SourceOriginLinks } from '../src/features/sources/components/SourceOriginLinks.tsx';
 
 const root = document.createElement('div');
@@ -507,6 +508,100 @@ describe('cross-homepage source search UI', () => {
     await vi.waitFor(() => expect(root.querySelector('a[href="/book/book-acquired-1"]')?.textContent).toBe('开始阅读'));
   });
 
+  it('keeps other results available while adding a book and handles both completions', async () => {
+    type Acquisition = { kind: 'ready'; publicationId: string };
+    let firstAdded!: (result: Acquisition) => void;
+    const first = new Promise<Acquisition>((resolve) => {
+      firstAdded = resolve;
+    });
+    const acquireSource = vi.fn(async (_id: string, ref: string): Promise<Acquisition> =>
+      ref === 'first' ? first : { kind: 'ready', publicationId: 'second-book' },
+    );
+    const runtime = createRuntime({
+      api: {
+        searchSource: vi.fn(async function* () {
+          yield {
+            items: [
+              { ref: 'first', title: '三体' },
+              { ref: 'second', title: '球状闪电' },
+            ],
+          };
+        }),
+        acquireSource,
+      },
+    });
+    mount(<SearchPage />, runtime, '/search?q=三体');
+    await vi.waitFor(() => expect(root.querySelector('.source-bridge-tab')).not.toBeNull());
+    await act(async () => root.querySelector<HTMLButtonElement>('.source-bridge-tab')!.click());
+    await vi.waitFor(() => expect(root.querySelectorAll('.source-bridge-row')).toHaveLength(2));
+    const findButton = (title: string) =>
+      [...root.querySelectorAll('.source-bridge-row')]
+        .find((row) => row.querySelector('strong')?.textContent === title)!
+        .querySelector<HTMLButtonElement>('button')!;
+    await act(async () => findButton('三体').click());
+    await vi.waitFor(() => expect(findButton('三体').textContent).toBe('加入中…'));
+    expect(findButton('三体').disabled).toBe(true);
+    expect(findButton('球状闪电').disabled).toBe(false);
+    await act(async () => findButton('球状闪电').click());
+    await vi.waitFor(() => expect(root.querySelector('a[href="/book/second-book"]')).not.toBeNull());
+    await act(async () => firstAdded({ kind: 'ready', publicationId: 'first-book' }));
+    await vi.waitFor(() => expect(root.querySelector('a[href="/book/first-book"]')).not.toBeNull());
+  });
+
+  it('keeps global source search manual after a source was selected', async () => {
+    const runtime = createRuntime();
+    mount(<SearchPage />, runtime, '/search?q=三体');
+    await vi.waitFor(() => expect(root.querySelector('.source-bridge-tab')).not.toBeNull());
+    await act(async () => root.querySelector<HTMLButtonElement>('.source-bridge-tab')!.click());
+    await vi.waitFor(() => expect(runtime.api.searchSource).toHaveBeenCalledTimes(1));
+
+    const input = root.querySelector<HTMLInputElement>('[aria-label="搜索全部内容"]')!;
+    await act(async () => {
+      input.value = '球状闪电';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(root.textContent).toContain('搜索「球状闪电」'));
+    expect(runtime.api.searchSource).toHaveBeenCalledTimes(1);
+
+    await act(async () => input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await vi.waitFor(() => expect(runtime.api.searchSource).toHaveBeenCalledTimes(2));
+    expect(runtime.api.searchSource.mock.lastCall?.[1].query).toBe('球状闪电');
+  });
+
+  it('restarts catalog media searches on keyword changes and discards the aborted result', async () => {
+    const video = sampleSources.find((source) => source.id === 'video-1')!;
+    const searchSource = vi.fn(async function* (
+      _source: string,
+      { query }: { query: string },
+      { signal }: { signal: AbortSignal },
+    ): AsyncGenerator<SourcePage> {
+      if (query === '三体') {
+        await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+      }
+      yield { items: [{ ref: query, title: query === '三体' ? '迟到的旧结果' : '第二个搜索结果' }] };
+    });
+    const runtime = createRuntime({
+      api: {
+        sources: vi.fn(async () => [{ ...video, descriptor: { ...video.descriptor!, capabilities: ['search'] } }]),
+        searchSource,
+      },
+    });
+    mount(<MediaSearchPage />, runtime, '/media/search?q=三体&scope=video');
+    await vi.waitFor(() => expect(searchSource).toHaveBeenCalledTimes(1));
+
+    const input = root.querySelector<HTMLInputElement>('form.media-search input')!;
+    await act(async () => {
+      input.value = '流浪地球';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+
+    await vi.waitFor(() => expect(root.textContent).toContain('第二个搜索结果'));
+    expect(searchSource.mock.calls[0]![2].signal.aborted).toBe(true);
+    expect(searchSource.mock.lastCall?.[1].query).toBe('流浪地球');
+    expect(root.textContent).not.toContain('迟到的旧结果');
+  });
+
   it('auto-searches online video sources on /media/search?scope=video, switches to backup pool, lists episodes, and plays in place', async () => {
     const runtime = createRuntime();
     mount(
@@ -592,6 +687,202 @@ describe('cross-homepage source search UI', () => {
       '/sources?source=novel-1&q=%E6%B5%B7%E8%B4%BC%E7%8E%8B',
       '/sources?source=comic-1&q=%E6%B5%B7%E8%B4%BC%E7%8E%8B',
     ]);
+  });
+
+  it('submits the edited row’s own values when forms share an action ID', async () => {
+    const page: ExtensionPage = {
+      title: '规则列表',
+      forms: [],
+      sections: [
+        {
+          title: '来源',
+          items: ['第一条', '第二条'].map((title, index) => ({
+            title,
+            forms: [
+              {
+                id: 'source-check',
+                title: '',
+                submit: '检测',
+                values: { ids: ['source-' + index] },
+                fields: [{ key: 'query', label: '检测书名', type: 'text', value: '剑来' }],
+              },
+            ],
+          })),
+        },
+      ],
+    };
+    const sourcePage = vi.fn(async () => page);
+    mount(
+      <SourceExtensionPage embedded={{ sourceId: 'novel-1', pageId: 'legacy-sources' }} />,
+      createRuntime({ api: { sourcePage } }),
+    );
+    await vi.waitFor(() => expect(root.querySelectorAll('form[data-form-id="source-check"]')).toHaveLength(2));
+
+    const input = root.querySelectorAll<HTMLInputElement>('input[aria-label="检测书名"]')[1]!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '诡秘之主');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => input.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await vi.waitFor(() =>
+      expect(sourcePage).toHaveBeenCalledWith('novel-1', 'legacy-sources', 'source-check', {
+        ids: ['source-1'],
+        query: '诡秘之主',
+      }),
+    );
+  });
+
+  it('selects only visible rules and exposes the selection retained from another page', async () => {
+    const makePage = (key: string): ExtensionPage => ({
+      title: '规则列表',
+      forms: [
+        { id: 'page-next', title: '', submit: '下一页', fields: [] },
+        { id: 'apply-selection', title: '批量操作', submit: '执行', fields: [], selectionOnly: true },
+      ],
+      sections: [{ title: '来源', items: [{ title: key, key, selectable: true }] }],
+    });
+    const sourcePage = vi.fn(async (_id: string, _page: string, action?: string) =>
+      makePage(action ? 'source-2' : 'source-1'),
+    );
+    mount(
+      <SourceExtensionPage embedded={{ sourceId: 'novel-1', pageId: 'legacy-sources' }} />,
+      createRuntime({ api: { sourcePage } }),
+    );
+    await vi.waitFor(() => expect(root.querySelector('[aria-label="选择 source-1"]')).not.toBeNull());
+    const toolbarButton = (label: string) =>
+      [...root.querySelectorAll<HTMLButtonElement>('[aria-label="批量选择"] button')].find(
+        (button) => button.textContent === label,
+      )!;
+
+    await act(async () => toolbarButton('全选当前页').click());
+    expect(root.querySelector<HTMLInputElement>('[aria-label="选择 source-1"]')?.checked).toBe(true);
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>('[data-form-id="page-next"] button[type="submit"]')!.click(),
+    );
+    await vi.waitFor(() => expect(root.textContent).toContain('有 1 个已选项不在当前页'));
+    expect(root.querySelector<HTMLInputElement>('[aria-label="选择 source-2"]')?.checked).toBe(false);
+    await act(async () => toolbarButton('清空已选').click());
+    expect(root.querySelector('[data-form-id="apply-selection"]')).toBeNull();
+    await act(async () => toolbarButton('全选当前页').click());
+    await act(async () =>
+      root.querySelector<HTMLButtonElement>('[data-form-id="apply-selection"] button[type="submit"]')!.click(),
+    );
+    await vi.waitFor(() =>
+      expect(sourcePage).toHaveBeenCalledWith('novel-1', 'legacy-sources', 'apply-selection', { ids: ['source-2'] }),
+    );
+  });
+
+  it('shows a compact audio error and clears it when changing playback paths', async () => {
+    const firstPath = '/api/v1/sources/playback/' + 'a'.repeat(24) + '/' + 'b'.repeat(24);
+    const nextPath = '/api/v1/sources/playback/' + 'a'.repeat(24) + '/' + 'c'.repeat(24);
+    const player = (path: string) => (
+      <SourcePlaybackPlayer
+        playback={{ kind: 'file', path, title: '原声' }}
+        baseUrl="https://reader.example"
+        compactAudio
+      />
+    );
+    await act(async () => render(player(firstPath), root));
+    const audio = root.querySelector<HTMLAudioElement>('audio.source-bridge-audio')!;
+    expect(audio.src).toBe('https://reader.example' + firstPath);
+    await act(async () => audio.dispatchEvent(new Event('error')));
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('音频加载失败');
+    await act(async () => render(player(nextPath), root));
+    expect(root.querySelector('[role="alert"]')).toBeNull();
+    expect(audio.src).toBe('https://reader.example' + nextPath);
+  });
+
+  it('loads a lazy extension tab and keeps focus there when using the arrow keys', async () => {
+    const page: ExtensionPage = {
+      title: '规则列表',
+      forms: [],
+      tabs: [
+        { id: 'main', title: '来源', forms: [] },
+        { id: 'lazy', title: '延迟加载', forms: [], loadAction: 'load-lazy' },
+      ],
+    };
+    const sourcePage = vi.fn(async () => page);
+    mount(
+      <SourceExtensionPage embedded={{ sourceId: 'novel-1', pageId: 'legacy-sources' }} />,
+      createRuntime({ api: { sourcePage } }),
+    );
+    await vi.waitFor(() =>
+      expect(root.querySelector('#extension-tab-main')?.getAttribute('aria-selected')).toBe('true'),
+    );
+    const initial = root.querySelector<HTMLButtonElement>('#extension-tab-main')!;
+    await act(async () => {
+      initial.focus();
+      initial.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    await vi.waitFor(() =>
+      expect(sourcePage).toHaveBeenCalledWith('novel-1', 'legacy-sources', 'load-lazy', undefined),
+    );
+    expect(document.activeElement?.id).toBe('extension-tab-lazy');
+    expect(document.activeElement?.getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('blocks file submission until the latest read finishes and ignores a superseded read', async () => {
+    const page: ExtensionPage = {
+      title: '导入规则',
+      forms: [
+        {
+          id: 'import',
+          title: '',
+          submit: '导入',
+          fields: [{ key: 'file', label: '书源文件', type: 'file' }],
+        },
+      ],
+    };
+    const sourcePage = vi.fn(async () => page);
+    mount(
+      <SourceExtensionPage embedded={{ sourceId: 'novel-1', pageId: 'legacy-sources' }} />,
+      createRuntime({ api: { sourcePage } }),
+    );
+    await vi.waitFor(() => expect(root.querySelector('input[type="file"]')).not.toBeNull());
+    const input = root.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const form = input.form!;
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    const deferredRead = () => {
+      let resolve!: (buffer: ArrayBuffer) => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<ArrayBuffer>((done, fail) => {
+        resolve = done;
+        reject = fail;
+      });
+      return { promise, resolve, reject };
+    };
+    const oldRead = deferredRead();
+    const newRead = deferredRead();
+    const choose = async (name: string, response: Promise<ArrayBuffer>) => {
+      const file = new File([], name, { type: 'application/json' });
+      Object.defineProperty(file, 'arrayBuffer', { value: () => response });
+      await act(async () => {
+        Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    };
+
+    await choose('旧规则.json', oldRead.promise);
+    expect(root.textContent).toContain('正在读取「旧规则.json」');
+    expect(submit.disabled).toBe(true);
+    await act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    expect(sourcePage).toHaveBeenCalledTimes(1);
+
+    await choose('新规则.json', newRead.promise);
+    await act(async () => newRead.reject(new Error('read failed')));
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('无法读取「新规则.json」');
+    expect(submit.disabled).toBe(true);
+
+    await choose('替换规则.json', Promise.resolve(new Uint8Array([91, 93]).buffer));
+    await act(async () => oldRead.resolve(new Uint8Array([123, 125]).buffer));
+    expect(root.textContent).toContain('已选择「替换规则.json」');
+    expect(submit.disabled).toBe(false);
+    await act(async () => submit.click());
+    await vi.waitFor(() =>
+      expect(sourcePage).toHaveBeenCalledWith('novel-1', 'legacy-sources', 'import', {
+        file: { name: '替换规则.json', type: 'application/json', data: 'W10=' },
+      }),
+    );
   });
 
   it('auto-runs search on SourceExtensionPage when opened with ?q= deep link', async () => {

@@ -34,7 +34,7 @@ export function SearchPage() {
   const [params, setParams] = useSearchParams();
   const query = (params.get('q') ?? '').trim();
   const [input, setInput] = useState(query);
-  const [submitCount, setSubmitCount] = useState(0);
+  const [sourceSearch, setSourceSearch] = useState<{ query: string } | null>(null);
   // The URL is the query; the field follows it (Back, a sidebar search, a recent one),
   // except while it is only ahead of the URL by whitespace the reader is still typing.
   useEffect(() => {
@@ -82,7 +82,7 @@ export function SearchPage() {
     setParams(q ? { q } : {}, { replace: true });
     if (q) {
       setRecent(rememberSearch(scope, q));
-      setSubmitCount((value) => value + 1);
+      setSourceSearch({ query: q });
     }
   };
   const mediaItems = (media.data?.items ?? []).slice(0, MEDIA_LIMIT);
@@ -220,7 +220,7 @@ export function SearchPage() {
               )}
             </section>
           )}
-          <GlobalSourceSearchSection query={query} submitCount={submitCount} />
+          <GlobalSourceSearchSection query={query} submittedSearch={sourceSearch} />
         </div>
       )}
     </MediaPageFrame>

@@ -3,6 +3,8 @@ import type { MediaChannel } from '../media/api/media-api.ts';
 
 export type BridgeChannel = 'novel' | 'comic' | 'video' | 'audiobook' | 'music';
 
+export type SourceSearchRequest = { query: string };
+
 export interface BridgeSource {
   source: SourceInstance;
   channel: BridgeChannel;
@@ -29,7 +31,7 @@ export const BRIDGE_CHANNEL_LABELS: Record<BridgeChannel, string> = {
   music: '音乐',
 };
 
-function inferChannel(sourceType: string): BridgeChannel {
+export function inferChannel(sourceType: string): BridgeChannel {
   if (/video/i.test(sourceType)) return 'video';
   if (/music|song/i.test(sourceType)) return 'music';
   if (/audio/i.test(sourceType)) return 'audiobook';
@@ -116,8 +118,8 @@ export function sourceExploreLink(item: BridgeSource): string {
 }
 
 /** An http(s) address a plugin supplied, or undefined: never a script, a credential or a relative path. */
-export function safeHttpUrl(value: unknown): string | undefined {
-  if (typeof value !== 'string' || value.length > 2048) return undefined;
+export function safeHttpUrl(value: unknown, maxLength = 2048): string | undefined {
+  if (typeof value !== 'string' || value.length > maxLength) return undefined;
   try {
     const url = new URL(value);
     return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : undefined;
@@ -171,10 +173,12 @@ export interface ExtensionSearchView {
   suggestBackupPool: boolean;
 }
 
-const DEFAULT_POOL_OPTIONS = [
-  { value: '', label: '主力源' },
-  { value: 'backup', label: '备用源' },
-];
+export function defaultPoolOptions(main = '') {
+  return [
+    { value: main, label: '主力源' },
+    { value: 'backup', label: '备用源' },
+  ];
+}
 
 export function extractExtensionSearchView(page: ExtensionPage, pool: string): ExtensionSearchView {
   const searchTab = page.tabs?.find((tab) => tab.id === 'search');
@@ -183,7 +187,7 @@ export function extractExtensionSearchView(page: ExtensionPage, pool: string): E
   const siteField = searchForm?.fields?.find((field) => field.key === 'site' && field.type === 'select');
   const poolOptions = siteField?.options?.length
     ? siteField.options.map((option) => ({ value: option.value, label: option.label }))
-    : DEFAULT_POOL_OPTIONS;
+    : defaultPoolOptions();
 
   const primarySection = content.sections?.[0];
   const rawItems = primarySection?.items ?? [];
@@ -220,11 +224,7 @@ export function extractExtensionSearchView(page: ExtensionPage, pool: string): E
 
   const hasBackupOption = poolOptions.some((option) => option.value === 'backup');
   const suggestBackupPool =
-    hasBackupOption &&
-    pool === '' &&
-    !isEpisodesView &&
-    items.length === 0 &&
-    (primarySection?.title?.includes('主力源') || Boolean(primarySection));
+    hasBackupOption && pool === '' && !isEpisodesView && items.length === 0 && Boolean(primarySection);
 
   return {
     ...(page.notice ? { notice: page.notice } : {}),

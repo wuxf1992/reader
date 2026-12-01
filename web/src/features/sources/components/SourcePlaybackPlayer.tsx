@@ -1,26 +1,30 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ExtensionPage } from '../../../api/sources.ts';
 
-export function SourceVideo({
+export function SourcePlaybackPlayer({
   playback,
   baseUrl,
+  compactAudio = false,
 }: {
   playback: NonNullable<ExtensionPage['playback']>;
   baseUrl: string;
+  compactAudio?: boolean;
 }) {
   const media = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState('');
   const validPath = /^\/api\/v1\/sources\/playback\/[\w-]{24}\/[\w-]{24}$/.test(playback.path);
   const url = validPath ? baseUrl + playback.path : '';
+  const kind = compactAudio ? 'audio' : playback.kind;
   useEffect(() => {
-    if (playback.kind === 'audio') return;
+    setError('');
+    if (kind === 'audio') return;
     const video = media.current;
     if (!video || !url) return;
     video.scrollIntoView?.({ block: 'nearest' });
     let close = () => {};
     let disposed = false;
     const failed = () => setError('视频加载失败。请换一集，或重新选择这一集。');
-    if (playback.kind === 'file' || video.canPlayType('application/vnd.apple.mpegurl')) {
+    if (kind === 'file' || video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = url;
     } else {
       void import('hls.js')
@@ -33,7 +37,7 @@ export function SourceVideo({
           const player = new Hls();
           close = () => player.destroy();
           player.on(Hls.Events.ERROR, (_event, data) => {
-            if (data.fatal) failed();
+            if (!disposed && data.fatal) failed();
           });
           player.loadSource(url);
           player.attachMedia(video);
@@ -50,14 +54,18 @@ export function SourceVideo({
       video.removeAttribute('src');
       video.load();
     };
-  }, [playback.kind, url]);
+  }, [kind, url]);
   if (!url) return null;
+  const Title = compactAudio ? 'strong' : 'h2';
   return (
-    <section className="sources-card">
-      <h2>{playback.title}</h2>
-      {playback.kind === 'audio' ? (
+    <section
+      className={compactAudio ? 'source-bridge-panel' : 'sources-card'}
+      aria-label={compactAudio ? playback.title : undefined}
+    >
+      <Title>{playback.title}</Title>
+      {kind === 'audio' ? (
         <audio
-          className="source-audio"
+          className={compactAudio ? 'source-bridge-audio' : 'source-audio'}
           aria-label={playback.title}
           src={url}
           autoPlay

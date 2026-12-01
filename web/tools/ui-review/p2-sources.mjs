@@ -206,7 +206,7 @@ try {
   await page.locator('book-content p').first().waitFor();
   await button('切换书源').click();
   await button('查看此源目录：备选来源').click();
-  await page.getByLabel('切换后阅读的章节').and(page.locator('select')).selectOption('empty');
+  await page.getByRole('button', { name: '空白章', exact: true }).click();
   await button('检测所选章节 / 重试').click();
   await page.getByRole('dialog').locator('[role=alert]').getByText('此章节没有可读正文', { exact: false }).waitFor();
   assert.equal(ctx.sources.chapters.binding(user.id, acquired.publicationId).publication_ref, 'original');
@@ -218,7 +218,7 @@ try {
     await button('关闭提示').first().click();
     await page.waitForTimeout(400);
   }
-  await page.getByLabel('切换后阅读的章节').and(page.locator('select')).selectOption('one');
+  await page.getByRole('button', { name: '第一章', exact: true }).click();
   await button('检测所选章节 / 重试').click();
   await page.getByText('正文检测通过', { exact: true }).waitFor();
   for (const width of [320, 390, 1280]) {

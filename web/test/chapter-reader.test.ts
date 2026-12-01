@@ -819,7 +819,16 @@ describe('chapter publication reading', () => {
           }),
         };
       if (request.url.endsWith('/switch-preview'))
-        return { status: 200, headers: {}, json: { chapters: [{ id: 'x', title: '另一个章节' }] } };
+        return {
+          status: 200,
+          headers: {},
+          json: {
+            chapters: [
+              { id: 'x', title: '另一个章节' },
+              { id: 'y', title: '下一章节' },
+            ],
+          },
+        };
       if (request.url.endsWith('/switch-source'))
         return failSwitch
           ? { status: 502, headers: {}, json: { error: { code: 'SOURCE_ERROR', message: '正文获取失败' } } }
@@ -839,16 +848,15 @@ describe('chapter publication reading', () => {
       expect(env.screen.element.querySelector('.source-switch-card')?.textContent).toContain('其它书源'),
     );
     await click(env.screen, '查看此源目录：其它书源');
-    await vi.waitFor(() =>
-      expect(env.screen.element.querySelector('section[aria-label="切换书源"] select')).not.toBeNull(),
-    );
+    await vi.waitFor(() => expect(env.screen.element.querySelector('.alternative-chapter-list button')).not.toBeNull());
     const submit = [...env.screen.element.querySelectorAll('button')].find(
       (button) => button.textContent === '确认换源并阅读',
     )!;
     expect(submit.disabled).toBe(true);
-    const select = env.screen.element.querySelector<HTMLSelectElement>('section[aria-label="切换书源"] select')!;
-    select.value = 'x';
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await click(env.screen, '另一个章节');
+    expect(env.screen.element.querySelector('.alternative-chapter-list button')?.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
     const quality = vi.spyOn(env.api, 'switchQuality');
     quality.mockRejectedValueOnce(new ApiError('bad_request', '空章不能读取', 'EMPTY_CHAPTER', 400));
     await click(env.screen, '检测所选章节 / 重试');
@@ -865,10 +873,11 @@ describe('chapter publication reading', () => {
     await click(env.screen, '检测所选章节 / 重试');
     await vi.waitFor(() => expect(env.screen.element.textContent).toContain('100 字符'));
     expect(body(env.screen)?.textContent).toContain('resource:r1:a');
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await click(env.screen, '下一章节');
     expect(env.screen.element.querySelector('dialog[aria-label="选择阅读章节"]')?.textContent).not.toContain(
       '100 字符',
     );
+    await click(env.screen, '另一个章节');
     let finish!: (value: {
       chapterId: string;
       title: string;
@@ -885,7 +894,7 @@ describe('chapter publication reading', () => {
         }),
     );
     await click(env.screen, '检测所选章节 / 重试');
-    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await click(env.screen, '下一章节');
     expect(quality.mock.calls.at(-1)?.[3]?.signal?.aborted).toBe(true);
     finish({
       chapterId: 'x',
@@ -900,6 +909,7 @@ describe('chapter publication reading', () => {
     expect(env.screen.element.querySelector('dialog[aria-label="选择阅读章节"]')?.textContent).not.toContain(
       '999 字符',
     );
+    await click(env.screen, '另一个章节');
     await click(env.screen, '确认换源并阅读');
     await vi.waitFor(() => expect(noticeText()).toContain('正文获取失败'));
     expect(body(env.screen)?.textContent).toContain('resource:r1:a');
