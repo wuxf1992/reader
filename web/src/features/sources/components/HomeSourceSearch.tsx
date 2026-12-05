@@ -54,11 +54,7 @@ function useAvailableMediaSourceType(channel: MediaChannel | 'all'): SourceType 
   });
   return useMemo(() => {
     if (!canQuery || !query.data?.length) return null;
-    return (
-      query.data.find(
-      (type) => !type.builtin && inferChannel(type.id) === channel,
-      ) ?? null
-    );
+    return query.data.find((type) => !type.builtin && inferChannel(type.id) === channel) ?? null;
   }, [canQuery, channel, query.data]);
 }
 
