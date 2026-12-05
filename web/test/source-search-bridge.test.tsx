@@ -235,6 +235,7 @@ function makeEpisodesPage(withPlayback = false): ExtensionPage {
             title: '三体（剧版） · 第01集',
             kind: 'file' as const,
             path: '/api/v1/sources/playback/aaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbb',
+            url: 'https://media.example/episode.mp4',
           },
         }
       : {}),
@@ -772,24 +773,24 @@ describe('cross-homepage source search UI', () => {
     );
   });
 
-  it('shows a compact audio error and clears it when changing playback paths', async () => {
-    const firstPath = '/api/v1/sources/playback/' + 'a'.repeat(24) + '/' + 'b'.repeat(24);
-    const nextPath = '/api/v1/sources/playback/' + 'a'.repeat(24) + '/' + 'c'.repeat(24);
+  it('plays compact audio directly and clears errors when changing media URLs', async () => {
+    const firstPath = 'https://media.example/first.mp3';
+    const nextPath = 'https://media.example/next.mp3';
     const player = (path: string) => (
       <SourcePlaybackPlayer
-        playback={{ kind: 'file', path, title: '原声' }}
+        playback={{ kind: 'file', path: '/unused', url: path, title: '原声' }}
         baseUrl="https://reader.example"
         compactAudio
       />
     );
     await act(async () => render(player(firstPath), root));
     const audio = root.querySelector<HTMLAudioElement>('audio.source-bridge-audio')!;
-    expect(audio.src).toBe('https://reader.example' + firstPath);
+    expect(audio.src).toBe(firstPath);
     await act(async () => audio.dispatchEvent(new Event('error')));
-    expect(root.querySelector('[role="alert"]')?.textContent).toContain('音频加载失败');
+    expect(root.querySelector('[role="alert"]')?.textContent).toContain('无法直连音频源');
     await act(async () => render(player(nextPath), root));
     expect(root.querySelector('[role="alert"]')).toBeNull();
-    expect(audio.src).toBe('https://reader.example' + nextPath);
+    expect(audio.src).toBe(nextPath);
   });
 
   it('loads a lazy extension tab and keeps focus there when using the arrow keys', async () => {

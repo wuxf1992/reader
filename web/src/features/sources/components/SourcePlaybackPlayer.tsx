@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ExtensionPage } from '../../../api/sources.ts';
+import { safeHttpUrl } from '../source-search-bridge.ts';
 
 export function SourcePlaybackPlayer({
   playback,
@@ -12,18 +13,20 @@ export function SourcePlaybackPlayer({
 }) {
   const media = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState('');
-  const validPath = /^\/api\/v1\/sources\/playback\/[\w-]{24}\/[\w-]{24}$/.test(playback.path);
-  const url = validPath ? baseUrl + playback.path : '';
+  const candidate = safeHttpUrl(playback.url, 8192);
+  const serverOrigin = new URL(baseUrl || '/', window.location.href).origin;
+  const url = candidate && new URL(candidate).origin !== serverOrigin ? candidate : '';
+  const insecure = window.location.protocol === 'https:' && url.startsWith('http:');
   const kind = compactAudio ? 'audio' : playback.kind;
   useEffect(() => {
     setError('');
-    if (kind === 'audio') return;
+    if (kind === 'audio' || insecure) return;
     const video = media.current;
     if (!video || !url) return;
     video.scrollIntoView?.({ block: 'nearest' });
     let close = () => {};
     let disposed = false;
-    const failed = () => setError('视频加载失败。请换一集，或重新选择这一集。');
+    const failed = () => setError('无法直连视频源，可能受跨域或源站限制。请换一集或打开源地址播放。');
     if (kind === 'file' || video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = url;
     } else {
@@ -54,8 +57,12 @@ export function SourcePlaybackPlayer({
       video.removeAttribute('src');
       video.load();
     };
-  }, [kind, url]);
-  if (!url) return null;
+  }, [kind, url, insecure]);
+  const problem = !url
+    ? '播放地址不可用，请重新选择这一集。'
+    : insecure
+      ? '此来源使用 HTTP，当前安全页面无法直接播放。请打开源地址播放。'
+      : error;
   const Title = compactAudio ? 'strong' : 'h2';
   return (
     <section
@@ -63,19 +70,26 @@ export function SourcePlaybackPlayer({
       aria-label={compactAudio ? playback.title : undefined}
     >
       <Title>{playback.title}</Title>
-      {kind === 'audio' ? (
-        <audio
-          className={compactAudio ? 'source-bridge-audio' : 'source-audio'}
-          aria-label={playback.title}
-          src={url}
-          autoPlay
-          controls
-          onError={() => setError('音频加载失败。请换一集，或重新选择这一集。')}
-        />
-      ) : (
-        <video ref={media} className="source-video" aria-label={playback.title} autoPlay controls playsInline />
+      {url &&
+        !insecure &&
+        (kind === 'audio' ? (
+          <audio
+            className={compactAudio ? 'source-bridge-audio' : 'source-audio'}
+            aria-label={playback.title}
+            src={url}
+            autoPlay
+            controls
+            onError={() => setError('无法直连音频源。请换一集或打开源地址播放。')}
+          />
+        ) : (
+          <video ref={media} className="source-video" aria-label={playback.title} autoPlay controls playsInline />
+        ))}
+      {problem && <p role="alert">{problem}</p>}
+      {url && (
+        <a href={url} target="_blank" rel="noopener noreferrer">
+          打开源地址播放
+        </a>
       )}
-      {error && <p role="alert">{error}</p>}
     </section>
   );
 }

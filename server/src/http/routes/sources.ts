@@ -337,33 +337,24 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
   });
   app.get('/api/v1/sources/playback/:ticket/:asset', { onRequest: isolateBookResource }, async (request, reply) => {
     const { ticket, asset } = request.params as { ticket: string; asset: string };
-    const controller = new AbortController();
-    const disconnect = () => controller.abort();
-    reply.raw.once('close', disconnect);
-    const response = await playback.read(
-      ticket,
-      asset,
-      ({ userId, sourceId, authVersion }) => {
-        const account = ctx.users.byId(userId);
-        return (
-          mediaEnabled() &&
-          !!account &&
-          !account.disabled &&
-          account.role === 'admin' &&
-          account.media_enabled !== 0 &&
-          (account.auth_version ?? 0) === authVersion &&
-          sourceEnabled(sourceId)
-        );
-      },
-      request.headers.range,
-      controller.signal,
-    );
-    reply
-      .code(response.status)
+    const url = playback.redirect(ticket, asset, ({ userId, sourceId, authVersion }) => {
+      const account = ctx.users.byId(userId);
+      return (
+        mediaEnabled() &&
+        !!account &&
+        !account.disabled &&
+        account.role === 'admin' &&
+        account.media_enabled !== 0 &&
+        (account.auth_version ?? 0) === authVersion &&
+        sourceEnabled(sourceId)
+      );
+    });
+    return reply
+      .code(307)
+      .header('location', url)
       .header('cache-control', 'private, no-store')
-      .header('x-content-type-options', 'nosniff');
-    for (const [name, value] of Object.entries(response.headers)) if (value) reply.header(name, value);
-    return reply.send(response.body);
+      .header('referrer-policy', 'no-referrer')
+      .send();
   });
   app.get('/api/v1/sources/:id/pages/:pageId', { preHandler: auth }, async (request) => {
     requireAdmin(request);

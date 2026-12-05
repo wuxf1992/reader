@@ -98,7 +98,7 @@ function streamEvents(body: string): Array<{ event: string; data: any }> {
 }
 const searchPayload = { query: 'book', sessionId: 'test-search-session' };
 
-test('only a source action can create an opaque playback ticket and pausing its source revokes it', async (t) => {
+test('source actions expose direct playback and legacy tickets only redirect, with revocation', async (t) => {
   const h = await harness();
   t.after(() => h.close());
   const host = h.ctx.sources!;
@@ -113,8 +113,17 @@ test('only a source action can create an opaque playback ticket and pausing its 
   assert.equal((await request(await h.member())).statusCode, 403);
   const play = await request(h.admin);
   assert.equal(play.statusCode, 200, play.body);
-  assert.ok(!play.body.includes('private'));
-  const { path, kind } = play.json().playback;
+  const { path, kind, url: directUrl } = play.json().playback;
+  assert.equal(directUrl, stream);
+  const legacy = await h.app.inject({ url: path, headers: { range: 'bytes=0-1023' } });
+  assert.equal(legacy.statusCode, 307);
+  assert.equal(legacy.headers.location, stream);
+  assert.equal(legacy.body, '');
+  assert.equal(legacy.headers['cache-control'], 'private, no-store');
+  assert.equal(legacy.headers['referrer-policy'], 'no-referrer');
+  const head = await h.app.inject({ method: 'HEAD', url: path });
+  assert.equal(head.statusCode, 307);
+  assert.equal(head.body, '');
   assert.equal(kind, 'hls');
   assert.match(path, /\/playback\/[\w-]{24}\/[\w-]{24}$/);
   host.setEnabled(source.id, false);
