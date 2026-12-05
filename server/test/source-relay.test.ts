@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
+import { execFileSync, spawnSync } from 'node:child_process';
 import type { IncomingMessage } from 'node:http';
 import { SourcePlayback } from '../src/sources/source-playback.ts';
 import { SourceRelay, rewritePlaylist } from '../src/sources/source-relay.ts';
@@ -60,31 +61,113 @@ test('explicit relay rewrites HLS child links, forwards only source headers, and
   assert.throws(() => rewritePlaylist('#EXTM3U\n{$variable}\n', () => ''));
 });
 
-test('relay streams continuous HTTP MPEG-TS and FLV live channels without failing HLS parsing', async () => {
-  const tsPayload = Buffer.concat([Buffer.from([0x47, 0x40, 0x00, 0x10]), Buffer.alloc(184, 0xaa)]);
-  const flvPayload = Buffer.from([0x46, 0x4c, 0x56, 0x01, 0x05, 0x00, 0x00, 0x00, 0x09]);
-  const relay = new SourceRelay(async (url) => {
-    const isFlv = url.pathname.endsWith('.flv');
-    return {
-      url,
-      response: Object.assign(Readable.from([isFlv ? flvPayload : tsPayload]), {
-        statusCode: 200,
-        headers: { 'content-type': 'application/octet-stream' },
-      }) as IncomingMessage,
-    };
-  });
+const hasFfmpeg = spawnSync(process.env.MEDIA_FFMPEG_PATH || 'ffmpeg', ['-version']).status === 0;
 
-  const tsPlan = relay.create(owner, { title: 'CCTV1', url: 'http://8.8.8.8:14888/TV/iptv.php?id=1', kind: 'hls' });
-  const tsRes = await relay.read(...parts(tsPlan.path), () => true, undefined, AbortSignal.timeout(5000));
-  assert.equal(tsRes.status, 200);
-  assert.equal(tsRes.headers['content-type'], 'video/mp2t');
-  assert.deepEqual(await drain(tsRes.body as Readable), tsPayload);
+for (const format of ['mpegts', 'flv'] as const) {
+  test(
+    `relay converts continuous HTTP ${format} into playable HLS and revokes its segments`,
+    { skip: !hasFfmpeg },
+    async () => {
+      const payload = execFileSync(process.env.MEDIA_FFMPEG_PATH || 'ffmpeg', [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'testsrc2=size=160x90:rate=10',
+        '-f',
+        'lavfi',
+        '-i',
+        'sine=frequency=440:sample_rate=44100',
+        '-t',
+        '6',
+        '-c:v',
+        'libx264',
+        '-threads',
+        '1',
+        '-g',
+        '10',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:a',
+        'aac',
+        '-f',
+        format,
+        'pipe:1',
+      ]);
+      let opens = 0;
+      let upstream: PassThrough;
+      const relay = new SourceRelay(async (url) => {
+        opens++;
+        upstream = new PassThrough();
+        upstream.write(payload.subarray(0, 1));
+        upstream.write(payload.subarray(1));
+        return {
+          url,
+          response: Object.assign(upstream, {
+            statusCode: 200,
+            headers: { 'content-type': 'application/octet-stream' },
+          }) as IncomingMessage,
+        };
+      });
+      const plan = relay.create(owner, { title: 'Live', url: 'http://8.8.8.8/live', kind: 'hls' });
+      const [ticket, asset] = parts(plan.path);
+      try {
+        const result = await relay.read(ticket, asset, () => true, undefined, AbortSignal.timeout(10000));
+        assert.equal(result.headers['content-type'], 'application/vnd.apple.mpegurl');
+        assert.match(String(result.body), /^#EXTM3U/);
+        const segments = String(result.body)
+          .split('\n')
+          .filter((line) => line && !line.startsWith('#'));
+        assert.ok(segments.length > 0);
+        const segment = await relay.read(ticket, segments[0]!, () => true, undefined, AbortSignal.timeout(5000));
+        assert.equal(segment.headers['content-type'], 'video/mp2t');
+        const bytes = await drain(segment.body);
+        assert.equal(bytes[0], 0x47);
+        assert.ok(bytes.length > 188);
+        const probe = JSON.parse(
+          execFileSync('ffprobe', ['-v', 'error', '-show_streams', '-of', 'json', 'pipe:0'], {
+            input: bytes,
+          }).toString(),
+        );
+        assert.equal(
+          probe.streams.find((stream: { codec_type: string }) => stream.codec_type === 'video').codec_name,
+          'h264',
+        );
+        assert.equal(
+          probe.streams.find((stream: { codec_type: string }) => stream.codec_type === 'audio').codec_name,
+          'aac',
+        );
+        await relay.read(ticket, asset, () => true, undefined, AbortSignal.timeout(5000));
+        assert.equal(opens, 1, 'playlist reloads reuse the same upstream and remuxer');
+        relay.revoke(ticket, 'member');
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(upstream!.destroyed, true, 'revocation closes the continuous upstream');
+        await assert.rejects(relay.read(ticket, segments[0]!, () => true, undefined, AbortSignal.timeout(5000)));
+      } finally {
+        relay.revoke(ticket, 'member');
+      }
+    },
+  );
+}
 
-  const flvPlan = relay.create(owner, { title: 'CCTV2', url: 'http://8.8.8.8:8080/live/cctv2.flv', kind: 'hls' });
-  const flvRes = await relay.read(...parts(flvPlan.path), () => true, undefined, AbortSignal.timeout(5000));
-  assert.equal(flvRes.status, 200);
-  assert.equal(flvRes.headers['content-type'], 'video/x-flv');
-  assert.deepEqual(await drain(flvRes.body as Readable), flvPayload);
+test('relay recognizes an HLS signature split across HTTP chunks', async () => {
+  const relay = new SourceRelay(async (url) => ({
+    url,
+    response: Object.assign(Readable.from(['#', 'EXT', 'M3U\n#EXTINF:4,\nsegment.ts\n']), {
+      statusCode: 200,
+      headers: { 'content-type': 'application/octet-stream' },
+    }) as IncomingMessage,
+  }));
+  const plan = relay.create(owner, { title: 'Live', url: 'http://8.8.8.8/live', kind: 'hls' });
+  try {
+    const result = await relay.read(...parts(plan.path), () => true, undefined, AbortSignal.timeout(5000));
+    assert.match(String(result.body), /^#EXTM3U/);
+    assert.match(String(result.body), /[\w-]{24}/);
+  } finally {
+    relay.revoke(parts(plan.path)[0], 'member');
+  }
 });
 
 test('relay allows image-disguised HLS segments while rejecting HTML error pages', async () => {

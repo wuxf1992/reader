@@ -7,11 +7,15 @@ import { AppError, badRequest, notFound } from '../lib/errors.ts';
 import type { PlaybackRequest } from './source-playback.ts';
 import { playbackKind } from './source-playback.ts';
 import { openPublicHttp, publicHttpUrl as publicUrl, upstreamError } from './public-http.ts';
-interface Asset {
-  url: URL;
-  kind: 'hls' | 'file' | 'audio' | 'part';
-  mime?: string;
-}
+import { createLiveHls, type LiveHls } from './live-hls.ts';
+type Asset =
+  | {
+      url: URL;
+      kind: 'hls' | 'file' | 'audio' | 'part';
+      mime?: string;
+      live?: Promise<LiveHls>;
+    }
+  | { local: LiveHls; file: string; kind: 'part' };
 interface Session {
   owner: { userId: string; sourceId: string; authVersion: number };
   expires: number;
@@ -19,6 +23,8 @@ interface Session {
   references: Map<string, string>;
   bytes: number;
   headers: Record<string, string>;
+  controller: AbortController;
+  timer: NodeJS.Timeout;
 }
 
 const PLAYLIST_LIMIT = 1024 * 1024;
@@ -48,7 +54,8 @@ function sniffLiveStreamMime(head: Buffer, upstreamType: string, url: URL): stri
   if (head.length >= 1 && head[0] === 0x47) return 'video/mp2t';
   if (/\.flv$/i.test(url.pathname)) return 'video/x-flv';
   if (/\.ts$/i.test(url.pathname)) return 'video/mp2t';
-  if (upstreamType && !/^text\//i.test(upstreamType) && upstreamType !== 'application/octet-stream') return upstreamType;
+  if (upstreamType && !/^text\//i.test(upstreamType) && upstreamType !== 'application/octet-stream')
+    return upstreamType;
   return 'video/mp2t';
 }
 
@@ -56,6 +63,8 @@ async function peekReadable(response: IncomingMessage): Promise<{ head: Buffer; 
   const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
   const source: Readable = ['gzip', 'deflate'].includes(encoding) ? response.pipe(createUnzip()) : response;
   const first = await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
     const cleanup = () => {
       source.off('data', onData);
       source.off('end', onEnd);
@@ -63,19 +72,23 @@ async function peekReadable(response: IncomingMessage): Promise<{ head: Buffer; 
       if (source !== response) response.off('error', onError);
     };
     const onData = (chunk: Buffer | string) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(bytes);
+      size += bytes.length;
+      if (size < 64) return;
       source.pause();
       cleanup();
-      resolve(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      resolve(Buffer.concat(chunks));
     };
     const onEnd = () => {
       cleanup();
-      resolve(Buffer.alloc(0));
+      resolve(Buffer.concat(chunks));
     };
     const onError = (err: Error) => {
       cleanup();
       reject(err);
     };
-    source.once('data', onData);
+    source.on('data', onData);
     source.once('end', onEnd);
     source.once('error', onError);
     if (source !== response) response.once('error', onError);
@@ -110,7 +123,9 @@ async function readStreamText(stream: Readable, limit: number): Promise<string> 
       if (size > limit) throw upstreamError();
       chunks.push(bytes);
     }
-    return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '');
+    return Buffer.concat(chunks)
+      .toString('utf8')
+      .replace(/^\uFEFF/, '');
   } finally {
     stream.destroy();
   }
@@ -132,10 +147,13 @@ export class SourceRelay {
       references: new Map(),
       bytes: 0,
       headers: relayHeaders(request.headers),
+      controller: new AbortController(),
+      timer: setTimeout(() => this.drop(id), 3600_000),
     };
+    session.timer.unref();
     const asset = this.add(session, { url, kind, mime: playbackMime(url, kind) });
-    for (const [old, entry] of this.sessions) if (entry.expires <= Date.now()) this.sessions.delete(old);
-    if (this.sessions.size >= SESSION_LIMIT) this.sessions.delete(this.sessions.keys().next().value!);
+    for (const [old, entry] of this.sessions) if (entry.expires <= Date.now()) this.drop(old);
+    if (this.sessions.size >= SESSION_LIMIT) this.drop(this.sessions.keys().next().value!);
     this.sessions.set(id, session);
     return { title: request.title, kind, path: `/api/v1/sources/relay/${id}/${asset}` };
   }
@@ -149,14 +167,20 @@ export class SourceRelay {
   ) {
     const session = this.sessions.get(id);
     const target = session?.assets.get(asset);
-    if (!session || !target || session.expires <= Date.now() || !mayPlay(session.owner))
+    if (!session || !target || session.expires <= Date.now() || !mayPlay(session.owner)) {
+      if (session && (session.expires <= Date.now() || !mayPlay(session.owner))) this.drop(id);
       throw notFound('播放链接已失效，请重新选集', 'SOURCE_PLAYBACK_EXPIRED');
+    }
+    if ('local' in target) {
+      return { status: 200, headers: { 'content-type': 'video/mp2t' }, body: await target.local.read(target.file) };
+    }
+    if (target.live) return this.livePlaylist(session, await target.live);
     if (range && !/^bytes=(?:\d{1,16}-\d{0,16}|-\d{1,16})$/.test(range))
       throw new AppError(416, 'SOURCE_PLAYBACK_RANGE', '视频不支持该分段范围');
     const { response, url } = await this.open(
       target.url,
       { ...session.headers, ...(range && target.kind !== 'hls' ? { Range: range } : {}) },
-      signal,
+      target.kind === 'hls' ? session.controller.signal : signal,
     );
     const status = response.statusCode ?? 502;
     const headers = response.headers;
@@ -172,7 +196,11 @@ export class SourceRelay {
     const isM3uType = ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl'].includes(type);
     if (target.kind === 'hls' || isM3uType) {
       const { head, body } = await peekReadable(response);
-      const headText = head.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+      const headText = head
+        .subarray(0, 64)
+        .toString('utf8')
+        .replace(/^\uFEFF/, '')
+        .trimStart();
       if (headText.startsWith('#EXTM3U')) {
         const playlist = await readStreamText(body, PLAYLIST_LIMIT);
         return {
@@ -190,25 +218,24 @@ export class SourceRelay {
         body.destroy();
         throw upstreamError();
       }
-      return {
-        status,
-        headers: {
-          'content-type': sniffLiveStreamMime(head, type, url),
-          'accept-ranges': header(headers['accept-ranges']),
-          'content-length': header(headers['content-length']),
-          'content-range': header(headers['content-range']),
-        },
-        body,
-      };
+      const mime = sniffLiveStreamMime(head, type, url);
+      if (mime !== 'video/mp2t' && mime !== 'video/x-flv') {
+        body.destroy();
+        throw upstreamError();
+      }
+      if (target.live) {
+        body.destroy();
+        return this.livePlaylist(session, await target.live);
+      }
+      // A continuous TS/FLV response is not an HLS playlist, even with an HLS URL.
+      target.live = createLiveHls(body, mime === 'video/x-flv' ? 'flv' : 'mpegts', session.controller.signal);
+      return this.livePlaylist(session, await target.live);
     }
     const blockedType =
       target.kind === 'part'
         ? /(?:html|xml|javascript|json)/i.test(type)
         : /(?:^text\/|html|xml|javascript|image\/|json)/i.test(type);
-    if (
-      blockedType ||
-      (status === 206 && !/^bytes \d+-\d+\/(?:\d+|\*)$/.test(header(headers['content-range'])))
-    ) {
+    if (blockedType || (status === 206 && !/^bytes \d+-\d+\/(?:\d+|\*)$/.test(header(headers['content-range'])))) {
       response.destroy();
       throw upstreamError();
     }
@@ -225,11 +252,29 @@ export class SourceRelay {
   }
 
   revoke(id: string, userId: string): void {
-    if (this.sessions.get(id)?.owner.userId === userId) this.sessions.delete(id);
+    if (this.sessions.get(id)?.owner.userId === userId) this.drop(id);
+  }
+
+  private drop(id: string): void {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    clearTimeout(session.timer);
+    session.controller.abort();
+    this.sessions.delete(id);
+  }
+
+  private async livePlaylist(session: Session, live: LiveHls) {
+    return {
+      status: 200,
+      headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+      body: rewritePlaylist(String(await live.read('index.m3u8')), (file) =>
+        this.add(session, { local: live, file, kind: 'part' }),
+      ),
+    };
   }
 
   private add(session: Session, asset: Asset): string {
-    const key = asset.kind + ':' + asset.url.href;
+    const key = 'local' in asset ? 'local:' + asset.file : asset.kind + ':' + asset.url.href;
     const previous = session.references.get(key);
     if (previous) return previous;
     const bytes = Buffer.byteLength(key);
