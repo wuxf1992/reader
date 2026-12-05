@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
+import { PassThrough, type Readable } from 'node:stream';
+import { createUnzip } from 'node:zlib';
 import { AppError, badRequest, notFound } from '../lib/errors.ts';
 
 import type { PlaybackRequest } from './source-playback.ts';
 import { playbackKind } from './source-playback.ts';
-import { openPublicHttp, publicHttpUrl as publicUrl, upstreamError, readPublicText } from './public-http.ts';
+import { openPublicHttp, publicHttpUrl as publicUrl, upstreamError } from './public-http.ts';
 interface Asset {
   url: URL;
   kind: 'hls' | 'file' | 'audio' | 'part';
@@ -39,6 +41,79 @@ function playbackMime(url: URL, kind: 'hls' | 'file' | 'audio'): string {
   if (kind === 'file') return 'video/mp4';
   const ext = /\.[a-z0-9]+$/i.exec(url.pathname)?.[0]?.toLowerCase();
   return (ext && AUDIO_MIMES[ext]) || 'audio/mpeg';
+}
+
+function sniffLiveStreamMime(head: Buffer, upstreamType: string, url: URL): string {
+  if (head.length >= 3 && head[0] === 0x46 && head[1] === 0x4c && head[2] === 0x56) return 'video/x-flv';
+  if (head.length >= 1 && head[0] === 0x47) return 'video/mp2t';
+  if (/\.flv$/i.test(url.pathname)) return 'video/x-flv';
+  if (/\.ts$/i.test(url.pathname)) return 'video/mp2t';
+  if (upstreamType && !/^text\//i.test(upstreamType) && upstreamType !== 'application/octet-stream') return upstreamType;
+  return 'video/mp2t';
+}
+
+async function peekReadable(response: IncomingMessage): Promise<{ head: Buffer; body: PassThrough }> {
+  const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
+  const source: Readable = ['gzip', 'deflate'].includes(encoding) ? response.pipe(createUnzip()) : response;
+  const first = await new Promise<Buffer>((resolve, reject) => {
+    const cleanup = () => {
+      source.off('data', onData);
+      source.off('end', onEnd);
+      source.off('error', onError);
+      if (source !== response) response.off('error', onError);
+    };
+    const onData = (chunk: Buffer | string) => {
+      source.pause();
+      cleanup();
+      resolve(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(Buffer.alloc(0));
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    source.once('data', onData);
+    source.once('end', onEnd);
+    source.once('error', onError);
+    if (source !== response) response.once('error', onError);
+  });
+  const pass = new PassThrough();
+  if (first.length) pass.write(first);
+  if (!source.readableEnded) {
+    source.pipe(pass);
+    source.resume();
+  } else {
+    pass.end();
+  }
+  const fail = (err: Error) => pass.destroy(err);
+  source.on('error', fail);
+  if (source !== response) response.on('error', fail);
+  pass.on('close', () => {
+    source.off('error', fail);
+    if (source !== response) response.off('error', fail);
+    source.destroy();
+    response.destroy();
+  });
+  return { head: first, body: pass };
+}
+
+async function readStreamText(stream: Readable, limit: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    for await (const chunk of stream) {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += bytes.length;
+      if (size > limit) throw upstreamError();
+      chunks.push(bytes);
+    }
+    return Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '');
+  } finally {
+    stream.destroy();
+  }
 }
 
 export class SourceRelay {
@@ -94,24 +169,44 @@ export class SourceRelay {
       throw upstreamError();
     }
     const type = header(headers['content-type']).split(';')[0]!.toLowerCase();
-    if (
-      target.kind === 'hls' ||
-      ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl'].includes(type)
-    ) {
-      const playlist = await readPublicText(response, PLAYLIST_LIMIT);
+    const isM3uType = ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl'].includes(type);
+    if (target.kind === 'hls' || isM3uType) {
+      const { head, body } = await peekReadable(response);
+      const headText = head.subarray(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+      if (headText.startsWith('#EXTM3U')) {
+        const playlist = await readStreamText(body, PLAYLIST_LIMIT);
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+          body: rewritePlaylist(playlist, (value, isPlaylist) =>
+            this.add(session, {
+              url: publicUrl(value, url),
+              kind: isPlaylist ? 'hls' : 'part',
+            }),
+          ),
+        };
+      }
+      if (/(?:html|xml|javascript|json)/i.test(type) || /^<(?:!doctype|html|head|body|script|xml)/i.test(headText)) {
+        body.destroy();
+        throw upstreamError();
+      }
       return {
-        status: 200,
-        headers: { 'content-type': 'application/vnd.apple.mpegurl' },
-        body: rewritePlaylist(playlist, (value, isPlaylist) =>
-          this.add(session, {
-            url: publicUrl(value, url),
-            kind: isPlaylist ? 'hls' : 'part',
-          }),
-        ),
+        status,
+        headers: {
+          'content-type': sniffLiveStreamMime(head, type, url),
+          'accept-ranges': header(headers['accept-ranges']),
+          'content-length': header(headers['content-length']),
+          'content-range': header(headers['content-range']),
+        },
+        body,
       };
     }
+    const blockedType =
+      target.kind === 'part'
+        ? /(?:html|xml|javascript|json)/i.test(type)
+        : /(?:^text\/|html|xml|javascript|image\/|json)/i.test(type);
     if (
-      /(?:^text\/|html|xml|javascript|image\/|json)/i.test(type) ||
+      blockedType ||
       (status === 206 && !/^bytes \d+-\d+\/(?:\d+|\*)$/.test(header(headers['content-range'])))
     ) {
       response.destroy();
@@ -152,9 +247,10 @@ function header(value: string | string[] | undefined): string {
 }
 
 export function rewritePlaylist(playlist: string, resolve: (uri: string, playlist: boolean) => string): string {
-  if (!/^#EXTM3U(?:\r?\n|$)/.test(playlist) || /\{\$/.test(playlist)) throw upstreamError();
+  const normalized = playlist.replace(/^\uFEFF/, '').trimStart();
+  if (!/^#EXTM3U(?:\r?\n|$)/.test(normalized) || /\{\$/.test(normalized)) throw upstreamError();
   let variant = false;
-  return playlist
+  return normalized
     .split(/\r?\n/)
     .map((line) => {
       if (!line.trim()) return line;

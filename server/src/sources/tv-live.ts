@@ -50,7 +50,7 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
       for (const value of Object.values(requestHeaders))
         if (value.length > 2048 || /[\r\n\0]/.test(value)) throw Error();
       const url = publicHttpUrl(address!.trim(), base);
-      if (/\.(?:flv|mpd|mkv|ts|mp3|aac)$/i.test(url.pathname)) throw Error();
+      if (/\.(?:mpd|mkv|mp3|aac)$/i.test(url.pathname)) throw Error();
       if (/(?:^|\/)audio\/|_audio\//i.test(url.pathname)) throw Error();
       const id = createHash('sha256')
         .update(group + '\0' + name + '\0' + url.href)
@@ -252,7 +252,7 @@ export function createLiveTv(
         title: channel.title,
         url: channel.url,
         headers: {
-          ...('ua' in source && typeof source.ua === 'string' ? { 'User-Agent': source.ua } : {}),
+          'User-Agent': 'ua' in source && typeof source.ua === 'string' ? source.ua : 'okhttp/4.12.0',
           ...channel.headers,
         },
         kind: /\.mp4$/i.test(new URL(channel.url).pathname) ? 'file' : 'hls',

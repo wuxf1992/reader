@@ -118,6 +118,7 @@ export function TvPage() {
   const [activeLines, setActiveLines] = useState<ExtensionForm[]>([]);
   const [activeLineIndex, setActiveLineIndex] = useState(0);
   const [failoverNotice, setFailoverNotice] = useState('');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [playback, setPlayback] = useState<ExtensionPage['playback']>();
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('');
@@ -202,6 +203,7 @@ export function TvPage() {
     setActiveLines([]);
     setActiveLineIndex(0);
     setFailoverNotice('');
+    setDrawerOpen(false);
     if (source && enabled) {
       if (mode === 'live') void run('live', { source: liveSource }, '正在加载直播频道…');
       else if (mode === 'vod' && !results)
@@ -389,11 +391,20 @@ export function TvPage() {
       } else if (event.key === 'ArrowDown') {
         event.preventDefault();
         stepChannel(1);
+      } else if (event.key === 'ArrowLeft' && activeLines.length > 1) {
+        event.preventDefault();
+        switchLine((activeLineIndex - 1 + activeLines.length) % activeLines.length);
+      } else if (event.key === 'ArrowRight' && activeLines.length > 1) {
+        event.preventDefault();
+        switchLine((activeLineIndex + 1) % activeLines.length);
+      } else if (event.key === 'm' || event.key === 'M') {
+        event.preventDefault();
+        setDrawerOpen((prev) => !prev);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, stepChannel]);
+  }, [mode, stepChannel, activeLines.length, activeLineIndex, switchLine]);
 
   if (!enabled)
     return (
@@ -443,6 +454,86 @@ export function TvPage() {
           </Button>
         )}
       </>
+    ) : undefined;
+
+  const toggleDrawer = useCallback((open?: boolean) => {
+    setDrawerOpen((prev) => (typeof open === 'boolean' ? open : !prev));
+  }, []);
+
+  const liveDrawerOverlay =
+    mode === 'live' ? (
+      <aside
+        className={'tv-channel-drawer' + (drawerOpen ? ' is-open' : '')}
+        aria-label="全屏频道抽屉"
+        aria-hidden={!drawerOpen}
+      >
+        <div className="tv-drawer-head">
+          <strong>频道列表（{items.length}）</strong>
+          <Button type="button" onClick={() => setDrawerOpen(false)}>
+            收起
+          </Button>
+        </div>
+        <div className="tv-drawer-groups" role="tablist" aria-label="抽屉分组">
+          {groups.map((option) => (
+            <button
+              key={option.value || 'all'}
+              type="button"
+              className={'tv-drawer-item' + (!onlyFavorites && group === option.value ? ' is-active' : '')}
+              onClick={() => {
+                setOnlyFavorites(false);
+                setGroup(option.value);
+                void run('live', { source: liveSource, group: option.value, query: channelQuery }, '正在筛选频道…');
+              }}
+            >
+              <span>{option.label}</span>
+            </button>
+          ))}
+          {favorites.length > 0 && (
+            <button
+              type="button"
+              className={'tv-drawer-item' + (onlyFavorites ? ' is-active' : '')}
+              onClick={() => setOnlyFavorites((prev) => !prev)}
+            >
+              <span>★ 收藏 ({favorites.length})</span>
+            </button>
+          )}
+        </div>
+        <div className="tv-drawer-channels" role="list" aria-label="抽屉频道">
+          {items.map((item, idx) => {
+            const liveForms = (item.forms ?? []).filter((f) => f.id === 'live-play');
+            const isPlaying = activeChannelTitle === item.title;
+            const hasHttps = itemHasHttps(item);
+            return (
+              <button
+                key={String(liveForms[0]?.values?.channel ?? idx)}
+                type="button"
+                className={'tv-drawer-item' + (isPlaying ? ' is-active' : '')}
+                onClick={() => {
+                  playLiveItem(item, 0);
+                  setDrawerOpen(false);
+                }}
+              >
+                <span>{item.title}</span>
+                <em className="tv-drawer-proto">{hasHttps ? 'HTTPS' : 'HTTP'}</em>
+              </button>
+            );
+          })}
+        </div>
+        {activeLines.length > 1 && (
+          <div className="tv-drawer-footer" role="group" aria-label="抽屉线路切换">
+            {activeLines.map((line, idx) => (
+              <Button
+                key={String(line.values?.channel ?? idx)}
+                type="button"
+                aria-pressed={activeLineIndex === idx}
+                onClick={() => switchLine(idx)}
+              >
+                {line.submit || `线路 ${idx + 1}`}
+              </Button>
+            ))}
+          </div>
+        )}
+      </aside>
     ) : undefined;
 
   return (
@@ -641,10 +732,16 @@ export function TvPage() {
                     setActiveChannelTitle('');
                     setActiveLines([]);
                     setFailoverNotice('');
+                    setDrawerOpen(false);
                   }}
                   onPlaybackFailed={handleLiveFailover}
                   controlsExtra={liveQuickControls}
                   fullscreenExtra={liveFullscreenExtra}
+                  liveMode
+                  drawerOpen={drawerOpen}
+                  onToggleDrawer={toggleDrawer}
+                  drawerOverlay={liveDrawerOverlay}
+                  onSwipeChannel={stepChannel}
                 />
                 {activeLines.length > 1 && (
                   <div className="tv-live-lines" role="group" aria-label="切换线路">

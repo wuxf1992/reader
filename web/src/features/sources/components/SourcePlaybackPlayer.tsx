@@ -97,6 +97,11 @@ export function SourcePlaybackPlayer({
   onPlaybackFailed,
   controlsExtra,
   fullscreenExtra,
+  liveMode = false,
+  drawerOpen = false,
+  onToggleDrawer,
+  drawerOverlay,
+  onSwipeChannel,
 }: {
   playback: NonNullable<ExtensionPage['playback']>;
   baseUrl: string;
@@ -108,6 +113,11 @@ export function SourcePlaybackPlayer({
   onPlaybackFailed?: () => void;
   controlsExtra?: ReactNode;
   fullscreenExtra?: ReactNode;
+  liveMode?: boolean;
+  drawerOpen?: boolean;
+  onToggleDrawer?: (open?: boolean) => void;
+  drawerOverlay?: ReactNode;
+  onSwipeChannel?: (delta: number) => void;
 }) {
   const media = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -124,6 +134,7 @@ export function SourcePlaybackPlayer({
   const generation = useRef(0);
   const failedNotified = useRef(false);
   const copyTimer = useRef<number | undefined>(undefined);
+  const touchStart = useRef<{ x: number; y: number } | null>(null);
   const candidate = safeHttpUrl(playback.url, 8192);
   const serverOrigin = new URL(baseUrl || '/', window.location.href).origin;
   const url = candidate && new URL(candidate).origin !== serverOrigin ? candidate : '';
@@ -207,14 +218,17 @@ export function SourcePlaybackPlayer({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setWebFullscreen(false);
+      if (event.key === 'Escape') {
+        if (drawerOpen) onToggleDrawer?.(false);
+        else setWebFullscreen(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [webFullscreen]);
+  }, [webFullscreen, drawerOpen, onToggleDrawer]);
 
   function startRelay() {
     if (!api || busy) return;
@@ -437,6 +451,21 @@ export function SourcePlaybackPlayer({
             ref={stage}
             className={'source-video-stage' + (webFullscreen ? ' is-web-fullscreen' : '')}
             data-fit={fitMode}
+            onTouchStart={(event) => {
+              if (!isFullscreen || !liveMode || drawerOpen || event.touches.length !== 1) return;
+              touchStart.current = { x: event.touches[0]!.clientX, y: event.touches[0]!.clientY };
+            }}
+            onTouchEnd={(event) => {
+              if (!isFullscreen || !liveMode || drawerOpen || !touchStart.current) return;
+              const touch = event.changedTouches[0];
+              const start = touchStart.current;
+              touchStart.current = null;
+              if (!touch) return;
+              const dy = touch.clientY - start.y;
+              const dx = touch.clientX - start.x;
+              if (Math.abs(dy) > 56 && Math.abs(dy) > Math.abs(dx) * 1.4) onSwipeChannel?.(dy < 0 ? 1 : -1);
+              else if (dx > 64 && Math.abs(dx) > Math.abs(dy) * 1.4) onToggleDrawer?.(true);
+            }}
           >
             <video
               ref={media}
@@ -446,10 +475,16 @@ export function SourcePlaybackPlayer({
               controls
               playsInline
             />
+            {isFullscreen && liveMode && drawerOverlay}
             {isFullscreen && (
               <div className="source-video-overlay">
                 <strong className="source-video-overlay-title">{playback.title}</strong>
                 <div className="source-video-overlay-actions">
+                  {liveMode && onToggleDrawer && (
+                    <Button type="button" onClick={() => onToggleDrawer(!drawerOpen)}>
+                      {drawerOpen ? '收起' : '频道'}
+                    </Button>
+                  )}
                   {fullscreenExtra}
                   <Button type="button" onClick={cycleFit}>
                     {FIT_LABELS[fitMode]}
@@ -460,6 +495,7 @@ export function SourcePlaybackPlayer({
                   className="source-overlay-exit"
                   aria-label="退出全屏"
                   onClick={() => {
+                    onToggleDrawer?.(false);
                     if (nativeFullscreen) void toggleFullscreen();
                     else setWebFullscreen(false);
                   }}
