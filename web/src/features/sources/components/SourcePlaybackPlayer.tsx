@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ExtensionPage } from '../../../api/sources.ts';
 import { safeHttpUrl } from '../source-search-bridge.ts';
-import type { ReaderApi } from '../../../api/client.ts';
-import { ConfirmSheet } from '../../../ui/sheet.tsx';
 import { Button } from '../../../ui/toolkit.tsx';
 import { SourceCastControls } from './SourceCastControls.tsx';
+import { devicePlaybackUrl } from '../device-playback.ts';
+import { playSourceVideo } from '../source-video.ts';
 import '../styles/playback.css';
 
 type VideoFit = 'contain' | 'cover' | 'fill';
@@ -27,6 +27,7 @@ function readInitialFit(): VideoFit {
 function detectPlatform() {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   return {
+    safari: /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|FxiOS|Edg|OPR|OPiOS|Android/i.test(ua),
     android: /Android/i.test(ua),
     ios: /iPhone|iPad|iPod/i.test(ua),
     mac: /Macintosh/i.test(ua) && !/iPhone|iPad|iPod/i.test(ua),
@@ -74,24 +75,10 @@ function buildPlayerLinks(url: string, title: string): Array<{ label: string; hr
   return [{ label: 'VLC', href: `vlc://${cleanUrl}` }];
 }
 
-function buildExternalProxyUrl(prefix: string | undefined, targetUrl: string): string {
-  const raw = (prefix ?? '').trim();
-  if (!raw || !targetUrl) return '';
-  try {
-    const parsed = new URL(raw);
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
-    return raw.includes('{url}') ? raw.replace('{url}', encodeURIComponent(targetUrl)) : raw + encodeURIComponent(targetUrl);
-  } catch {
-    return '';
-  }
-}
-
 export function SourcePlaybackPlayer({
   playback,
   baseUrl,
   compactAudio = false,
-  api,
-  externalProxyUrl,
   onClose,
   onEnded,
   onPlaybackFailed,
@@ -106,8 +93,6 @@ export function SourcePlaybackPlayer({
   playback: NonNullable<ExtensionPage['playback']>;
   baseUrl: string;
   compactAudio?: boolean;
-  api?: Pick<ReaderApi, 'confirmSourceRelay' | 'stopSourceRelay'>;
-  externalProxyUrl?: string;
   onClose?: () => void;
   onEnded?: () => void;
   onPlaybackFailed?: () => void;
@@ -122,32 +107,24 @@ export function SourcePlaybackPlayer({
   const media = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [error, setError] = useState('');
-  const [relayPath, setRelayPath] = useState('');
-  const [useExternalProxy, setUseExternalProxy] = useState(false);
-  const [confirmRelay, setConfirmRelay] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [fitMode, setFitMode] = useState<VideoFit>(readInitialFit);
   const [webFullscreen, setWebFullscreen] = useState(false);
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
-  const generation = useRef(0);
   const failedNotified = useRef(false);
   const copyTimer = useRef<number | undefined>(undefined);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const candidate = safeHttpUrl(playback.url, 8192);
   const serverOrigin = new URL(baseUrl || '/', window.location.href).origin;
   const url = candidate && new URL(candidate).origin !== serverOrigin ? candidate : '';
-  const externalUrl = url ? buildExternalProxyUrl(externalProxyUrl, url) : '';
-  const sourceUrl = relayPath
-    ? baseUrl.replace(/\/$/, '') + relayPath
-    : useExternalProxy && externalUrl
-      ? externalUrl
-      : url;
+  const sourceUrl = url;
+  const deviceUrl = devicePlaybackUrl(playback, baseUrl);
+  const [engineMode, setEngineMode] = useState('');
   const isHttpSource = Boolean(url && url.startsWith('http:'));
   const insecure = window.location.protocol === 'https:' && sourceUrl.startsWith('http:');
   const kind = compactAudio ? 'audio' : playback.kind;
   const playerLinks = url ? buildPlayerLinks(url, playback.title) : [];
+  const directLabel = detectPlatform().safari ? 'Safari 直接播放' : '浏览器直接播放';
 
   function cycleFit() {
     const next = FIT_ORDER[(FIT_ORDER.indexOf(fitMode) + 1) % FIT_ORDER.length]!;
@@ -172,9 +149,7 @@ export function SourcePlaybackPlayer({
       } catch {}
       return;
     }
-    const target = stage.current as
-      | (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void })
-      | null;
+    const target = stage.current as (HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void }) | null;
     if (target?.requestFullscreen) {
       try {
         await target.requestFullscreen();
@@ -230,39 +205,6 @@ export function SourcePlaybackPlayer({
     };
   }, [webFullscreen, drawerOpen, onToggleDrawer]);
 
-  function startRelay() {
-    if (!api || busy) return;
-    setBusy(true);
-    const current = generation.current;
-    void api
-      .confirmSourceRelay(playback.path)
-      .then((result) => {
-        if (generation.current !== current) {
-          void api.stopSourceRelay(result.path).catch(() => {});
-          return;
-        }
-        if (!/^\/api\/v1\/sources\/relay\/[\w-]{24}\/[\w-]{24}$/.test(result.path)) throw new Error('转发链接无效');
-        setUseExternalProxy(false);
-        setRelayPath(result.path);
-        setError('');
-        setConfirmRelay(false);
-      })
-      .catch((reason: unknown) => {
-        if (generation.current === current) {
-          setError(reason instanceof Error ? reason.message : '转发失败，请重试');
-          setConfirmRelay(false);
-          setDismissed(true);
-          if (!failedNotified.current) {
-            failedNotified.current = true;
-            onPlaybackFailed?.();
-          }
-        }
-      })
-      .finally(() => {
-        if (generation.current === current) setBusy(false);
-      });
-  }
-
   function copyAddress() {
     if (!url || !navigator.clipboard?.writeText) return;
     void navigator.clipboard.writeText(url).then(
@@ -276,86 +218,43 @@ export function SourcePlaybackPlayer({
   }
 
   useEffect(() => {
-    setRelayPath('');
-    setUseExternalProxy(false);
-    setConfirmRelay(false);
-    setDismissed(false);
-    setBusy(false);
     setCopied(false);
     setWebFullscreen(false);
     window.clearTimeout(copyTimer.current);
     failedNotified.current = false;
     return () => {
-      generation.current++;
       window.clearTimeout(copyTimer.current);
     };
   }, [url, playback.path]);
 
-  useEffect(
-    () => () => {
-      if (relayPath) void api?.stopSourceRelay(relayPath).catch(() => {});
-    },
-    [api, relayPath],
-  );
-
-  useEffect(() => {
-    if (error && !insecure && url && api && !relayPath && !dismissed && !busy) setConfirmRelay(true);
-  }, [error, insecure, url, api, relayPath, dismissed, busy]);
-
   useEffect(() => {
     setError('');
-    if (kind === 'audio' || insecure) return;
+    setEngineMode('');
+    if (kind === 'audio' || insecure || !url || !media.current) return;
     const video = media.current;
-    if (!video || !url) return;
-    let close = () => {};
-    let disposed = false;
-    const failed = () => {
-      setError(
-        relayPath || useExternalProxy
-          ? '转发也未能播放，请换一条线路或来源。'
-          : '无法直连视频源，可能受跨域或源站限制。',
-      );
-      if ((relayPath || useExternalProxy || !api) && !failedNotified.current) {
-        failedNotified.current = true;
-        onPlaybackFailed?.();
-      }
-    };
-    const ended = () => {
-      if (!disposed) onEnded?.();
-    };
-    if (kind === 'file' || video.canPlayType('application/vnd.apple.mpegurl')) {
-      video.src = sourceUrl;
-    } else {
-      void import('hls.js')
-        .then(({ default: Hls }) => {
-          if (disposed) return;
-          if (!Hls.isSupported()) {
-            setError('当前浏览器不支持 HLS 播放。');
-            return;
-          }
-          const player = new Hls();
-          close = () => player.destroy();
-          player.on(Hls.Events.ERROR, (_event, data) => {
-            if (!disposed && data.fatal) failed();
-          });
-          player.loadSource(sourceUrl);
-          player.attachMedia(video);
-        })
-        .catch(() => {
-          if (!disposed) failed();
-        });
-    }
-    video.addEventListener('error', failed);
+    const close = playSourceVideo(
+      video,
+      url,
+      kind,
+      liveMode,
+      (message) => {
+        setError(message || '无法直连视频源，可能受跨域、编码或源站限制。请换线路或使用本机播放器。');
+        if (!failedNotified.current) {
+          failedNotified.current = true;
+          onPlaybackFailed?.();
+        }
+      },
+      setEngineMode,
+    );
+    const ended = () => onEnded?.();
     video.addEventListener('ended', ended);
     return () => {
-      disposed = true;
       close();
-      video.removeEventListener('error', failed);
       video.removeEventListener('ended', ended);
       video.removeAttribute('src');
       video.load();
     };
-  }, [kind, sourceUrl, url, insecure, relayPath, useExternalProxy]);
+  }, [kind, url, insecure, liveMode]);
 
   const problem = !url ? '播放地址不可用，请重新选择这一集。' : insecure ? '' : error;
   const Title = compactAudio ? 'strong' : 'h2';
@@ -381,48 +280,24 @@ export function SourcePlaybackPlayer({
         )}
       </div>
 
-      {(relayPath || useExternalProxy) && (
-        <div className="source-relay-status" role="status">
-          <span>
-            {useExternalProxy
-              ? '外部代理转发中（Reader 主机 0 流量）'
-              : '服务器转发中（已确认），播放会消耗 Reader 服务器流量。'}
-          </span>
-          <Button
-            type="button"
-            onClick={() => {
-              setRelayPath('');
-              setUseExternalProxy(false);
-              setDismissed(true);
-            }}
-          >
-            恢复直连
-          </Button>
-        </div>
-      )}
-
-      {url && insecure && !relayPath && !useExternalProxy && (
+      {url && insecure && (
         <div className="source-http-stage" role="region" aria-label="HTTP 播放方式选择">
-          <p className="source-http-stage-title">HTTP 源无法在 HTTPS 页面直连，请选择播放方式</p>
+          <p className="source-http-stage-title">HTTP 视频可尝试在新页面播放</p>
           <div className="source-http-primary-row">
-            {externalUrl && (
-              <Button type="button" className="primary" onClick={() => setUseExternalProxy(true)}>
-                外部代理播放（0 主机流量）
-              </Button>
-            )}
-            {api && (
-              <Button
-                type="button"
-                className={externalUrl ? undefined : 'primary'}
-                disabled={busy}
-                onClick={() => setConfirmRelay(true)}
-              >
-                {busy ? '正在连接…' : '通过服务器转发播放'}
-              </Button>
+            <a className="button primary" href={deviceUrl || url} target="_blank" rel="noopener noreferrer">
+              {deviceUrl ? '设备直连播放' : directLabel}
+            </a>
+            {deviceUrl && (
+              <a className="button" href={url} target="_blank" rel="noopener noreferrer">
+                Safari / 浏览器打开源地址
+              </a>
             )}
           </div>
+          <p className="source-http-stage-title">
+            新页面由设备直接读取视频，TS / FLV 在设备端转封装。Reader 不传输视频；切台请返回 Reader。
+          </p>
           <div className="source-http-apps" aria-label="唤醒本机播放器">
-            <span className="source-http-apps-label">唤醒 App（0 流量）：</span>
+            <span className="source-http-apps-label">本机播放器直连：</span>
             {playerLinks.map((item) => (
               <a key={item.label} className="source-app-chip" href={item.href}>
                 {item.label}
@@ -526,34 +401,15 @@ export function SourcePlaybackPlayer({
         </div>
       )}
 
-      {problem && <p className="source-playback-error" role="alert">{problem}</p>}
-
-      {api && url && !relayPath && error && !insecure && (
-        <div className="source-http-primary-row">
-          {externalUrl && !useExternalProxy && (
-            <Button type="button" onClick={() => setUseExternalProxy(true)}>
-              尝试外部代理
-            </Button>
-          )}
-          <Button disabled={busy} onClick={() => setConfirmRelay(true)}>
-            尝试服务器转发
-          </Button>
-        </div>
+      {engineMode && !problem && (
+        <p className="source-http-stage-title" role="status">
+          {engineMode}
+        </p>
       )}
-
-      {confirmRelay && api && (
-        <ConfirmSheet
-          title="是否通过服务器转发播放？"
-          text="当前无法直连此视频源。继续将通过 Reader 服务器传输媒体，消耗服务器流量；转发也可能无法解决视频格式不兼容的问题。仅对本次播放生效。"
-          confirmText={busy ? '正在连接…' : '继续转发播放'}
-          cancelText="取消，保持直连"
-          busy={busy}
-          onCancel={() => {
-            setConfirmRelay(false);
-            setDismissed(true);
-          }}
-          onConfirm={() => startRelay()}
-        />
+      {problem && (
+        <p className="source-playback-error" role="alert">
+          {problem}
+        </p>
       )}
 
       {url && kind !== 'audio' && (
@@ -561,13 +417,7 @@ export function SourcePlaybackPlayer({
           <summary>投屏 / 外部打开</summary>
           <div className="source-more-tools-body">
             {!insecure && (
-              <SourceCastControls
-                media={media}
-                url={url}
-                kind={kind}
-                title={playback.title}
-                relaying={Boolean(relayPath || useExternalProxy)}
-              />
+              <SourceCastControls media={media} url={url} kind={kind} title={playback.title} relaying={false} />
             )}
             <div className="source-http-apps">
               <a className="source-app-chip" href={url} target="_blank" rel="noopener noreferrer">

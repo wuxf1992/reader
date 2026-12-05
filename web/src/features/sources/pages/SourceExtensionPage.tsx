@@ -470,7 +470,7 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
       <Body className="sources-body" aria-busy={busy} tabIndex={-1}>
         {page.description && <p className="extension-description">{page.description}</p>}
         {page.playback && (
-          <SourcePlaybackPlayer key={page.playback.path} playback={page.playback} baseUrl={api.baseUrl} api={api} />
+          <SourcePlaybackPlayer key={page.playback.path} playback={page.playback} baseUrl={api.baseUrl} />
         )}
         <ContentView
           content={page}

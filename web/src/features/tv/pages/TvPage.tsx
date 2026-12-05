@@ -39,9 +39,8 @@ function readVodHistory(): VodHistoryEntry[] {
     const raw = window.localStorage.getItem(VOD_HISTORY_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed)
-      ? parsed.filter(
-          (x): x is VodHistoryEntry =>
-            Boolean(x && typeof x.title === 'string' && typeof x.site === 'string' && typeof x.ref === 'string'),
+      ? parsed.filter((x): x is VodHistoryEntry =>
+          Boolean(x && typeof x.title === 'string' && typeof x.site === 'string' && typeof x.ref === 'string'),
         )
       : [];
   } catch {
@@ -123,7 +122,6 @@ export function TvPage() {
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('');
   const [configText, setConfigText] = useState(''),
-    [proxyText, setProxyText] = useState(''),
     [configNotice, setConfigNotice] = useState('');
   const generation = useRef(0);
   const m3uTimer = useRef<number | undefined>(undefined);
@@ -131,7 +129,6 @@ export function TvPage() {
 
   useEffect(() => {
     setConfigText(Array.isArray(source?.config?.configUrls) ? source.config.configUrls.join('\n') : '');
-    setProxyText(typeof source?.config?.relayProxyUrl === 'string' ? source.config.relayProxyUrl : '');
   }, [source?.id]);
 
   useEffect(() => () => window.clearTimeout(m3uTimer.current), []);
@@ -269,12 +266,10 @@ export function TvPage() {
 
   let ruleStatus: Array<{ id: string; name: string; type: string; reason?: string }> = [];
   let configErrors: Array<{ url: string; message: string }> = [];
-  let externalProxyUrl = '';
   try {
     const status = JSON.parse(bootstrap.data?.outputs?.find((o) => o.title === '来源状态')?.text ?? '{}');
     ruleStatus = status.rules ?? [];
     configErrors = status.errors ?? [];
-    externalProxyUrl = typeof status.relayProxyUrl === 'string' ? status.relayProxyUrl : '';
   } catch {}
 
   let liveSubUrl = '';
@@ -644,10 +639,7 @@ export function TvPage() {
                   const configUrls = addresses.filter((address) => !/\.md5(?:[?#]|$)/i.test(address));
                   if (configText.trim() && !configUrls.length)
                     throw new Error('没有可导入的配置地址；MD5 校验地址不能作为配置。');
-                  const relayProxyUrl = proxyText.trim();
                   const nextConfig: Record<string, unknown> = { ...source.config, configUrls };
-                  if (relayProxyUrl) nextConfig.relayProxyUrl = relayProxyUrl;
-                  else delete nextConfig.relayProxyUrl;
                   await api.saveSource(source.id, { config: nextConfig });
                   const refreshed = await bootstrap.refetch();
                   if (refreshed.error) throw refreshed.error;
@@ -668,16 +660,6 @@ export function TvPage() {
                   value={configText}
                   placeholder="TVBox JSON 配置地址"
                   onChange={(e) => setConfigText(e.currentTarget.value)}
-                />
-              </label>
-              <label className="field is-stacked">
-                外部 HTTPS 转发代理前缀（选填，用于 HTTP 直播 0 主机流量转发）
-                <input
-                  type="url"
-                  value={proxyText}
-                  maxLength={512}
-                  placeholder="例如 https://proxy.example.com/?url="
-                  onChange={(e) => setProxyText(e.currentTarget.value)}
                 />
               </label>
               <Button type="submit" disabled={!!busy}>
@@ -725,8 +707,6 @@ export function TvPage() {
                   key={playback.path}
                   playback={playback}
                   baseUrl={api.baseUrl}
-                  api={api}
-                  externalProxyUrl={externalProxyUrl}
                   onClose={() => {
                     setPlayback(undefined);
                     setActiveChannelTitle('');
@@ -768,7 +748,7 @@ export function TvPage() {
             ) : (
               <section className="tv-live-placeholder">
                 <h2>选择右侧频道开始观看</h2>
-                <p>支持多线路自动切换与键盘上下键快速换台；HTTP 源可一键转发或唤醒本机播放器。</p>
+                <p>支持多线路自动切换与键盘上下键快速换台；HTTP 源可在设备端播放或唤醒本机播放器。</p>
               </section>
             )}
           </div>
@@ -843,11 +823,7 @@ export function TvPage() {
                   </Button>
                 ))}
                 {favorites.length > 0 && (
-                  <Button
-                    type="button"
-                    aria-pressed={onlyFavorites}
-                    onClick={() => setOnlyFavorites((prev) => !prev)}
-                  >
+                  <Button type="button" aria-pressed={onlyFavorites} onClick={() => setOnlyFavorites((prev) => !prev)}>
                     ★ 收藏 ({favorites.length})
                   </Button>
                 )}
@@ -899,7 +875,9 @@ export function TvPage() {
                             )}
                           </strong>
                           {item.description && <small>{item.description}</small>}
-                          <span>{isPlaying ? '播放中' : liveForms.length > 1 ? `${liveForms.length} 线路` : '播放'}</span>
+                          <span>
+                            {isPlaying ? '播放中' : liveForms.length > 1 ? `${liveForms.length} 线路` : '播放'}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -957,8 +935,6 @@ export function TvPage() {
           key={playback.path}
           playback={playback}
           baseUrl={api.baseUrl}
-          api={api}
-          externalProxyUrl={externalProxyUrl}
           onClose={() => setPlayback(undefined)}
           onEnded={handleVodEnded}
           controlsExtra={

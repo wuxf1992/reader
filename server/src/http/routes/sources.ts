@@ -2,7 +2,7 @@ import { extensionValues } from '../../sources/extensions.ts';
 import type { FastifyInstance } from 'fastify';
 import type { AppContext } from '../context.ts';
 import { authenticate, currentUser, requireAdmin } from '../auth.ts';
-import { badRequest, forbidden } from '../../lib/errors.ts';
+import { AppError, badRequest, forbidden } from '../../lib/errors.ts';
 import { SourceHost } from '../../services/source-host.ts';
 import { withSignal } from '../request-signal.ts';
 import { isolateBookResource } from '../assets.ts';
@@ -11,7 +11,6 @@ import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { PluginInstaller, PLUGIN_UPLOAD_LIMIT } from '../../sources/plugin-installer.ts';
 import { SourcePlayback } from '../../sources/source-playback.ts';
-import { SourceRelay } from '../../sources/source-relay.ts';
 
 function textBody(body: unknown, name: string): string {
   const value = (body as Record<string, unknown> | null)?.[name];
@@ -44,7 +43,6 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
   const host = (ctx.sources ??= new SourceHost(ctx.db, ctx.config, () => ctx.shelf, app.log));
   const installer = new PluginInstaller(ctx.config.dataDir, host.plugins);
   const playback = new SourcePlayback();
-  const relay = new SourceRelay();
   const mediaEnabled = () => ctx.settings?.read('modules').mediaEnabled !== false;
   const sourceEnabled = (id: string) =>
     host.list(false).some((source) => source.id === id && source.enabled && source.descriptor);
@@ -364,52 +362,23 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
       .header('referrer-policy', 'no-referrer')
       .send();
   });
-  app.post('/api/v1/sources/playback/:ticket/:asset/relay', { preHandler: auth }, async (request, reply) => {
-    if ((request.body as { confirm?: unknown } | null)?.confirm !== true)
-      throw badRequest('必须先确认服务器流量提示', 'RELAY_CONSENT_REQUIRED');
-    const { ticket, asset } = request.params as { ticket: string; asset: string };
-    const consent = playback.relayRequest(ticket, asset, currentUser(request).id, mayPlay);
-    reply.header('cache-control', 'no-store');
-    return relay.create(consent.owner, consent.request);
-  });
-  app.delete('/api/v1/sources/relay/:ticket', { preHandler: auth }, async (request) => {
-    relay.revoke((request.params as { ticket: string }).ticket, currentUser(request).id);
-    return { ok: true };
-  });
-  let relayRequests = 0;
   app.get(
-    '/api/v1/sources/relay/:ticket/:asset',
+    '/api/v1/sources/playback/:ticket/:asset/info',
     { onRequest: isolateBookResource, logLevel: 'silent' },
     async (request, reply) => {
-      if (relayRequests >= 16) throw badRequest('转发繁忙，请稍后重试', 'RELAY_BUSY');
-      relayRequests++;
-      const controller = new AbortController();
-      let released = false;
-      const release = () => {
-        if (!released) {
-          released = true;
-          relayRequests--;
-          controller.abort();
-        }
-      };
-      reply.raw.once('close', release);
-      reply.raw.once('finish', release);
-      try {
-        const { ticket, asset } = request.params as { ticket: string; asset: string };
-        const result = await relay.read(ticket, asset, mayPlay, request.headers.range, controller.signal);
-        reply.code(result.status).header('cache-control', 'private, no-store').header('referrer-policy', 'no-referrer');
-        for (const [key, value] of Object.entries(result.headers)) if (value) reply.header(key, value);
-        if (request.method === 'HEAD') {
-          if (typeof result.body !== 'string') result.body.destroy();
-          return reply.send();
-        }
-        return reply.send(result.body);
-      } catch (error) {
-        release();
-        throw error;
-      }
+      const { ticket, asset } = request.params as { ticket: string; asset: string };
+      reply.header('cache-control', 'private, no-store');
+      return withSignal(request, reply, (signal) =>
+        playback.info(ticket, asset, mayPlay, AbortSignal.any([signal, AbortSignal.timeout(8000)])),
+      );
     },
   );
+  const directOnly = () => {
+    throw new AppError(410, 'SOURCE_PLAYBACK_DIRECT_ONLY', 'Reader 不再转发视频，请使用设备直连播放或本机播放器。');
+  };
+  app.post('/api/v1/sources/playback/:ticket/:asset/relay', { preHandler: auth }, directOnly);
+  app.get('/api/v1/sources/relay/:ticket/:asset', { onRequest: isolateBookResource, logLevel: 'silent' }, directOnly);
+  app.delete('/api/v1/sources/relay/:ticket', { preHandler: auth }, async () => ({ ok: true }));
   app.get('/api/v1/sources/:id/pages/:pageId', { preHandler: auth }, async (request, reply) => {
     const { id, pageId } = request.params as { id: string; pageId: string };
     allowPage(request, id);

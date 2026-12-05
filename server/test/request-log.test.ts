@@ -29,6 +29,10 @@ test('request logs omit query credentials without changing the request', async (
       requestLogPath('/api/v1/sources/playback/private-ticket/private-asset'),
       '/api/v1/sources/playback/:ticket/:asset',
     );
+    assert.equal(
+      requestLogPath('/api/v1/sources/playback/private-ticket/private-asset/info'),
+      '/api/v1/sources/playback/:ticket/:asset',
+    );
   } finally {
     await app.close();
   }

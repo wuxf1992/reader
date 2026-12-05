@@ -1,0 +1,165 @@
+export type VideoFormat = 'hls' | 'file' | 'mpegts' | 'flv';
+
+export function sourceVideoFormat(head: Uint8Array, mime: string): VideoFormat | undefined {
+  const text = new TextDecoder()
+    .decode(head)
+    .replace(/^\uFEFF/, '')
+    .trimStart();
+  if (text.startsWith('#EXTM3U')) return 'hls';
+  if (head[0] === 0x46 && head[1] === 0x4c && head[2] === 0x56) return 'flv';
+  if (head[0] === 0x47) return 'mpegts';
+  if (new TextDecoder().decode(head.subarray(4, 8)) === 'ftyp' || /video\/mp4/i.test(mime)) return 'file';
+  if (/mpegurl/i.test(mime)) return 'hls';
+  if (/mp2t/i.test(mime)) return 'mpegts';
+  if (/flv/i.test(mime)) return 'flv';
+  return undefined;
+}
+
+/** All media bytes stay between the browser and the source; never fall back to a Reader relay. */
+export function playSourceVideo(
+  video: HTMLVideoElement,
+  url: string,
+  kind: 'hls' | 'file',
+  live: boolean,
+  failed: (message?: string) => void,
+  mode: (text: string) => void = () => {},
+) {
+  let disposed = false;
+  let destroyEngine = () => {};
+  let nativeFallback = false;
+  const controller = new AbortController();
+  const initialRemotePlayback = video.disableRemotePlayback;
+  const fail = (message?: string) => {
+    if (!disposed) failed(message);
+  };
+  const closeEngine = () => {
+    destroyEngine();
+    destroyEngine = () => {};
+  };
+
+  async function probe(): Promise<VideoFormat | undefined> {
+    if (disposed) return undefined;
+    const abort = new AbortController();
+    const cancel = () => abort.abort();
+    controller.signal.addEventListener('abort', cancel, { once: true });
+    const timer = window.setTimeout(cancel, 5000);
+    try {
+      const response = await fetch(url, { signal: abort.signal, credentials: 'omit' });
+      if (!response.ok || !response.body) return undefined;
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      while (size < 512) {
+        const next = await reader.read();
+        if (next.done) break;
+        chunks.push(next.value);
+        size += next.value.length;
+      }
+      const head = new Uint8Array(Math.min(size, 1024));
+      let offset = 0;
+      for (const chunk of chunks) {
+        const bytes = chunk.subarray(0, head.length - offset);
+        head.set(bytes, offset);
+        offset += bytes.length;
+      }
+      return sourceVideoFormat(head, response.headers.get('content-type') ?? '');
+    } catch {
+      return undefined;
+    } finally {
+      abort.abort();
+      clearTimeout(timer);
+      controller.signal.removeEventListener('abort', cancel);
+    }
+  }
+
+  async function start(format: VideoFormat) {
+    if (disposed) return;
+    closeEngine();
+    video.removeEventListener('error', nativeError);
+    video.disableRemotePlayback = initialRemotePlayback;
+    if (format === 'file') {
+      video.addEventListener('error', nativeError);
+      video.src = url;
+      mode('设备原生播放 · 直连源站');
+      return;
+    }
+    if (format === 'mpegts' || format === 'flv') {
+      const { default: mpegts } = await import('mpegts.js');
+      if (disposed) return;
+      // iPhone ManagedMediaSource requires an AirPlay alternative or disabled remote playback.
+      video.disableRemotePlayback = true;
+      if (!mpegts.isSupported()) {
+        fail('当前浏览器不支持设备端转封装，请使用 iOS 17.1 以上版本或本机播放器。');
+        return;
+      }
+      const player = mpegts.createPlayer({ type: format, isLive: live, url }, { enableStashBuffer: false });
+      const decodeError = () => fail('此线路的音视频编码无法在当前设备解码，请换线路或使用本机播放器。');
+      video.addEventListener('error', decodeError);
+      destroyEngine = () => {
+        video.removeEventListener('error', decodeError);
+        player.pause();
+        player.unload();
+        player.detachMediaElement();
+        player.destroy();
+      };
+      player.on(mpegts.Events.ERROR, () =>
+        fail('设备端播放失败，源站可能禁止跨域读取，或音视频编码不兼容。请换线路或使用本机播放器。'),
+      );
+      player.attachMediaElement(video);
+      player.load();
+      void player.play()?.catch(() => {});
+      mode('设备端转封装 · 直连源站');
+      return;
+    }
+    if (!nativeFallback && video.canPlayType('application/vnd.apple.mpegurl')) {
+      video.addEventListener('error', nativeError);
+      video.src = url;
+      mode('设备原生 HLS · 直连源站');
+      return;
+    }
+    const { default: Hls } = await import('hls.js');
+    if (disposed) return;
+    if (!Hls.isSupported()) {
+      fail('当前浏览器不支持此视频格式，请使用本机播放器。');
+      return;
+    }
+    const player = new Hls({ manifestLoadingTimeOut: 8000 });
+    destroyEngine = () => player.destroy();
+    player.on(Hls.Events.ERROR, (_event, data) => {
+      if (!disposed && data.fatal) fail();
+    });
+    player.loadSource(url);
+    player.attachMedia(video);
+    mode('设备端 HLS · 直连源站');
+  }
+
+  function nativeError() {
+    video.removeEventListener('error', nativeError);
+    if (nativeFallback || kind === 'file') {
+      fail();
+      return;
+    }
+    nativeFallback = true;
+    void probe()
+      .then((format) => start(format ?? 'hls'))
+      .catch(() => fail());
+  }
+  const pathname = new URL(url).pathname;
+  const known: VideoFormat | undefined = /\.flv$/i.test(pathname)
+    ? 'flv'
+    : /\.ts$/i.test(pathname)
+      ? 'mpegts'
+      : kind === 'file'
+        ? 'file'
+        : /\.m3u8$/i.test(pathname)
+          ? 'hls'
+          : undefined;
+  void (known ? start(known) : probe().then((format) => start(format ?? 'hls'))).catch(() => fail());
+  return () => {
+    disposed = true;
+    controller.abort();
+    closeEngine();
+    video.removeEventListener('error', nativeError);
+    video.disableRemotePlayback = initialRemotePlayback;
+  };
+}

@@ -591,3 +591,11 @@ React 全流程浏览器回归已通过，40 张手机 / 桌面截图，无页�
 - 22 项服务端回归、类型检查/构建、Chromium/WebKit 的 TS/FLV 四个实际播放场景及 Node 24/FFmpeg 8.1.2 候选容器通过。正式 API 选取 HTTP CCTV1，公网 HTTPS 转发清单与视频分片通过 FFprobe 流信息检查，转发撤销与维护会话注销通过。
 - 停服完整数据备份 `/opt/reader/backups/tv-http-hls-fix-20261206-20261205-162318Z/data` 经官方 backup/verify 校验。用户、书籍、进度、设置、书源规则、签名密钥和插件 1.8.9（2003 文件）校验保持；网页文件及挂载保持，其他容器未重启。证据 `reader-http-playback-fix-20261206/`。
 - 本次无需更新 PWA；重新选择频道并确认服务器转发即可使用。未验证手机真机、全部外部频道或不兼容的视频编码；Yoursmile CCTV3 的一条 HTTP 线路在线抽检返回 502，综合直播 HTTP CCTV1 通过；失效源仍可能超时，需要换线路。
+
+## TV HTTP 设备直连方案（2026-12-06）
+
+- 根据用户要求，删除 TV 服务器视频转发和 FFmpeg 转流实现，旧转流入口返回 410。Reader 仅管理频道、解析地址及通过 HEAD 跟随公开地址重定向，不读取或返回视频正文；没有 GET 媒体回退。
+- HTTPS Reader 的 HTTP 频道提供“设备直连播放”入口，独立 HTTP 播放页使用 URL fragment 接收源地址和限时元信息票据，不接收账户访问令牌，也不提供登录/API。主站仍使用 HTTPS。
+- 独立入口通过构建变量 `VITE_TV_DEVICE_PLAYER_URL` 指定。HTTP 页须独立于启用 HSTS 的主域提供；本次使用现有 HTTP 80 的 IP 入口，无新增端口。网页和媒体由设备直接请求。
+- 原生播放 MP4/HLS；固定 `mpegts.js@1.8.2` 在设备上把 TS/FLV 转封装为 fMP4，不在 Reader 服务器转码。支持字节探测无扩展名地址；保留本机播放器入口，失败不回退转流。iPhone 的设备转封装需要 iOS 17.1+；源站跨域与编码限制仍可能导致失败。
+- 主站和独立播放页共享播放组件，保留画面比例、全屏及可用的投屏能力。TS/FLV 使用 ManagedMediaSource 时关闭远程播放，以满足 Safari 的启动条件。

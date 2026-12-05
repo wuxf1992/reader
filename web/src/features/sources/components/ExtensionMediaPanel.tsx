@@ -156,7 +156,6 @@ export function ExtensionMediaPanel({
           key={playback.path}
           playback={playback}
           baseUrl={runtime.api.baseUrl}
-          api={runtime.api}
           compactAudio={
             playback.kind === 'audio' ||
             ((item.channel === 'audiobook' || item.channel === 'music') && playback.kind !== 'hls')

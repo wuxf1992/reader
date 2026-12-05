@@ -1540,7 +1540,7 @@ test('default search source is exclusive, persistent, admin-managed and cleared 
   assert.deepEqual(await defaults(), []);
 });
 
-test('TV use is available to media-enabled members, while management and relay require authorization and consent', async (t) => {
+test('TV use is available to media-enabled members, while management stays protected and server media relay is disabled', async (t) => {
   const h = await harness();
   t.after(() => h.close());
   const member = await h.member();
@@ -1576,20 +1576,14 @@ test('TV use is available to media-enabled members, while management and relay r
   assert.equal((await h.app.inject({ url: path })).statusCode, 307);
   const confirm = (token: Session, payload: object) =>
     h.app.inject({ method: 'POST', url: path + '/relay', headers: auth(token), payload });
-  assert.equal((await confirm(member, {})).json().error.code, 'RELAY_CONSENT_REQUIRED');
-  assert.equal((await confirm(h.admin, { confirm: true })).statusCode, 404);
-  const relay = await confirm(member, { confirm: true });
-  assert.equal(relay.statusCode, 200, relay.body);
-  assert.match(relay.json().path, /\/sources\/relay\/[\w-]{24}\/[\w-]{24}$/);
-  // Revoked relay tickets must fail before touching the network.
-  const relayId = relay.json().path.split('/').at(-2);
+  assert.equal((await confirm(member, {})).json().error.code, 'SOURCE_PLAYBACK_DIRECT_ONLY');
+  assert.equal((await confirm(h.admin, { confirm: true })).statusCode, 410);
+  assert.equal((await confirm(member, { confirm: true })).statusCode, 410);
   assert.equal(
-    (await h.app.inject({ method: 'DELETE', url: '/api/v1/sources/relay/' + relayId, headers: auth(member) }))
-      .statusCode,
-    200,
+    (await h.app.inject({ url: '/api/v1/sources/relay/' + 'x'.repeat(24) + '/' + 'y'.repeat(24) })).statusCode,
+    410,
   );
-  assert.equal((await h.app.inject({ url: relay.json().path })).statusCode, 404);
   h.ctx.db.run('UPDATE users SET media_enabled=0 WHERE id=?', member.id);
   assert.equal((await h.app.inject({ url, headers: auth(member) })).json().error.code, 'MEDIA_DISABLED');
-  assert.equal((await confirm(member, { confirm: true })).statusCode, 404);
+  assert.equal((await confirm(member, { confirm: true })).statusCode, 410);
 });

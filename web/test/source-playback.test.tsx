@@ -98,38 +98,12 @@ it.each([
   expect(hls.players).toHaveLength(0);
 });
 
-it('asks before relay, keeps cancellation direct, and revokes the explicit relay on exit', async () => {
-  const relayPath = '/api/v1/sources/relay/' + 'c'.repeat(24) + '/' + 'd'.repeat(24);
-  const api = {
-    confirmSourceRelay: vi.fn().mockResolvedValue({ path: relayPath }),
-    stopSourceRelay: vi.fn().mockResolvedValue(undefined),
-  };
-  const url = 'https://media.example/video.mp4';
-  await act(async () =>
-    render(
-      <SourcePlaybackPlayer
-        playback={{ title: '样片', kind: 'file', path, url }}
-        baseUrl="https://reader.example/reader"
-        api={api}
-      />,
-      root,
-    ),
-  );
-  const video = root.querySelector('video')!;
-  await act(async () => video.dispatchEvent(new Event('error')));
-  expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain('消耗服务器流量');
-  expect(api.confirmSourceRelay).not.toHaveBeenCalled();
-  const button = (label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
-  await act(async () => button('取消，保持直连').click());
-  expect(video.src).toBe(url);
-  expect(api.confirmSourceRelay).not.toHaveBeenCalled();
-  await act(async () => button('尝试服务器转发').click());
-  await act(async () => button('继续转发播放').click());
-  expect(api.confirmSourceRelay).toHaveBeenCalledExactlyOnceWith(path);
-  expect(video.src).toBe('https://reader.example/reader' + relayPath);
-  expect(root.textContent).toContain('服务器转发中（已确认）');
-  await act(async () => render(null, root));
-  expect(api.stopSourceRelay).toHaveBeenCalledExactlyOnceWith(relayPath);
+it('keeps failures on device and never offers server media relay', async () => {
+  await paint('https://media.example/video.mp4');
+  await act(async () => root.querySelector('video')!.dispatchEvent(new Event('error')));
+  expect(root.querySelector('[role="alert"]')?.textContent).toContain('无法直连');
+  expect(root.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(root.textContent).not.toContain('服务器转发');
 });
 
 it('calls Safari AirPlay from a user action without creating a relay', async () => {
@@ -166,40 +140,63 @@ it('switches video fill modes and toggles web fullscreen cleanly', async () => {
   expect(root.querySelector('.source-video-stage')?.className).not.toContain('is-web-fullscreen');
 });
 
-it('presents compact HTTP stage with external proxy, app launcher chips and explicit server relay', async () => {
-  const relayPath = '/api/v1/sources/relay/' + 'e'.repeat(24) + '/' + 'f'.repeat(24);
-  const api = {
-    confirmSourceRelay: vi.fn().mockResolvedValue({ path: relayPath }),
-    stopSourceRelay: vi.fn().mockResolvedValue(undefined),
-  };
+it('offers a device player for HTTP sources without server-relay controls', async () => {
+  vi.stubEnv('VITE_TV_DEVICE_PLAYER_URL', 'http://player.example/device-player.html');
   const originalLocation = window.location;
   Object.defineProperty(window, 'location', {
     configurable: true,
     value: { ...originalLocation, protocol: 'https:', href: 'https://reader.example/reader/#/tv' },
   });
   try {
+    await paint('http://media.example/cctv3.m3u8', 'hls');
+    const link = root.querySelector<HTMLAnchorElement>('.source-http-primary-row > a')!;
+    expect(link.textContent).toBe('设备直连播放');
+    const destination = new URL(link.href);
+    expect(destination.origin).toBe('http://player.example');
+    expect(new URLSearchParams(destination.hash.slice(1)).get('url')).toBe('http://media.example/cctv3.m3u8');
+    expect(root.querySelector('video')).toBeNull();
+    expect(root.textContent).not.toContain('服务器转发');
+  } finally {
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+    vi.unstubAllEnvs();
+  }
+});
+
+it.each([
+  [
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+    'Safari 直接播放',
+  ],
+  ['Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15', 'Safari 直接播放'],
+  ['Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/130.0 Mobile/15E148 Safari/604.1', '浏览器直接播放'],
+  ['Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/130.0 Safari/537.36', '浏览器直接播放'],
+])('opens the unchanged HTTP source in a new page without creating a relay: %s', async (userAgent, label) => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+  const originalLocation = window.location;
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, protocol: 'https:', href: 'https://reader.example/reader/#/tv' },
+  });
+  const url = 'http://media.example/live.php?id=1&signature=keep%2Fme%2Bok';
+  try {
     await act(async () =>
       render(
         <SourcePlaybackPlayer
-          playback={{ title: 'CCTV3', kind: 'hls', path, url: 'http://media.example/cctv3.m3u8' }}
+          playback={{ title: 'HTTP 频道', kind: 'hls', path, url }}
           baseUrl="https://reader.example/reader"
-          api={api}
-          externalProxyUrl="https://proxy.example/?url="
         />,
         root,
       ),
     );
-    expect(root.querySelector('.source-proto-badge')?.textContent).toBe('HTTP');
-    expect(root.querySelector('.source-http-stage')?.textContent).toContain('外部代理播放');
-    expect(root.querySelector('.source-http-stage')?.textContent).toContain('通过服务器转发播放');
-    expect(root.querySelector('.source-http-apps')?.textContent).toContain('VLC');
-    expect(api.confirmSourceRelay).not.toHaveBeenCalled();
+    const link = root.querySelector<HTMLAnchorElement>('.source-http-primary-row > a')!;
+    expect(link.textContent).toBe(label);
+    expect(link.href).toBe(url);
+    expect(link.target).toBe('_blank');
+    expect(link.rel).toBe('noopener noreferrer');
+    expect(link.hasAttribute('download')).toBe(false);
+    expect(root.querySelector('video, audio')).toBeNull();
     expect(root.querySelector('[role="alertdialog"]')).toBeNull();
-    const button = (label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
-    await act(async () => button('通过服务器转发播放').click());
-    expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain('消耗服务器流量');
-    await act(async () => button('继续转发播放').click());
-    await vi.waitFor(() => expect(api.confirmSourceRelay).toHaveBeenCalledExactlyOnceWith(path));
+    expect(hls.players).toHaveLength(0);
   } finally {
     Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
   }

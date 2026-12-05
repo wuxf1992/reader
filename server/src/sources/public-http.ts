@@ -38,7 +38,7 @@ export async function openPublicHttp(
   headers: Record<string, string>,
   signal: AbortSignal,
   allowedOrigin?: string,
-  payload?: { method: 'POST'; body: Buffer },
+  payload?: { method: 'POST'; body: Buffer } | { method: 'HEAD' },
 ): Promise<{ response: IncomingMessage; url: URL }> {
   try {
     for (let redirects = 0; redirects < 5; redirects++) {
@@ -60,7 +60,7 @@ export async function openPublicHttp(
             headers: {
               'accept-encoding': 'identity',
               ...headers,
-              ...(payload ? { 'content-length': String(payload.body.length) } : {}),
+              ...(payload && 'body' in payload ? { 'content-length': String(payload.body.length) } : {}),
             },
             agent: url.protocol === 'https:' ? httpsAgent : httpAgent,
             lookup: (_host, options, callback) => {
@@ -72,14 +72,14 @@ export async function openPublicHttp(
         );
         request.setTimeout(20_000, () => request.destroy(upstreamError()));
         request.once('error', reject);
-        request.end(payload?.body);
+        request.end(payload && 'body' in payload ? payload.body : undefined);
       });
       if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) return { response, url };
       const location = response.headers.location;
       response.destroy();
       if (!location) break;
       const next = publicHttpUrl(location, url);
-      if (payload && next.origin !== url.origin) throw upstreamError();
+      if (payload?.method === 'POST' && next.origin !== url.origin) throw upstreamError();
       url = next;
     }
     throw upstreamError();

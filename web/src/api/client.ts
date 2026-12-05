@@ -341,16 +341,6 @@ export class ReaderApi {
     return action ? this.call(path, 'POST', { action, values }) : this.get(path);
   }
 
-  async confirmSourceRelay(path: string): Promise<{ path: string }> {
-    if (!/^\/api\/v1\/sources\/playback\/[\w-]{24}\/[\w-]{24}$/.test(path)) throw new Error('播放链接无效，请重新选集');
-    return this.call(path + '/relay', 'POST', { confirm: true });
-  }
-
-  async stopSourceRelay(path: string): Promise<void> {
-    const match = /^\/api\/v1\/sources\/relay\/([\w-]{24})\/[\w-]{24}$/.exec(path);
-    if (match) await this.call('/api/v1/sources/relay/' + match[1], 'DELETE');
-  }
-
   async pluginPage(
     id: string,
     pageId: string,

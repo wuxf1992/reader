@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { badRequest, notFound } from '../lib/errors.ts';
-import { publicHttpUrl } from './public-http.ts';
+import { publicHttpUrl, openPublicHttp } from './public-http.ts';
 
 export interface PlaybackRequest {
   title: string;
@@ -54,6 +54,8 @@ export function playbackKind(url: URL): 'hls' | 'file' | 'audio' {
 export class SourcePlayback {
   private readonly sessions = new Map<string, Session>();
 
+  constructor(private readonly open = openPublicHttp) {}
+
   create(owner: Session['owner'], request: PlaybackRequest) {
     const url = request.kind ? publicHttpUrl(request.url) : publicUrl(request.url);
     const kind = request.kind ?? playbackKind(url);
@@ -79,10 +81,19 @@ export class SourcePlayback {
     return session.url;
   }
 
-  relayRequest(id: string, asset: string, userId: string, mayPlay: (owner: Session['owner']) => boolean) {
-    this.redirect(id, asset, mayPlay);
+  async info(id: string, asset: string, mayPlay: (owner: Session['owner']) => boolean, signal: AbortSignal) {
+    const original = this.redirect(id, asset, mayPlay);
     const session = this.sessions.get(id)!;
-    if (session.owner.userId !== userId) throw notFound('播放链接已失效', 'SOURCE_PLAYBACK_EXPIRED');
-    return { owner: session.owner, request: session.request };
+    const headers: Record<string, string> = {};
+    for (const [key, value] of Object.entries(session.request.headers ?? {})) {
+      if (!['user-agent', 'referer', 'origin'].includes(key.toLowerCase())) continue;
+      if (value.length > 2048 || /[\r\n\0]/.test(value)) throw badRequest('无效的来源请求头');
+      if (key.toLowerCase() !== 'user-agent') publicHttpUrl(value);
+      headers[key] = value;
+    }
+    // HEAD follows source redirects, but never reads or forwards a media body.
+    const { response, url } = await this.open(publicHttpUrl(original), headers, signal, undefined, { method: 'HEAD' });
+    response.destroy();
+    return { url: response.statusCode === 200 || response.statusCode === 206 ? url.href : original };
   }
 }

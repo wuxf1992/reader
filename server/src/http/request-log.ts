@@ -2,7 +2,10 @@ import type { FastifyRequest } from 'fastify';
 
 export function requestLogPath(url: string): string {
   const path = url.split(/[?#]/, 1)[0] ?? '';
-  return path.replace(/^(\/api\/v1\/sources\/(?:playback|relay))\/[^/]+(?:\/[^/]+)?(?:\/relay)?$/, '$1/:ticket/:asset');
+  return path.replace(
+    /^(\/api\/v1\/sources\/(?:playback|relay))\/[^/]+(?:\/[^/]+)?(?:\/(?:relay|info))?$/,
+    '$1/:ticket/:asset',
+  );
 }
 
 export function serializeRequest(request: FastifyRequest) {

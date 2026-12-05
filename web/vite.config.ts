@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import { resolve } from 'node:path';
 import { pwa } from './tools/pwa/build.ts';
 import { pdfjsAssets } from './tools/pdfjs-assets.ts';
 
@@ -24,8 +25,13 @@ export default defineConfig({
     assetsInlineLimit: 0,
     cssCodeSplit: false,
     rollupOptions: {
+      input: {
+        main: resolve(import.meta.dirname, 'index.html'),
+        device: resolve(import.meta.dirname, 'device-player.html'),
+      },
       output: {
-        entryFileNames: 'assets/client-[hash].js',
+        entryFileNames: (chunk) =>
+          chunk.name === 'device' ? 'assets/device-player-[hash].js' : 'assets/client-[hash].js',
         chunkFileNames: 'assets/[name]-[hash].js',
         // Hash the single stylesheet too, so HTML, lazy imports and precache share its URL.
         assetFileNames: (asset) =>
