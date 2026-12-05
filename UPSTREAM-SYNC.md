@@ -599,3 +599,14 @@ React 全流程浏览器回归已通过，40 张手机 / 桌面截图，无页�
 - 独立入口通过构建变量 `VITE_TV_DEVICE_PLAYER_URL` 指定。HTTP 页须独立于启用 HSTS 的主域提供；本次使用现有 HTTP 80 的 IP 入口，无新增端口。网页和媒体由设备直接请求。
 - 原生播放 MP4/HLS；固定 `mpegts.js@1.8.2` 在设备上把 TS/FLV 转封装为 fMP4，不在 Reader 服务器转码。支持字节探测无扩展名地址；保留本机播放器入口，失败不回退转流。iPhone 的设备转封装需要 iOS 17.1+；源站跨域与编码限制仍可能导致失败。
 - 主站和独立播放页共享播放组件，保留画面比例、全屏及可用的投屏能力。TS/FLV 使用 ManagedMediaSource 时关闭远程播放，以满足 Safari 的启动条件。
+
+
+## TV HTTP 设备直连正式上线（2026-12-06 01:31:11，北京时间）
+
+- 部署源码 `dcf361e6c46ceb2125b5f4f899c8bb62583cc5da`，镜像 `reader-github:tv-device-direct-20261206-dcf361e`，镜像 ID `sha256:d2f8e089ea255c4d3f2a56de86c8aaedd15f89b1fb5c28deba5a0d2adb1da705`。主站网页 `/opt/reader/web-tv-device-direct-20261206-dcf361e`；独立静态页 `http://158.101.19.70/reader-player/device-player.html`，文件目录 `/opt/reader/device-player-dcf361e`。
+- TV 视频只由设备直接读取源站，Reader 仅负责频道和小体积播放信息。解析接口只发送 HEAD，不读取媒体正文；原服务器转流 GET/POST 均返回 410，无自动回退转流。HTTP 静态入口不提供主站登录和 API，主站保持 HTTPS；源地址和限时元信息票据放在 fragment，独立页不接收账户令牌。
+- 设备端使用原生 MP4/HLS、hls.js 或 mpegts.js 转封装 TS/FLV；保留本机播放器入口。没有部署设备端完整视频重编码；不兼容的编码或禁止跨域的源仍需换线或本机 App。
+- 服务端相关 26 项、网页相关 33 项、正式构建双浏览器 20 场景、PWA 根路径/子路径缓存更新校验通过。公网 HTTPS 资源与构建哈希一致，公网 HTTP 页面及引用资源校验通过；真实 HTTP CCTV1 通过频道解析、带限时票据的 HEAD 元信息接口与 CORS 检查，关闭转流接口检查通过。公网设备页实测：chromium 成功解码, webkit源站播放未通过。
+- 完整停服备份 `/opt/reader/backups/tv-device-direct-20261206-20261205-172503Z/data` 经官方 backup/verify 验证（42497 文件、1015154060 字节）。书架、账户、进度、设置、书源规则和签名密钥校验保留，小说插件 1.8.9 的 2003 文件及页面通过验证；其他容器未重启。nginx HTTP 配置备份在同目录 `nginx-default.conf`，原 HTTPS 配置未改。
+- 发布中修正了派生镜像入口用户和插件按需启动的验收顺序；隔离候选以正式入口正常启动并通过 API 检查后再发布。失败尝试已自动恢复旧镜像，数据库未回退。
+- 已安装 PWA 请使用“我的 → 立即更新”，重新选 HTTP 频道并点击“设备直连播放”。真实 iPhone、所有频道、长期连续播放和实际投屏未验证；源站 CORS/编码限制仍适用，iPhone TS/FLV 设备转封装需要 iOS 17.1+。证据与源码备份位于 `reader-phone-player-research-20261206/`。
