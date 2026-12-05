@@ -9,6 +9,8 @@ import { decodeTvConfig, createTvCatalog } from '../src/tv/config.ts';
 import { createCipheriv } from 'node:crypto';
 import type { SourceContext } from '../src/sources/types.ts';
 import { extensionPage } from '../src/sources/extensions.ts';
+import { tvRulePage } from '../src/tv/pages.ts';
+import type { TvRule } from '../src/tv/config.ts';
 const ctx: SourceContext = {
   userId: 'member',
   signal: AbortSignal.timeout(10000),
@@ -19,6 +21,33 @@ const message = (body: string) =>
     statusCode: 200,
     headers: { 'content-type': 'text/plain' },
   }) as IncomingMessage;
+test('adapted rule episode forms and pagination survive the host protocol through playback', async () => {
+  const rule: TvRule = { id: 'rule-fixture', name: 'Fixture', type: 'drpy', origin: 'https://source.example.test' };
+  const run = async (_ctx: SourceContext, _rule: TvRule, method: string) =>
+    method === 'play'
+      ? { parse: 0, url: 'https://media.example.test/live.m3u8' }
+      : {
+          list: [
+            {
+              vod_name: '节目',
+              vod_play_from: '线路',
+              vod_play_url: Array.from({ length: 201 }, (_, i) => `第${i + 1}集$${i}`).join('#'),
+            },
+          ],
+        };
+  const validate = (page: Awaited<ReturnType<typeof tvRulePage>>) =>
+    extensionPage({ ...page, tabs: [{ id: 'search', title: '搜索', forms: [] }] });
+  const first = validate(await tvRulePage(ctx, rule, 'episodes', { ref: '17' }, run));
+  assert.equal(first.sections![0]!.items.length, 100);
+  const next = first.forms[0]!.values!;
+  assert.equal(next.episodepage, 2);
+  const second = validate(await tvRulePage(ctx, rule, 'episodes', next, run));
+  const values = second.sections![0]!.items[0]!.forms![0]!.values!;
+  assert.equal(values.episode, 100);
+  assert.equal(values.episodepage, 2);
+  const playing = validate(await tvRulePage(ctx, rule, 'play', values, run));
+  assert.equal(playing.playback!.url, 'https://media.example.test/live.m3u8');
+});
 test('M3U/TXT channel lists preserve groups and safe headers, reject private/unsupported addresses', () => {
   const body =
     '#EXTM3U\n#EXTINF:-1 group-title="央视" http-user-agent="APTV",CCTV1\nhttp://8.8.8.8:88/live.php?id=1\n#EXTINF:-1 group-title="卫视",频道,带逗号\nhttps://cdn.example.test/live\n#EXTINF:-1,private\nhttp://127.0.0.1/live.m3u8\n#EXTINF:-1,udp\nudp://239.1.1.1:1234\n';

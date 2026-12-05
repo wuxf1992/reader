@@ -21,11 +21,12 @@ export async function tvRulePage(
   rule: TvRule,
   action: string,
   values: Record<string, unknown>,
+  runRule = runTvRule,
 ): Promise<ExtensionPage> {
   const pn = Number(values.page ?? 1);
   if (!Number.isInteger(pn) || pn < 1 || pn > 500) throw badRequest('无效页码');
   async function call(method: string, args: unknown[]): Promise<TvObject> {
-    if (rule.type === 'drpy') return runTvRule(ctx, rule, method, args);
+    if (rule.type === 'drpy') return runRule(ctx, rule, method, args);
     if (!rule.api) throw badRequest(rule.reason || '此来源尚未适配');
     const url = publicHttpUrl(rule.api);
     url.searchParams.set('ac', 'detail');
@@ -125,7 +126,7 @@ export async function tvRulePage(
       }),
     )
     .slice(0, 5000);
-  const episodePage = Number(values.episodePage ?? 1);
+  const episodePage = Number(values.episodepage ?? 1);
   if (!Number.isInteger(episodePage) || episodePage < 1 || episodePage > 100) throw badRequest('无效剧集页码');
   const offset = (episodePage - 1) * 100;
   page.title = text(vod.vod_name) || rule.name;
@@ -136,14 +137,14 @@ export async function tvRulePage(
       items: episodes.slice(offset, offset + 100).map((ep, i) => ({
         title: ep.title,
         description: ep.flag,
-        forms: [form('play', ep.title, { site: rule.id, ref, episode: offset + i, episodePage }, '播放')],
+        forms: [form('play', ep.title, { site: rule.id, ref, episode: offset + i, episodepage: episodePage }, '播放')],
       })),
     },
   ];
   if (offset + 100 < episodes.length)
-    page.forms.push(form('episodes', '下一页', { site: rule.id, ref, episodePage: episodePage + 1 }, '下一页'));
+    page.forms.push(form('episodes', '下一页', { site: rule.id, ref, episodepage: episodePage + 1 }, '下一页'));
   if (episodePage > 1)
-    page.forms.push(form('episodes', '上一页', { site: rule.id, ref, episodePage: episodePage - 1 }, '上一页'));
+    page.forms.push(form('episodes', '上一页', { site: rule.id, ref, episodepage: episodePage - 1 }, '上一页'));
   if (action === 'play') {
     const index = Number(values.episode),
       ep = episodes[index];
