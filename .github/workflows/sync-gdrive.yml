@@ -1,0 +1,82 @@
+name: Sync Clean Source to Google Drive
+
+on:
+  push:
+    branches:
+      - custom
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: sync-gdrive-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check rclone secret
+        id: check_secret
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+        run: |
+          if [ -z "$RCLONE_CONF" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::RCLONE_CONF secret is not set; skipping Google Drive sync."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ensure rclone is installed
+        if: steps.check_secret.outputs.configured == 'true'
+        run: |
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.zip -o /tmp/rclone.zip
+            unzip -q /tmp/rclone.zip -d /tmp/rclone-extract
+            sudo install -m 0755 /tmp/rclone-extract/rclone-*/rclone /usr/local/bin/rclone
+            rm -rf /tmp/rclone.zip /tmp/rclone-extract
+          fi
+          rclone version
+
+      - name: Sync clean source to Google Drive
+        if: steps.check_secret.outputs.configured == 'true'
+        env:
+          RCLONE_CONF: ${{ secrets.RCLONE_CONF }}
+          GDRIVE_DEST: ${{ vars.GDRIVE_DEST || 'gdrive:reader-workspace/reader-main' }}
+        run: |
+          mkdir -p "$HOME/.config/rclone"
+          chmod 700 "$HOME/.config/rclone"
+          printf '%s\n' "$RCLONE_CONF" > "$HOME/.config/rclone/rclone.conf"
+          chmod 600 "$HOME/.config/rclone/rclone.conf"
+
+          rclone sync . "$GDRIVE_DEST" \
+            --exclude ".git/**" \
+            --exclude "node_modules/**" \
+            --exclude "**/node_modules/**" \
+            --exclude "server/dist/**" \
+            --exclude "web/dist/**" \
+            --exclude "artifacts/**" \
+            --exclude "data/**" \
+            --exclude "server/data/**" \
+            --exclude "*.db" \
+            --exclude "*.db-shm" \
+            --exclude "*.db-wal" \
+            --exclude "*.sqlite*" \
+            --exclude "*.log" \
+            --exclude "*.tgz" \
+            --exclude ".env" \
+            --exclude ".env.local" \
+            --exclude ".env.production" \
+            --fast-list \
+            --transfers 8 \
+            --checkers 16 \
+            --stats 30s
+
+      - name: Clean up rclone config
+        if: always()
+        run: rm -f "$HOME/.config/rclone/rclone.conf"
