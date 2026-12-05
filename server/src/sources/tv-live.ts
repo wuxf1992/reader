@@ -51,6 +51,7 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
         if (value.length > 2048 || /[\r\n\0]/.test(value)) throw Error();
       const url = publicHttpUrl(address!.trim(), base);
       if (/\.(?:flv|mpd|mkv|ts|mp3|aac)$/i.test(url.pathname)) throw Error();
+      if (/(?:^|\/)audio\/|_audio\//i.test(url.pathname)) throw Error();
       const id = createHash('sha256')
         .update(group + '\0' + name + '\0' + url.href)
         .digest('hex')
@@ -134,7 +135,6 @@ export function createLiveTv(
         throw upstreamError();
       }
       const value = parseLiveList(await readPublicText(response), url);
-      value.channels.sort((a, b) => Number(b.url.startsWith('https:')) - Number(a.url.startsWith('https:')));
       if (!value.channels.length) throw badRequest('直播来源没有网页可用的频道，请换一个来源', 'TV_LIVE_EMPTY');
       entry = { value, expires: Date.now() + 60000 };
       if (cache.size >= 8) cache.delete(cache.keys().next().value!);
@@ -150,13 +150,27 @@ export function createLiveTv(
       (c) =>
         (!group || c.group === group) && (!query || c.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
     );
-    const selected = filtered.slice((page - 1) * 50, page * 50);
+    const grouped: Array<{ title: string; group: string; lines: LiveChannel[] }> = [];
+    const byKey = new Map<string, { title: string; group: string; lines: LiveChannel[] }>();
+    for (const channel of filtered) {
+      const key = channel.group + '\0' + channel.title.toLocaleLowerCase();
+      let bucket = byKey.get(key);
+      if (!bucket) {
+        bucket = { title: channel.title, group: channel.group, lines: [] };
+        byKey.set(key, bucket);
+        grouped.push(bucket);
+      }
+      bucket.lines.push(channel);
+    }
+    for (const bucket of grouped)
+      bucket.lines.sort((a, b) => Number(b.url.startsWith('https:')) - Number(a.url.startsWith('https:')));
+    const selected = grouped.slice((page - 1) * 50, page * 50);
     const formValues = { source: source.id, group, query };
     const result: ExtensionPage = {
       title: 'TV 直播',
       activeTab: 'live',
       tabs: [{ id: 'live', title: '直播', forms: [] }],
-      description: '选择频道直接播放。HTTP 频道或直连失败时，先确认才使用服务器转发。',
+      description: '选择频道直接播放。列表标明 HTTPS / HTTP，HTTP 频道可选择本机播放器、新网页打开或手动确认服务器转发。',
       forms: [
         {
           id: 'live',
@@ -182,24 +196,31 @@ export function createLiveTv(
       ],
       sections: [
         {
-          title: `频道列表（${filtered.length}）`,
+          title: `频道列表（${grouped.length}）`,
           emptyText: '没有匹配频道，请换分组或关键词。',
-          items: selected.map((channel) => ({
-            title: channel.title,
-            description: channel.group + (channel.url.startsWith('http:') ? ' · HTTP 频道，需确认转发' : ''),
-            forms: [
-              {
-                id: 'live-play',
-                title: channel.title,
-                submit: '播放直播',
-                fields: [],
-                values: { ...formValues, page, channel: channel.id },
-              },
-            ],
-          })),
+          items: selected.map((channel) => {
+            const hasHttps = channel.lines.some((line) => line.url.startsWith('https:'));
+            const hasHttp = channel.lines.some((line) => line.url.startsWith('http:'));
+            const protoLabel = hasHttps && hasHttp ? 'HTTPS / HTTP' : hasHttps ? 'HTTPS' : 'HTTP';
+            const lineCount = Math.min(channel.lines.length, 16);
+            return {
+              title: channel.title,
+              description: `${channel.group} · ${protoLabel}` + (lineCount > 1 ? ` · ${lineCount} 条线路` : ''),
+              forms: channel.lines.slice(0, 16).map((line, index) => {
+                const proto = line.url.startsWith('https:') ? 'HTTPS' : 'HTTP';
+                return {
+                  id: 'live-play',
+                  title: channel.title,
+                  submit: lineCount > 1 ? `线路 ${index + 1} (${proto})` : `播放 (${proto})`,
+                  fields: [],
+                  values: { ...formValues, page, channel: line.id },
+                };
+              }),
+            };
+          }),
         },
       ],
-      notice: `共 ${channels.length} 个频道${unsupported ? `，另有 ${unsupported} 个地址协议或格式不支持网页播放` : ''}。频道可用性取决于直播源。`,
+      notice: `共 ${grouped.length} 个频道（${channels.length} 条线路）${unsupported ? `，已过滤 ${unsupported} 个音频或不支持网页播放的地址` : ''}。频道可用性取决于直播源。`,
     };
     if (page > 1)
       result.forms.push({
@@ -209,7 +230,7 @@ export function createLiveTv(
         fields: [],
         values: { ...formValues, page: page - 1 },
       });
-    if (filtered.length > page * 50)
+    if (grouped.length > page * 50)
       result.forms.push({
         id: 'live',
         title: '下一页',

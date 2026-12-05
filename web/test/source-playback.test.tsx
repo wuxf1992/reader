@@ -149,3 +149,57 @@ it('calls Safari AirPlay from a user action without creating a relay', async () 
     delete (HTMLVideoElement.prototype as unknown as Record<string, unknown>).webkitShowPlaybackTargetPicker;
   }
 });
+
+it('switches video fill modes and toggles web fullscreen cleanly', async () => {
+  window.localStorage.removeItem('reader.tv.videoFit');
+  await paint('https://media.example/video.mp4');
+  const video = root.querySelector('video')!;
+  expect(video.className).toContain('fit-contain');
+  const button = (label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
+  await act(async () => button('铺满').click());
+  expect(video.className).toContain('fit-cover');
+  await act(async () => button('拉伸').click());
+  expect(video.className).toContain('fit-fill');
+  await act(async () => button('网页全屏').click());
+  expect(root.querySelector('.source-video-stage')?.className).toContain('is-web-fullscreen');
+  await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+  expect(root.querySelector('.source-video-stage')?.className).not.toContain('is-web-fullscreen');
+});
+
+it('presents local player, new tab and explicit server relay choices for HTTP streams on HTTPS pages', async () => {
+  const relayPath = '/api/v1/sources/relay/' + 'e'.repeat(24) + '/' + 'f'.repeat(24);
+  const api = {
+    confirmSourceRelay: vi.fn().mockResolvedValue({ path: relayPath }),
+    stopSourceRelay: vi.fn().mockResolvedValue(undefined),
+  };
+  const originalLocation = window.location;
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, protocol: 'https:', href: 'https://reader.example/reader/#/tv' },
+  });
+  try {
+    await act(async () =>
+      render(
+        <SourcePlaybackPlayer
+          playback={{ title: 'CCTV3', kind: 'hls', path, url: 'http://media.example/cctv3.m3u8' }}
+          baseUrl="https://reader.example/reader"
+          api={api}
+        />,
+        root,
+      ),
+    );
+    expect(root.querySelector('.source-proto-badge')?.textContent).toBe('HTTP');
+    expect(root.querySelector('.source-http-chooser')?.textContent).toContain('手机 / 本机播放器');
+    expect(root.querySelector('.source-http-chooser')?.textContent).toContain('打开新网页播放');
+    expect(root.querySelector('.source-http-chooser')?.textContent).toContain('通过服务器转发播放');
+    expect(api.confirmSourceRelay).not.toHaveBeenCalled();
+    expect(root.querySelector('[role="alertdialog"]')).toBeNull();
+    const button = (label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
+    await act(async () => button('通过服务器转发播放').click());
+    expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain('消耗服务器流量');
+    await act(async () => button('继续转发播放').click());
+    await vi.waitFor(() => expect(api.confirmSourceRelay).toHaveBeenCalledExactlyOnceWith(path));
+  } finally {
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation });
+  }
+});

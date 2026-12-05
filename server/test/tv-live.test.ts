@@ -138,3 +138,26 @@ test('config imports deduplicate sources, classify CMS and keep Android-only rul
   assert.match(catalog.rules[1]!.reason!, /安卓/);
   assert.equal(catalog.lives[0]!.url, 'https://list.example.test/live.m3u');
 });
+test('live TV filters pure-audio streams and aggregates multi-line channels with HTTPS first', async () => {
+  const live = createLiveTv(async (url) => ({
+    url,
+    response: message(
+      [
+        '央视,#genre#',
+        'CCTV3,http://8.8.8.8:8080/live/cctv3.m3u8',
+        'CCTV3,https://cdn.example.test/audio/cctv3_2.m3u8',
+        'CCTV3,https://cdn.example.test/live/cctv3_hd.m3u8',
+      ].join('\n'),
+    ),
+  }));
+  const page = extensionPage(await live(ctx, {}, false));
+  assert.equal(page.sections![0]!.items.length, 1);
+  const cctv3 = page.sections![0]!.items[0]!;
+  assert.equal(cctv3.title, 'CCTV3');
+  assert.equal(cctv3.forms!.length, 2);
+  assert.match(cctv3.description!, /2 条线路/);
+  const firstPlay = extensionPage(await live(ctx, cctv3.forms![0]!.values!, true));
+  assert.equal(firstPlay.playback!.url, 'https://cdn.example.test/live/cctv3_hd.m3u8');
+  const secondPlay = extensionPage(await live(ctx, cctv3.forms![1]!.values!, true));
+  assert.equal(secondPlay.playback!.url, 'http://8.8.8.8:8080/live/cctv3.m3u8');
+});
