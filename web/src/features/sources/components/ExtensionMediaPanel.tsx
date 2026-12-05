@@ -145,7 +145,7 @@ export function ExtensionMediaPanel({
             <Icon name="chevron-right" size={16} />
           </Link>
           <Link className="source-bridge-link" to={sourceSearchLink(item, query, pool)} state={returnState}>
-            完整插件页
+            完整播放页
             <Icon name="chevron-right" size={16} />
           </Link>
         </div>
@@ -156,6 +156,7 @@ export function ExtensionMediaPanel({
           key={playback.path}
           playback={playback}
           baseUrl={runtime.api.baseUrl}
+          api={runtime.api}
           compactAudio={
             playback.kind === 'audio' ||
             ((item.channel === 'audiobook' || item.channel === 'music') && playback.kind !== 'hls')

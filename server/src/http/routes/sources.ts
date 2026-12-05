@@ -11,6 +11,7 @@ import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { PluginInstaller, PLUGIN_UPLOAD_LIMIT } from '../../sources/plugin-installer.ts';
 import { SourcePlayback } from '../../sources/source-playback.ts';
+import { SourceRelay } from '../../sources/source-relay.ts';
 
 function textBody(body: unknown, name: string): string {
   const value = (body as Record<string, unknown> | null)?.[name];
@@ -43,9 +44,27 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
   const host = (ctx.sources ??= new SourceHost(ctx.db, ctx.config, () => ctx.shelf, app.log));
   const installer = new PluginInstaller(ctx.config.dataDir, host.plugins);
   const playback = new SourcePlayback();
+  const relay = new SourceRelay();
   const mediaEnabled = () => ctx.settings?.read('modules').mediaEnabled !== false;
   const sourceEnabled = (id: string) =>
     host.list(false).some((source) => source.id === id && source.enabled && source.descriptor);
+  const mayPlay = ({ userId, sourceId, authVersion }: { userId: string; sourceId: string; authVersion: number }) => {
+    const account = ctx.users.byId(userId);
+    return (
+      mediaEnabled() &&
+      !!account &&
+      !account.disabled &&
+      account.media_enabled !== 0 &&
+      (account.auth_version ?? 0) === authVersion &&
+      sourceEnabled(sourceId) &&
+      (account.role === 'admin' || host.isTvSource(sourceId))
+    );
+  };
+  const allowPage = (request: Parameters<typeof currentUser>[0], id: string) => {
+    if (!host.isTvSource(id)) requireAdmin(request);
+    else if (!mediaEnabled() || !currentUser(request).mediaEnabled)
+      throw forbidden('此账号未启用影音', 'MEDIA_DISABLED');
+  };
   app.addHook('onReady', async () => {
     await host.plugins.loadInstalled();
     host.updates.start();
@@ -337,18 +356,7 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
   });
   app.get('/api/v1/sources/playback/:ticket/:asset', { onRequest: isolateBookResource }, async (request, reply) => {
     const { ticket, asset } = request.params as { ticket: string; asset: string };
-    const url = playback.redirect(ticket, asset, ({ userId, sourceId, authVersion }) => {
-      const account = ctx.users.byId(userId);
-      return (
-        mediaEnabled() &&
-        !!account &&
-        !account.disabled &&
-        account.role === 'admin' &&
-        account.media_enabled !== 0 &&
-        (account.auth_version ?? 0) === authVersion &&
-        sourceEnabled(sourceId)
-      );
-    });
+    const url = playback.redirect(ticket, asset, mayPlay);
     return reply
       .code(307)
       .header('location', url)
@@ -356,23 +364,75 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
       .header('referrer-policy', 'no-referrer')
       .send();
   });
-  app.get('/api/v1/sources/:id/pages/:pageId', { preHandler: auth }, async (request) => {
-    requireAdmin(request);
+  app.post('/api/v1/sources/playback/:ticket/:asset/relay', { preHandler: auth }, async (request, reply) => {
+    if ((request.body as { confirm?: unknown } | null)?.confirm !== true)
+      throw badRequest('必须先确认服务器流量提示', 'RELAY_CONSENT_REQUIRED');
+    const { ticket, asset } = request.params as { ticket: string; asset: string };
+    const consent = playback.relayRequest(ticket, asset, currentUser(request).id, mayPlay);
+    reply.header('cache-control', 'no-store');
+    return relay.create(consent.owner, consent.request);
+  });
+  app.delete('/api/v1/sources/relay/:ticket', { preHandler: auth }, async (request) => {
+    relay.revoke((request.params as { ticket: string }).ticket, currentUser(request).id);
+    return { ok: true };
+  });
+  let relayRequests = 0;
+  app.get(
+    '/api/v1/sources/relay/:ticket/:asset',
+    { onRequest: isolateBookResource, logLevel: 'silent' },
+    async (request, reply) => {
+      if (relayRequests >= 16) throw badRequest('转发繁忙，请稍后重试', 'RELAY_BUSY');
+      relayRequests++;
+      const controller = new AbortController();
+      let released = false;
+      const release = () => {
+        if (!released) {
+          released = true;
+          relayRequests--;
+          controller.abort();
+        }
+      };
+      reply.raw.once('close', release);
+      reply.raw.once('finish', release);
+      try {
+        const { ticket, asset } = request.params as { ticket: string; asset: string };
+        const result = await relay.read(ticket, asset, mayPlay, request.headers.range, controller.signal);
+        reply.code(result.status).header('cache-control', 'private, no-store').header('referrer-policy', 'no-referrer');
+        for (const [key, value] of Object.entries(result.headers)) if (value) reply.header(key, value);
+        if (request.method === 'HEAD') {
+          if (typeof result.body !== 'string') result.body.destroy();
+          return reply.send();
+        }
+        return reply.send(result.body);
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+  );
+  app.get('/api/v1/sources/:id/pages/:pageId', { preHandler: auth }, async (request, reply) => {
     const { id, pageId } = request.params as { id: string; pageId: string };
-    const { playback: _playback, ...page } = await host.plugins.sourcePage(id, pageId, currentUser(request).id);
+    allowPage(request, id);
+    const { playback: _playback, ...page } = await withSignal(request, reply, (signal) =>
+      host.isTvSource(id)
+        ? host.tvPage(currentUser(request).id, id, pageId, undefined, {}, signal)
+        : host.plugins.sourcePage(id, pageId, currentUser(request).id),
+    );
+    reply.header('cache-control', 'private, no-store');
     return page;
   });
   app.post('/api/v1/sources/:id/pages/:pageId', { preHandler: auth }, async (request, reply) => {
-    requireAdmin(request);
     const { id, pageId } = request.params as { id: string; pageId: string };
+    allowPage(request, id);
     const user = currentUser(request);
-    const { playback: stream, ...page } = await host.plugins.sourcePage(
-      id,
-      pageId,
-      user.id,
-      textBody(request.body, 'action'),
-      (request.body as Record<string, unknown>).values ?? {},
+    const action = textBody(request.body, 'action'),
+      values = (request.body as Record<string, unknown>).values ?? {};
+    const { playback: stream, ...page } = await withSignal(request, reply, (signal) =>
+      host.isTvSource(id)
+        ? host.tvPage(user.id, id, pageId, action, values, signal)
+        : host.plugins.sourcePage(id, pageId, user.id, action, values),
     );
+    reply.header('cache-control', 'private, no-store');
     if (!stream) return page;
     if (!mediaEnabled() || !user.mediaEnabled) throw forbidden('此账号未启用影音', 'MEDIA_DISABLED');
     if (!sourceEnabled(id)) throw forbidden('来源已停用', 'SOURCE_DISABLED');

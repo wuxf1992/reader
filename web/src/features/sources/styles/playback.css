@@ -1,0 +1,29 @@
+.source-cast-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.source-cast-controls > p,
+.source-cast-controls > details {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--text-label);
+}
+
+.source-cast-controls summary {
+  padding-block: var(--space-2);
+  cursor: pointer;
+}
+
+.source-cast-controls details p {
+  max-width: 65ch;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.source-cast-controls summary:focus-visible {
+  outline: 2px solid var(--color-brand-text);
+  outline-offset: 2px;
+}

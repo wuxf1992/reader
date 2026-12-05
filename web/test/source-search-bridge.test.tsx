@@ -428,6 +428,15 @@ describe('source-search-bridge helpers', () => {
       ['music-1', 'music', 'extension'],
     ]);
 
+    const tvSource = {
+      ...sampleSources.find((s) => s.sourceType === 'video-web')!,
+      id: 'tv',
+      pluginId: 'reader.tv',
+      sourceType: 'video-tv',
+    };
+    expect(classifySources([tvSource], { admin: false, mediaEnabled: true })[0]?.mode).toBe('extension');
+    expect(classifySources([tvSource], { admin: false, mediaEnabled: false })).toEqual([]);
+
     const memberAll = classifySources(sampleSources, { admin: false, mediaEnabled: true });
     expect(memberAll.map((item) => item.source.id)).toEqual(['novel-1', 'comic-1']);
 

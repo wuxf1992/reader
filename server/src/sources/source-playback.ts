@@ -5,6 +5,7 @@ import { badRequest, notFound } from '../lib/errors.ts';
 export interface PlaybackRequest {
   title: string;
   url: string;
+  headers?: Record<string, string>;
 }
 
 interface Session {
@@ -12,6 +13,7 @@ interface Session {
   expires: number;
   asset: string;
   url: string;
+  request: PlaybackRequest;
 }
 
 const SESSION_LIMIT = 64;
@@ -56,7 +58,13 @@ export class SourcePlayback {
     const asset = token();
     for (const [old, entry] of this.sessions) if (entry.expires <= Date.now()) this.sessions.delete(old);
     if (this.sessions.size >= SESSION_LIMIT) this.sessions.delete(this.sessions.keys().next().value!);
-    this.sessions.set(id, { owner, expires: Date.now() + 4 * 3600_000, asset, url: url.href });
+    this.sessions.set(id, {
+      owner,
+      expires: Date.now() + 4 * 3600_000,
+      asset,
+      url: url.href,
+      request: { ...request, url: url.href },
+    });
     return { title: request.title, kind, url: url.href, path: `/api/v1/sources/playback/${id}/${asset}` };
   }
 
@@ -66,5 +74,12 @@ export class SourcePlayback {
     if (!session || session.asset !== asset || session.expires <= Date.now() || !mayPlay(session.owner))
       throw notFound('播放链接已失效，请重新选集', 'SOURCE_PLAYBACK_EXPIRED');
     return session.url;
+  }
+
+  relayRequest(id: string, asset: string, userId: string, mayPlay: (owner: Session['owner']) => boolean) {
+    this.redirect(id, asset, mayPlay);
+    const session = this.sessions.get(id)!;
+    if (session.owner.userId !== userId) throw notFound('播放链接已失效', 'SOURCE_PLAYBACK_EXPIRED');
+    return { owner: session.owner, request: session.request };
   }
 }

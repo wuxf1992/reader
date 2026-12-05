@@ -24,6 +24,8 @@ import { FileAcquisitions } from '../sources/acquisitions.ts';
 import { PluginManager } from '../sources/plugin-manager.ts';
 import { ChapterPublications } from '../publications/chapters.ts';
 import { ChapterUpdates } from './chapter-updates.ts';
+import { createTvProvider } from '../sources/tv.ts';
+import { extensionPage, extensionValues } from '../sources/extensions.ts';
 
 function json(value: unknown): string {
   return JSON.stringify(value ?? {});
@@ -73,6 +75,7 @@ export class SourceHost {
     this.registry.registerBuiltin('reader.local', createLocalProvider(db, shelf, config.dataDir));
     this.updates = new ChapterUpdates(db, this.chapters);
     this.registry.registerBuiltin('reader.opds', createOpdsProvider());
+    this.registry.registerBuiltin('reader.tv', createTvProvider());
     this.plugins = new PluginManager(db, config.dataDir, this.registry, (event) =>
       this.log?.info(event, 'source plugin diagnostic'),
     );
@@ -276,6 +279,30 @@ export class SourceHost {
         provider.browse
           ? provider.browse(ctx, request)
           : Promise.reject(badRequest('source does not support browse', 'SOURCE_UNSUPPORTED')),
+      signal,
+    );
+  }
+
+  isTvSource(id: string): boolean {
+    const row = this.instance(id);
+    return row.plugin_id === 'reader.tv' && row.source_type === 'video-tv';
+  }
+
+  async tvPage(
+    userId: string,
+    id: string,
+    pageId: string,
+    action?: string,
+    values: unknown = {},
+    signal?: AbortSignal,
+  ) {
+    return this.call(
+      userId,
+      id,
+      async (provider, ctx) => {
+        if (!this.isTvSource(id) || !provider.page) throw badRequest('未知视频来源');
+        return extensionPage(await provider.page(ctx, pageId, action, extensionValues(values)));
+      },
       signal,
     );
   }

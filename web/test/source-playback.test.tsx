@@ -97,3 +97,55 @@ it.each([
   expect(root.querySelector('[role="alert"]')?.textContent).toContain('播放地址不可用');
   expect(hls.players).toHaveLength(0);
 });
+
+it('asks before relay, keeps cancellation direct, and revokes the explicit relay on exit', async () => {
+  const relayPath = '/api/v1/sources/relay/' + 'c'.repeat(24) + '/' + 'd'.repeat(24);
+  const api = {
+    confirmSourceRelay: vi.fn().mockResolvedValue({ path: relayPath }),
+    stopSourceRelay: vi.fn().mockResolvedValue(undefined),
+  };
+  const url = 'https://media.example/video.mp4';
+  await act(async () =>
+    render(
+      <SourcePlaybackPlayer
+        playback={{ title: '样片', kind: 'file', path, url }}
+        baseUrl="https://reader.example/reader"
+        api={api}
+      />,
+      root,
+    ),
+  );
+  const video = root.querySelector('video')!;
+  await act(async () => video.dispatchEvent(new Event('error')));
+  expect(root.querySelector('[role="alertdialog"]')?.textContent).toContain('消耗服务器流量');
+  expect(api.confirmSourceRelay).not.toHaveBeenCalled();
+  const button = (label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
+  await act(async () => button('取消，保持直连').click());
+  expect(video.src).toBe(url);
+  expect(api.confirmSourceRelay).not.toHaveBeenCalled();
+  await act(async () => button('尝试服务器转发').click());
+  await act(async () => button('继续转发播放').click());
+  expect(api.confirmSourceRelay).toHaveBeenCalledExactlyOnceWith(path);
+  expect(video.src).toBe('https://reader.example/reader' + relayPath);
+  expect(root.textContent).toContain('服务器转发中（已确认）');
+  await act(async () => render(null, root));
+  expect(api.stopSourceRelay).toHaveBeenCalledExactlyOnceWith(relayPath);
+});
+
+it('calls Safari AirPlay from a user action without creating a relay', async () => {
+  const pick = vi.fn();
+  Object.defineProperty(HTMLVideoElement.prototype, 'webkitShowPlaybackTargetPicker', {
+    configurable: true,
+    value: pick,
+  });
+  try {
+    await paint('https://media.example/video.mp4');
+    const button = [...root.querySelectorAll('button')].find((b) => b.textContent === 'AirPlay 投屏')!;
+    expect(button).toBeDefined();
+    await act(async () => button.click());
+    expect(pick).toHaveBeenCalledOnce();
+    expect(root.querySelector('video')!.src).toBe('https://media.example/video.mp4');
+  } finally {
+    delete (HTMLVideoElement.prototype as unknown as Record<string, unknown>).webkitShowPlaybackTargetPicker;
+  }
+});

@@ -425,7 +425,7 @@ test('built-in source discovery and administrative boundaries preserve configura
       .json()
       .types.map((type: { id: string }) => type.id)
       .sort(),
-    ['local', 'opds'],
+    ['local', 'opds', 'video-tv'],
   );
   assert.deepEqual(
     types.json().types.map((type: { id: string; pluginId: string; builtin: boolean }) => ({
@@ -436,6 +436,7 @@ test('built-in source discovery and administrative boundaries preserve configura
     [
       { id: 'local', pluginId: 'reader.local', builtin: true },
       { id: 'opds', pluginId: 'reader.opds', builtin: true },
+      { id: 'video-tv', pluginId: 'reader.tv', builtin: true },
     ],
   );
   assert.ok(h.ctx.sources, 'buildApp initializes the source host');
@@ -1537,4 +1538,58 @@ test('default search source is exclusive, persistent, admin-managed and cleared 
   await patch('two', { isDefault: true });
   await h.app.inject({ method: 'DELETE', url: '/api/v1/sources/two', headers: auth(h.admin) });
   assert.deepEqual(await defaults(), []);
+});
+
+test('TV use is available to media-enabled members, while management and relay require authorization and consent', async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const member = await h.member();
+  h.ctx.db.run('UPDATE users SET media_enabled=1 WHERE id=?', member.id);
+  const host = h.ctx.sources!;
+  await host.create({ id: 'tv-check', pluginId: 'reader.tv', sourceType: 'video-tv', name: 'TV', config: {} });
+  host.registry.get('reader.tv', 'video-tv')!.provider.page = async (_ctx, _page, action) => ({
+    title: 'TV',
+    forms: [],
+    ...(action === 'play' ? { playback: { title: 'sample', url: 'https://cdn.example.test/video.mp4' } } : {}),
+  });
+  const url = '/api/v1/sources/tv-check/pages/tv';
+  assert.equal((await h.app.inject({ url, headers: auth(member) })).statusCode, 200);
+  assert.equal(
+    (
+      await h.app.inject({
+        method: 'PATCH',
+        url: '/api/v1/sources/tv-check',
+        headers: auth(member),
+        payload: { enabled: false },
+      })
+    ).statusCode,
+    403,
+  );
+  const result = await h.app.inject({
+    method: 'POST',
+    url,
+    headers: auth(member),
+    payload: { action: 'play', values: {} },
+  });
+  assert.equal(result.statusCode, 200, result.body);
+  const path = result.json().playback.path;
+  assert.equal((await h.app.inject({ url: path })).statusCode, 307);
+  const confirm = (token: Session, payload: object) =>
+    h.app.inject({ method: 'POST', url: path + '/relay', headers: auth(token), payload });
+  assert.equal((await confirm(member, {})).json().error.code, 'RELAY_CONSENT_REQUIRED');
+  assert.equal((await confirm(h.admin, { confirm: true })).statusCode, 404);
+  const relay = await confirm(member, { confirm: true });
+  assert.equal(relay.statusCode, 200, relay.body);
+  assert.match(relay.json().path, /\/sources\/relay\/[\w-]{24}\/[\w-]{24}$/);
+  // Revoked relay tickets must fail before touching the network.
+  const relayId = relay.json().path.split('/').at(-2);
+  assert.equal(
+    (await h.app.inject({ method: 'DELETE', url: '/api/v1/sources/relay/' + relayId, headers: auth(member) }))
+      .statusCode,
+    200,
+  );
+  assert.equal((await h.app.inject({ url: relay.json().path })).statusCode, 404);
+  h.ctx.db.run('UPDATE users SET media_enabled=0 WHERE id=?', member.id);
+  assert.equal((await h.app.inject({ url, headers: auth(member) })).json().error.code, 'MEDIA_DISABLED');
+  assert.equal((await confirm(member, { confirm: true })).statusCode, 404);
 });

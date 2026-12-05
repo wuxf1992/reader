@@ -215,6 +215,14 @@ export function extensionPage(input: unknown): ExtensionPage {
     label(input.playback.title);
     label(input.playback.url);
     check(input.playback.title.trim() && input.playback.title.length <= 320);
+    if (input.playback.headers !== undefined) {
+      record(input.playback.headers);
+      check(Object.keys(input.playback.headers).length <= 3);
+      for (const [key, value] of Object.entries(input.playback.headers)) {
+        check(['user-agent', 'referer', 'origin'].includes(key.toLowerCase()));
+        check(typeof value === 'string' && value.length <= 2048 && !/[\r\n\0]/.test(value));
+      }
+    }
   }
   if (input.notice !== undefined) label(input.notice);
   if (input.noticeKind !== undefined) check(['info', 'error'].includes(String(input.noticeKind)));

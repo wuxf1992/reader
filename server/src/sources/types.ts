@@ -1,4 +1,4 @@
-import type { ExtensionField, PluginExtensions } from './extensions.ts';
+import type { ExtensionField, ExtensionPage, PluginExtensions } from './extensions.ts';
 import type { Readable } from 'node:stream';
 
 /** Stable source capabilities exposed to the host and clients. */
@@ -228,6 +228,13 @@ export interface ResourceResponse {
 
 export interface SourceProvider {
   readonly descriptor: SourceDescriptor;
+  /** Host-owned interactive pages. Plugin pages continue through PluginManager. */
+  page?(
+    ctx: SourceContext,
+    pageId: string,
+    action: string | undefined,
+    values: Record<string, unknown>,
+  ): Promise<ExtensionPage>;
   /** Dynamic select fields; keys and option values are opaque to the host. */
   searchFilters?(ctx: SourceContext): Promise<ExtensionField[]>;
   alternatives?(

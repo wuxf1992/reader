@@ -61,7 +61,7 @@ export function classifySource(
   }
 
   const pageId = source.descriptor.extensions?.pages?.[0]?.id;
-  if (isMedia && options.admin && pageId) {
+  if (isMedia && (options.admin || source.pluginId === 'reader.tv') && pageId) {
     return {
       source,
       channel,
@@ -189,7 +189,7 @@ export function extractExtensionSearchView(page: ExtensionPage, pool: string): E
     ? siteField.options.map((option) => ({ value: option.value, label: option.label }))
     : defaultPoolOptions();
 
-  const primarySection = content.sections?.[0];
+  const primarySection = page.sections?.[0] ?? content.sections?.[0];
   const rawItems = primarySection?.items ?? [];
 
   const items: ExtensionSearchItem[] = [];
