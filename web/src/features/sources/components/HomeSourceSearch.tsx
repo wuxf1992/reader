@@ -56,7 +56,7 @@ function useAvailableMediaSourceType(channel: MediaChannel | 'all'): SourceType 
     if (!canQuery || !query.data?.length) return null;
     return (
       query.data.find(
-        (type) => (type.pluginId === 'reader.tv' || !type.builtin) && inferChannel(type.id) === channel,
+      (type) => !type.builtin && inferChannel(type.id) === channel,
       ) ?? null
     );
   }, [canQuery, channel, query.data]);

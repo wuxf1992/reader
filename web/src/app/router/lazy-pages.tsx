@@ -14,6 +14,14 @@ function deferred<M, K extends keyof M>(load: () => Promise<M>, name: K): LazyEx
 }
 
 const fallback = <FloatingNotice message="正在加载…" busy />;
+const Tv = deferred(() => import('../../features/tv/pages/TvPage.tsx'), 'TvPage');
+export function TvPage() {
+  return (
+    <Suspense fallback={fallback}>
+      <Tv />
+    </Suspense>
+  );
+}
 
 const reader = () => import('../../features/reader/pages/ReaderPage.tsx');
 const libraries = () => import('../../features/media/pages/MediaLibrariesPage.tsx');

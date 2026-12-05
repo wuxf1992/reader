@@ -48,7 +48,7 @@ export class SourceRelay {
 
   create(owner: Session['owner'], request: PlaybackRequest) {
     const url = publicUrl(request.url);
-    const kind = playbackKind(url);
+    const kind = request.kind ?? playbackKind(url);
     const id = token();
     const session: Session = {
       owner,

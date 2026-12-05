@@ -101,6 +101,7 @@ describe('shell navigation', () => {
       '首页',
       '书架',
       '影音',
+      'TV',
       '我的',
     ]);
     expect(nav.querySelector('.app-nav-item[aria-current="page"]')?.textContent).toBe('影音');

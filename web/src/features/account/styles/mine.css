@@ -189,6 +189,13 @@
   font-size: var(--text-label);
   color: var(--color-muted);
 }
+.mine-page .mine-row[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
+}
+.mine-page .mine-row[aria-busy="true"] .mine-row-value {
+  color: var(--color-ink);
+}
 .mine-row-chevron {
   flex: none;
   color: var(--color-muted);

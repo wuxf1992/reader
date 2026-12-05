@@ -300,3 +300,15 @@ it('manual check times out a stalled network request without saving or reloading
   expect(saveBeforeUpdate).not.toHaveBeenCalled();
   expect(reload).not.toHaveBeenCalled();
 });
+
+it('times out a stalled registration lookup and keeps the current page', async () => {
+  const { reload, saveBeforeUpdate } = manualUpdate();
+  Object.assign(serviceWorker, { getRegistration: vi.fn(() => new Promise(() => {})) });
+  const status = vi.fn();
+  const result = expect(updatePwa(status)).rejects.toThrow('连接更新服务超时');
+  await vi.advanceTimersByTimeAsync(10000);
+  await result;
+  expect(status).toHaveBeenCalledWith('正在连接更新服务…');
+  expect(saveBeforeUpdate).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+});

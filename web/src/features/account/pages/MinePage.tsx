@@ -23,6 +23,7 @@ function Row({
   onClick,
   danger = false,
   disabled = false,
+  busy = false,
 }: {
   icon: IconName;
   label: string;
@@ -32,11 +33,12 @@ function Row({
   onClick?: () => void;
   danger?: boolean;
   disabled?: boolean;
+  busy?: boolean;
 }) {
   const body = (
     <>
       <span className="mine-row-icon" aria-hidden="true">
-        <Icon name={icon} size={18} />
+        {busy ? <span className="busy-spinner" /> : <Icon name={icon} size={18} />}
       </span>
       <span className="mine-row-label">{label}</span>
       {value && (
@@ -44,7 +46,7 @@ function Row({
           {value}
         </span>
       )}
-      {!danger && <Icon name="chevron-right" size={16} className="mine-row-chevron" />}
+      {!danger && !busy && <Icon name="chevron-right" size={16} className="mine-row-chevron" />}
     </>
   );
   const className = danger ? 'mine-row is-danger' : 'mine-row';
@@ -104,7 +106,7 @@ export function MinePage() {
     setUpdating(true);
     setUpdateStatus('检查更新中…');
     try {
-      setUpdateStatus(await updatePwa());
+      setUpdateStatus(await updatePwa(setUpdateStatus));
     } catch {
       setUpdateStatus('更新未完成，请重试');
     } finally {
@@ -150,6 +152,7 @@ export function MinePage() {
             <Group title="内容" order={1}>
               <Row icon="library" label="书库" to={LIBRARY_PATH} />
               <Row icon="feed" label="书源" to="/sources" />
+              {media && <Row icon="video" label="TV" value="点播、直播" to="/tv" />}
               <Row icon="notes" label="读书笔记" value="高亮、批注、书签" to="/me/notes" />
               <Row icon="clock" label="时长统计" value={media ? '阅读、观影、听书' : '阅读'} to="/me/stats" />
               {admin && media && (
@@ -186,9 +189,10 @@ export function MinePage() {
               <div className="mine-card">
                 <Row
                   icon="refresh"
-                  label="立即更新"
+                  label={updating ? '正在更新…' : '立即更新'}
                   value={updateStatus}
                   disabled={updating}
+                  busy={updating}
                   onClick={() => {
                     void update();
                   }}

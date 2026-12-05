@@ -67,6 +67,7 @@ describe('我的', () => {
     expect(links).toEqual([
       ['书库', '/sources?tab=explore&source=local'],
       ['书源', '/sources'],
+      ['TV点播、直播', '/tv'],
       ['读书笔记高亮、批注、书签', '/me/notes'],
       ['时长统计阅读、观影、听书', '/me/stats'],
       ['偏好设置跟随系统', '/me/settings'],
@@ -152,6 +153,8 @@ it('offers manual updates to members, disables repeated clicks and announces the
   });
   expect(updatePwa).toHaveBeenCalledTimes(1);
   expect(button.disabled).toBe(true);
+  expect(button.querySelector('.busy-spinner')).not.toBeNull();
+  expect(button.textContent).toContain('正在更新…');
   expect(button.getAttribute('aria-busy')).toBe('true');
   expect(button.querySelector('[role=status]')?.textContent).toBe('检查更新中…');
   await act(async () => {
@@ -159,6 +162,7 @@ it('offers manual updates to members, disables repeated clicks and announces the
   });
   expect(button.disabled).toBe(false);
   expect(button.querySelector('[role=status]')?.textContent).toBe('已是最新版本');
+  expect(button.querySelector('.busy-spinner')).toBeNull();
 });
 
 it('shows update failure in place and permits retry without signing out', async () => {

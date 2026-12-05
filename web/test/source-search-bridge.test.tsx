@@ -434,7 +434,7 @@ describe('source-search-bridge helpers', () => {
       pluginId: 'reader.tv',
       sourceType: 'video-tv',
     };
-    expect(classifySources([tvSource], { admin: false, mediaEnabled: true })[0]?.mode).toBe('extension');
+    expect(classifySources([tvSource], { admin: false, mediaEnabled: true })).toEqual([]);
     expect(classifySources([tvSource], { admin: false, mediaEnabled: false })).toEqual([]);
 
     const memberAll = classifySources(sampleSources, { admin: false, mediaEnabled: true });

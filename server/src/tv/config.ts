@@ -1,0 +1,275 @@
+import { createDecipheriv, createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { badRequest } from '../lib/errors.ts';
+import { openPublicHttp, publicHttpUrl, readPublicBytes } from '../sources/public-http.ts';
+
+const require = createRequire(import.meta.url);
+const aliases: Record<string, string> = require('./vendor/adapter-map.json');
+const { FTY_ADAPTERS, extractFty } = require('./vendor/drpy-fty-extractor.cjs');
+const { WEX_ADAPTERS, VOD_WEX_ADAPTERS, extractWex } = require('./vendor/drpy-wex-extractor.cjs');
+const { extractKnownPlugin } = require('./vendor/drpy-guard-extractor.cjs');
+const vodFty = new Set([
+  'jpys-v1',
+  'jpj-v1',
+  'nmyswv-v1',
+  'hmys-v1',
+  'app99-v1',
+  'appsx-v1',
+  'newcz-v1',
+  'libvio-v1',
+  'ygp-v1',
+  'jumitv-v1',
+]);
+const nonVod = /pan|panso|seedhub|szps|kkss|uuss|tingshu|yueting|qingting|kuwo|kanqiu|sport|wwe/;
+export type TvObject = Record<string, any>;
+export const record = (value: unknown): TvObject =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as TvObject) : {};
+export interface TvRule {
+  id: string;
+  name: string;
+  type: 'drpy' | 'cms-json' | 'cms-xml' | 'unsupported';
+  origin: string;
+  api?: string;
+  adapter?: string;
+  manifest?: TvObject;
+  reason?: string;
+}
+export interface TvLiveSource {
+  id: string;
+  name: string;
+  url: string;
+}
+export interface TvCatalog {
+  rules: TvRule[];
+  lives: TvLiveSource[];
+  errors: { url: string; message: string }[];
+  configCount: number;
+}
+
+function stripComments(text: string): string {
+  let out = '',
+    quote = false,
+    escape = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!,
+      n = text[i + 1];
+    if (quote) {
+      out += c;
+      if (escape) escape = false;
+      else if (c === '\\') escape = true;
+      else if (c === '"') quote = false;
+      continue;
+    }
+    if (c === '"') {
+      quote = true;
+      out += c;
+      continue;
+    }
+    if (c === '/' && n === '/') {
+      while (i < text.length && text[i] !== '\n') i++;
+      out += '\n';
+      continue;
+    }
+    if (c === '/' && n === '*') {
+      i += 2;
+      while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    if (c === ',' && /^[\s]*[}\]]/.test(text.slice(i + 1))) continue;
+    out += c;
+  }
+  return out;
+}
+export function unwrapTvImage(bytes: Buffer): Buffer {
+  const match = /[A-Za-z0-9]{8}\*\*([A-Za-z0-9+/=\r\n]+)/.exec(bytes.toString('latin1'));
+  return match ? Buffer.from(match[1]!.replace(/\s/g, ''), 'base64') : bytes;
+}
+export function decodeTvConfig(bytes: Buffer): TvObject {
+  let text = unwrapTvImage(bytes)
+    .toString('utf8')
+    .replace(/^\uFEFF/, '')
+    .trim();
+  if (/^[a-f0-9]{32}$/i.test(text))
+    throw badRequest('这是 MD5 校验值，不是 TVBox 配置；请提供配置 JSON 地址', 'TV_CONFIG_CHECKSUM');
+  if (text.startsWith('2423')) {
+    const end = text.indexOf('2324', 4);
+    if (end < 4 || text.length < 58 || !/^[a-f0-9]+$/i.test(text)) throw badRequest('TVBox 配置包装无效');
+    const key = Buffer.from(text.slice(4, end), 'hex').toString('utf8').toLowerCase().padEnd(16, '0');
+    const iv = Buffer.from(text.slice(-26), 'hex').toString('utf8').toLowerCase().padEnd(16, '0');
+    if (Buffer.byteLength(key) !== 16 || Buffer.byteLength(iv) !== 16) throw badRequest('TVBox 配置密钥格式不支持');
+    try {
+      const d = createDecipheriv('aes-128-cbc', Buffer.from(key), Buffer.from(iv));
+      text = Buffer.concat([d.update(Buffer.from(text.slice(end + 4, -26), 'hex')), d.final()]).toString('utf8');
+    } catch {
+      throw badRequest('TVBox 配置解码失败', 'TV_CONFIG_FORMAT');
+    }
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(stripComments(text));
+  } catch {
+    throw badRequest('无法识别此配置：支持 JSON、图片 Base64 和 2423 包装，不执行 JS 文件', 'TV_CONFIG_FORMAT');
+  }
+  const doc = record(value);
+  if (!Array.isArray(doc.sites) && !Array.isArray(doc.lives) && !Array.isArray(doc.urls))
+    throw badRequest('配置没有点播或直播来源', 'TV_CONFIG_FORMAT');
+  return doc;
+}
+const digest = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 24);
+
+export function createTvCatalog(open = openPublicHttp) {
+  const cached = new Map<string, { expires: number; value: TvCatalog }>();
+  async function download(
+    raw: string,
+    signal: AbortSignal,
+    limit = 4 * 1024 * 1024,
+  ): Promise<{ bytes: Buffer; url: URL }> {
+    if (/\.md5(?:[?#]|$)/i.test(raw)) throw badRequest('这是校验地址，不是配置地址', 'TV_CONFIG_CHECKSUM');
+    const { response, url } = await open(
+      publicHttpUrl(raw),
+      { 'User-Agent': 'okhttp/4.12.0', 'accept-encoding': 'gzip, deflate' },
+      AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+    );
+    if (response.statusCode !== 200) {
+      response.destroy();
+      throw badRequest('配置或规则文件暂时无法访问', 'TV_CONFIG_UNAVAILABLE');
+    }
+    return { bytes: await readPublicBytes(response, limit), url };
+  }
+  return async function load(urls: string[], signal: AbortSignal): Promise<TvCatalog> {
+    const key = JSON.stringify(urls),
+      hit = cached.get(key);
+    if (hit && hit.expires > Date.now()) return hit.value;
+    const catalog: TvCatalog = { rules: [], lives: [], errors: [], configCount: 0 };
+    let programBytes = 0;
+    const seen = new Set<string>(),
+      jars = new Map<string, Promise<Buffer>>(),
+      visited = new Set<string>();
+    async function jar(raw: string, base: URL): Promise<Buffer> {
+      const [address, , expected] = raw.split(';');
+      const url = publicHttpUrl(address!, base).href;
+      let pending = jars.get(url);
+      if (!pending) {
+        pending = download(url, signal, 16 * 1024 * 1024).then((result) => unwrapTvImage(result.bytes));
+        jars.set(url, pending);
+      }
+      const bytes = await pending;
+      if (
+        expected &&
+        /^[a-f0-9]{32}$/i.test(expected) &&
+        createHash('md5').update(bytes).digest('hex').toLowerCase() !== expected.toLowerCase()
+      )
+        throw Error('规则文件校验不匹配');
+      return bytes;
+    }
+    async function config(raw: string, depth = 0): Promise<void> {
+      const url = publicHttpUrl(raw);
+      if (visited.has(url.href) || visited.size >= 32 || depth > 2) return;
+      visited.add(url.href);
+      try {
+        const result = await download(url.href, signal),
+          doc = decodeTvConfig(result.bytes);
+        catalog.configCount++;
+        for (const item of Array.isArray(doc.urls) ? doc.urls.slice(0, 10) : [])
+          if (typeof item.url === 'string') await config(publicHttpUrl(item.url, result.url).href, depth + 1);
+        for (const live of Array.isArray(doc.lives) ? doc.lives.slice(0, 40) : []) {
+          if (typeof live.url !== 'string') continue;
+          try {
+            const address = publicHttpUrl(live.url, result.url).href;
+            if (!catalog.lives.some((x) => x.url === address))
+              catalog.lives.push({
+                id: 'config-' + digest(address),
+                name: String(live.name || '配置直播').slice(0, 100),
+                url: address,
+              });
+          } catch {}
+        }
+        for (const site of Array.isArray(doc.sites) ? doc.sites.slice(0, 500) : []) {
+          if (catalog.rules.length >= 1000) break;
+          const api = String(site.api || ''),
+            ext = typeof site.ext === 'string' ? site.ext : JSON.stringify(site.ext ?? {});
+          const signature = JSON.stringify([api, ext, site.jar || doc.spider || doc.jar]);
+          if (seen.has(signature)) continue;
+          seen.add(signature);
+          const rule: TvRule = {
+            id: 'rule-' + digest(signature),
+            name: String(site.name || site.key || '未命名来源')
+              .replace(/[\u0000-\u001f]/g, '')
+              .slice(0, 160),
+            type: 'unsupported',
+            origin: result.url.origin,
+          };
+          if ([0, 1].includes(Number(site.type)) && /^https?:\/\//i.test(api)) {
+            try {
+              rule.api = publicHttpUrl(api, result.url).href;
+              rule.origin = new URL(rule.api).origin;
+              rule.type = Number(site.type) === 0 ? 'cms-xml' : 'cms-json';
+            } catch {
+              rule.reason = '接口地址不支持网页';
+            }
+          } else {
+            const adapter = aliases[api.toLowerCase()];
+            rule.adapter = adapter;
+            if (!adapter)
+              rule.reason = /\.js(?:[?#]|$)/i.test(api)
+                ? 'JS 依赖播放器专用运行时，尚未适配'
+                : '安卓爬虫尚未移植到 Web';
+            else if (nonVod.test(adapter)) rule.reason = '网盘、音频或专用直播规则，请使用直播频道列表';
+            else
+              try {
+                const bytes = await jar(String(site.jar || doc.spider || doc.jar || ''), result.url);
+                let cfg: TvObject, factory: string;
+                if (WEX_ADAPTERS.includes(adapter)) {
+                  cfg = extractWex(bytes, adapter, ext);
+                  if (!VOD_WEX_ADAPTERS.includes(adapter)) throw Error('网盘规则');
+                  factory = 'drpy-wex-vod-adapter.cjs';
+                } else if (FTY_ADAPTERS.includes(adapter)) {
+                  cfg = extractFty(bytes, adapter, ext);
+                  if (!vodFty.has(adapter)) throw Error('专用直播规则');
+                  factory = 'drpy-fty-vod-adapter.cjs';
+                } else {
+                  if (adapter === 't4-v1') cfg = require('./vendor/drpy-t4-extractor.cjs').extractT4(bytes, ext);
+                  else if (adapter === 'apptt-v1')
+                    cfg = require('./vendor/drpy-apptt-extractor.cjs').extractAppTT(bytes, ext);
+                  else if (adapter === 'fy-v1') cfg = require('./vendor/drpy-fy-extractor.cjs').extractFy(bytes);
+                  else cfg = extractKnownPlugin(bytes, adapter);
+                  factory = 'drpy-' + adapter.replace('-v1', '') + '-adapter.cjs';
+                }
+                const program = require('./vendor/' + factory)(cfg);
+                const programSize = Buffer.byteLength(program);
+                if (programSize > 2 * 1024 * 1024 || programBytes + programSize > 24 * 1024 * 1024)
+                  throw Error('规则体积达到限制');
+                programBytes += programSize;
+                rule.origin = publicHttpUrl(String(cfg.origin)).href;
+                rule.type = 'drpy';
+                rule.manifest = {
+                  kind: 'drpy',
+                  version: 1,
+                  runtime: 'drpy2-ca23ffdb-1',
+                  sourceId: createHash('sha256').update(rule.id).digest('hex'),
+                  origin: rule.origin,
+                  rule: program,
+                  headers: {},
+                  requestTimeoutMs: 8000,
+                };
+              } catch {
+                rule.reason = '规则版本不兼容或规则文件不可访问，暂不能使用';
+              }
+          }
+          catalog.rules.push(rule);
+        }
+      } catch (error) {
+        catalog.errors.push({ url: url.href, message: error instanceof Error ? error.message : '配置不可访问' });
+      }
+    }
+    const started = Date.now();
+    for (let index = 0; index < Math.min(urls.length, 32); index += 2) {
+      if (signal.aborted || Date.now() - started > 40000) break;
+      await Promise.all(urls.slice(index, index + 2).map((url) => config(url)));
+    }
+    if (cached.size >= 4) cached.delete(cached.keys().next().value!);
+    cached.set(key, { expires: Date.now() + 10 * 60000, value: catalog });
+    return catalog;
+  };
+}

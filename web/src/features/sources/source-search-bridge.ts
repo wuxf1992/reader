@@ -44,6 +44,7 @@ export function classifySource(
   options: { admin: boolean; mediaEnabled: boolean },
 ): BridgeSource | null {
   if (!source.enabled || !source.descriptor) return null;
+  if (source.pluginId === 'reader.tv') return null;
   if (source.descriptor.builtin && source.sourceType === 'local') return null;
 
   const channel = inferChannel(source.sourceType);

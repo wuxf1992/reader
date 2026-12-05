@@ -2,6 +2,20 @@ import '../styles/pwa.css';
 
 const activatedUpdates = new WeakSet<ServiceWorkerRegistration>();
 
+async function waitForUpdate<T>(task: Promise<T>, milliseconds: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  try {
+    return await Promise.race([
+      task,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), milliseconds);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer!);
+  }
+}
+
 /** Native shells and development builds keep their existing loading lifecycle. */
 export function registerPwa(): void {
   if (
@@ -33,7 +47,7 @@ async function saveBeforeUpdate(): Promise<void> {
 
 /** Both update controls save locally before allowing a worker to take over. */
 async function activatePwaUpdate(registration: ServiceWorkerRegistration, save: () => Promise<void>): Promise<void> {
-  await save();
+  await waitForUpdate(save(), 15000, '保存阅读进度超时，本次未更新，请重试');
   const worker = registration.waiting;
   if (!worker) return;
   await new Promise<void>((resolve, reject) => {
@@ -60,13 +74,19 @@ async function activatePwaUpdate(registration: ServiceWorkerRegistration, save: 
 }
 
 /** A manual check can also wait for the new shell to finish downloading. */
-export async function updatePwa(): Promise<string> {
+export async function updatePwa(onStatus?: (message: string) => void): Promise<string> {
   if (window.ReaderAndroid) return '请通过安装包更新应用';
   if (!window.isSecureContext || !('serviceWorker' in navigator)) return '当前环境不支持网页更新';
-  const registration = await navigator.serviceWorker.getRegistration();
+  onStatus?.('正在连接更新服务…');
+  const registration = await waitForUpdate(
+    navigator.serviceWorker.getRegistration(),
+    10000,
+    '连接更新服务超时，请重试',
+  );
   if (!registration) return '更新服务尚未就绪，请稍后重试';
   if (!registration.waiting) {
     if (!navigator.onLine) return '请联网后重试';
+    onStatus?.('正在检查新版本…');
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('检查更新超时，请稍后重试')), 60_000);
       void registration.update().then(
@@ -81,7 +101,8 @@ export async function updatePwa(): Promise<string> {
       );
     });
     const worker = registration.installing;
-    if (worker)
+    if (worker) {
+      onStatus?.('正在下载新版本，请稍候…');
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
           clearTimeout(timeout);
@@ -103,9 +124,14 @@ export async function updatePwa(): Promise<string> {
         worker.addEventListener('statechange', changed);
         changed();
       });
+    }
   }
   if (!registration.waiting && !activatedUpdates.has(registration)) return '已是最新版本';
-  await activatePwaUpdate(registration, saveBeforeUpdate);
+  await activatePwaUpdate(registration, async () => {
+    onStatus?.('正在保存阅读进度…');
+    await saveBeforeUpdate();
+    onStatus?.('正在启用新版本…');
+  });
   location.reload();
   return '正在更新…';
 }
@@ -141,6 +167,8 @@ export function watchPwaUpdates(
   const failed = () => {
     updating = false;
     button.disabled = false;
+    button.removeAttribute('aria-busy');
+    button.querySelector('.busy-spinner')?.remove();
     button.textContent = '重试更新';
     message.textContent = '更新未完成，请重试';
   };
@@ -153,6 +181,12 @@ export function watchPwaUpdates(
     if (updating) return;
     updating = true;
     button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+    button.textContent = '正在更新…';
+    const spinner = document.createElement('span');
+    spinner.className = 'busy-spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    button.prepend(spinner);
     message.textContent = '正在保存阅读进度…';
     void activatePwaUpdate(registration, async () => {
       await save();

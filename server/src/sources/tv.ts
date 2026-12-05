@@ -7,6 +7,9 @@ import { AppError, badRequest } from '../lib/errors.ts';
 import type { ExtensionForm, ExtensionPage } from './extensions.ts';
 import type { SourceContext, SourceProvider } from './types.ts';
 import { openPublicHttp, publicHttpUrl, readPublicText, upstreamError } from './public-http.ts';
+import { createLiveTv } from './tv-live.ts';
+import { createTvCatalog, type TvCatalog } from '../tv/config.ts';
+import { tvRulePage } from '../tv/pages.ts';
 
 const sites = {
   bttwoo: { name: '比特', origin: 'https://www.bttwo.life' },
@@ -47,6 +50,13 @@ const hasClass = (el: Element, name: string) => (el.attribs.class ?? '').split(/
 
 export function createTvProvider(options: { open?: typeof openPublicHttp } = {}): SourceProvider {
   const open = options.open ?? openPublicHttp;
+  const loadCatalog = createTvCatalog(open);
+  const configUrls = (ctx: SourceContext): string[] => {
+    const config = object(ctx.instance.config);
+    return Array.isArray(config.configUrls) ? config.configUrls.filter((x: unknown) => typeof x === 'string') : [];
+  };
+  const catalogFor = (ctx: SourceContext): Promise<TvCatalog> => loadCatalog(configUrls(ctx), ctx.signal);
+  const livePage = createLiveTv(open, async (ctx) => (await catalogFor(ctx)).lives);
   async function get(
     ctx: SourceContext,
     site: Site,
@@ -251,6 +261,7 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       {
         id: 'search',
         title: '搜索',
+        loadAction: 'search-page',
         forms: [
           {
             id: 'search',
@@ -304,18 +315,37 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
           },
         ],
       },
+      { id: 'live', title: '直播', loadAction: 'live', forms: [] },
     ],
   });
   return {
     descriptor: {
       id: 'video-tv',
-      label: 'TV 视频（比特 / 文采）',
-      version: '1.0.0',
+      label: 'TV（配置点播 / 直播）',
+      version: '1.1.0',
       capabilities: [],
+      configSchema: {
+        type: 'object',
+        properties: { liveUrl: { type: 'string', title: '自定义直播列表地址（M3U / TXT，可留空）' } },
+      },
       extensions: { pages: [{ id: 'tv', title: 'TV 视频' }] },
     },
     validateConfig(config) {
-      if (Object.keys(object(config)).length) throw badRequest('TV 视频当前使用内置的两个来源');
+      const value = object(config);
+      if (Object.keys(value).some((key) => !['liveUrl', 'configUrls'].includes(key))) throw badRequest('未知 TV 配置');
+      if (value.configUrls !== undefined) {
+        if (!Array.isArray(value.configUrls) || value.configUrls.length > 32)
+          throw badRequest('最多导入 32 个配置地址');
+        for (const address of value.configUrls) {
+          if (typeof address !== 'string' || /\.md5(?:[?#]|$)/i.test(address))
+            throw badRequest('请使用配置地址，不是 MD5 校验地址');
+          publicHttpUrl(address);
+        }
+      }
+      if (value.liveUrl !== undefined && value.liveUrl !== '') {
+        if (typeof value.liveUrl !== 'string') throw badRequest('直播列表地址无效');
+        publicHttpUrl(value.liveUrl);
+      }
     },
     async detail() {
       throw badRequest('请在 TV 视频页面选择剧集');
@@ -326,13 +356,59 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
     async page(ctx, pageId, action, values) {
       if (pageId !== 'tv') throw badRequest('未知视频页面');
       const page = basePage();
+      const builtinAction = action && typeof values.site === 'string' && ['bttwoo', 'wencai'].includes(values.site);
+      const catalog = builtinAction
+        ? ({ rules: [], lives: [], errors: [], configCount: 0 } as TvCatalog)
+        : await catalogFor(ctx);
+      const playable = catalog.rules.filter((rule) => rule.type !== 'unsupported');
+      const select = page.tabs![0]!.forms[0]!.fields.find((field) => field.key === 'site')!;
+      select.options!.push(...playable.map((rule) => ({ value: rule.id, label: rule.name })));
+      if (catalog.configCount || catalog.errors.length) {
+        page.notice = `已读入 ${catalog.configCount} 份配置：${playable.length} 个已适配规则，${catalog.rules.length - playable.length} 个需进一步适配${catalog.errors.length ? `，${catalog.errors.length} 个配置无法读取` : ''}。规则适配不代表源站始终可用。`;
+        page.outputs = [
+          {
+            title: '来源状态',
+            format: 'json',
+            text: JSON.stringify({
+              rules: catalog.rules.map((rule) => ({
+                id: rule.id,
+                name: rule.name,
+                type: rule.type,
+                reason: rule.reason,
+              })),
+              errors: catalog.errors.map((error) => ({ url: new URL(error.url).origin, message: error.message })),
+            }),
+          },
+        ];
+      }
       if (!action) return page;
+      if (typeof values.site === 'string' && values.site.startsWith('rule-')) {
+        const rule = catalog.rules.find((rule) => rule.id === values.site);
+        if (!rule) throw badRequest('规则已更新，请刷新来源后重试');
+        if (rule.type === 'unsupported') throw badRequest(rule.reason || '此规则尚未适配');
+        const result = await tvRulePage(ctx, rule, action, values);
+        return { ...page, ...result };
+      }
+      if (action === 'search-page') return { ...page, activeTab: 'search' };
+      if (action === 'live' || action === 'live-play') {
+        const live = await livePage(ctx, values, action === 'live-play');
+        return {
+          ...page,
+          ...live,
+          forms: live.forms.slice(1),
+          tabs: page.tabs!.map((tab) => (tab.id === 'live' ? { ...tab, forms: live.forms.slice(0, 1) } : tab)),
+        };
+      }
       if (action === 'search' || action === 'discover') {
         const query = action === 'search' ? input(values, 'query', 200) : '';
+        const round = Number(values.round ?? 0);
+        if (!Number.isInteger(round) || round < 0 || round > 500) throw badRequest('无效搜索批次');
         const selected = values.site
           ? [siteId(values.site)]
           : action === 'search'
-            ? (Object.keys(sites) as Site[])
+            ? round === 0
+              ? (Object.keys(sites) as Site[])
+              : []
             : ['bttwoo' as Site];
         const pn = pageNumber(values.page);
         const category = values.category ?? '1';
@@ -365,9 +441,21 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
               forms: [form('episodes', card.title, { site: result.value.site, ref: card.id }, '查看剧集')],
             });
         });
+        const batch = action === 'search' && !values.site ? playable.slice(round * 3, round * 3 + 3) : [];
+        const imported = await Promise.allSettled(
+          batch.map((rule) => tvRulePage(ctx, rule, action, { ...values, site: rule.id })),
+        );
+        imported.forEach((result, index) => {
+          if (result.status === 'rejected') failures.push(batch[index]!.name);
+          else items.push(...(result.value.sections?.[0]?.items ?? []).slice(0, 30));
+        });
         page.activeTab = action === 'search' ? 'search' : 'discover';
         page.sections = [
-          { title: action === 'search' ? '搜索结果' : '发现视频', emptyText: '暂无结果，请换个片名或来源。', items },
+          {
+            title: action === 'search' ? '搜索结果' : '发现视频',
+            emptyText: '暂无结果，请换个片名或来源。',
+            items: items.slice(0, 200),
+          },
         ];
         if (failures.length) {
           page.notice = failures.join('、') + '暂时无法访问，请换源或稍后重试。';
@@ -375,6 +463,8 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
         }
         if (items.length && pn < 500)
           page.forms = [form(action, '第 ' + pn + ' 页', { ...values, query, page: pn + 1 }, '下一页')];
+        if (action === 'search' && !values.site && (round + 1) * 3 < playable.length)
+          page.forms = [form('search', '继续搜索其他来源', { ...values, query, round: round + 1 }, '下一页')];
         return page;
       }
       if (action !== 'episodes' && action !== 'play') throw badRequest('未知视频操作');

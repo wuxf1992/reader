@@ -1,11 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { isIP } from 'node:net';
 import { badRequest, notFound } from '../lib/errors.ts';
+import { publicHttpUrl } from './public-http.ts';
 
 export interface PlaybackRequest {
   title: string;
   url: string;
   headers?: Record<string, string>;
+  /** Live lists may use extensionless HLS endpoints, public IPs and custom ports. */
+  kind?: 'hls' | 'file';
 }
 
 interface Session {
@@ -52,8 +55,8 @@ export class SourcePlayback {
   private readonly sessions = new Map<string, Session>();
 
   create(owner: Session['owner'], request: PlaybackRequest) {
-    const url = publicUrl(request.url);
-    const kind = playbackKind(url);
+    const url = request.kind ? publicHttpUrl(request.url) : publicUrl(request.url);
+    const kind = request.kind ?? playbackKind(url);
     const id = token();
     const asset = token();
     for (const [old, entry] of this.sessions) if (entry.expires <= Date.now()) this.sessions.delete(old);

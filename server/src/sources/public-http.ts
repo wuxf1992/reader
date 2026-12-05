@@ -20,9 +20,9 @@ export function publicHttpUrl(value: string, base?: URL): URL {
     !['http:', 'https:'].includes(url.protocol) ||
     url.username ||
     url.password ||
-    url.port ||
-    isIP(url.hostname.replace(/^\[|\]$/g, '')) ||
-    !url.hostname.includes('.') ||
+    (isIP(url.hostname.replace(/^\[|\]$/g, ''))
+      ? ipaddr.process(url.hostname.replace(/^\[|\]$/g, '')).range() !== 'unicast'
+      : !url.hostname.includes('.')) ||
     url.href.length > 8192
   )
     throw badRequest('来源地址必须是公开的 HTTP(S) 域名', 'SOURCE_PLAYBACK_URL');
@@ -38,13 +38,16 @@ export async function openPublicHttp(
   headers: Record<string, string>,
   signal: AbortSignal,
   allowedOrigin?: string,
+  payload?: { method: 'POST'; body: Buffer },
 ): Promise<{ response: IncomingMessage; url: URL }> {
   try {
     for (let redirects = 0; redirects < 5; redirects++) {
       signal.throwIfAborted();
       url = publicHttpUrl(url.href);
       if (allowedOrigin && url.origin !== allowedOrigin) throw upstreamError();
-      const addresses = await lookup(url.hostname, { all: true });
+      const hostname = url.hostname.replace(/^\[|\]$/g, '');
+      const family = isIP(hostname);
+      const addresses = family ? [{ address: hostname, family }] : await lookup(hostname, { all: true });
       if (!addresses.length || addresses.some(({ address }) => ipaddr.process(address).range() !== 'unicast'))
         throw upstreamError();
       const response = await new Promise<IncomingMessage>((resolve, reject) => {
@@ -53,7 +56,12 @@ export async function openPublicHttp(
           url,
           {
             signal,
-            headers: { 'accept-encoding': 'identity', ...headers },
+            method: payload?.method ?? 'GET',
+            headers: {
+              'accept-encoding': 'identity',
+              ...headers,
+              ...(payload ? { 'content-length': String(payload.body.length) } : {}),
+            },
             agent: url.protocol === 'https:' ? httpsAgent : httpAgent,
             lookup: (_host, options, callback) => {
               if (options.all) callback(null, addresses);
@@ -64,13 +72,15 @@ export async function openPublicHttp(
         );
         request.setTimeout(20_000, () => request.destroy(upstreamError()));
         request.once('error', reject);
-        request.end();
+        request.end(payload?.body);
       });
       if (![301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) return { response, url };
       const location = response.headers.location;
       response.destroy();
       if (!location) break;
-      url = publicHttpUrl(location, url);
+      const next = publicHttpUrl(location, url);
+      if (payload && next.origin !== url.origin) throw upstreamError();
+      url = next;
     }
     throw upstreamError();
   } catch (error) {
@@ -79,7 +89,7 @@ export async function openPublicHttp(
   }
 }
 
-export async function readPublicText(response: IncomingMessage, limit = 2 * 1024 * 1024): Promise<string> {
+export async function readPublicBytes(response: IncomingMessage, limit = 2 * 1024 * 1024): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   const encoding = String(response.headers['content-encoding'] ?? '').toLowerCase();
@@ -93,12 +103,14 @@ export async function readPublicText(response: IncomingMessage, limit = 2 * 1024
       if (size > limit) throw upstreamError();
       chunks.push(bytes);
     }
-    return Buffer.concat(chunks)
-      .toString('utf8')
-      .replace(/^\uFEFF/, '');
+    return Buffer.concat(chunks);
   } finally {
     response.removeListener('error', failed);
     stream.destroy();
     response.destroy();
   }
+}
+
+export async function readPublicText(response: IncomingMessage, limit = 2 * 1024 * 1024): Promise<string> {
+  return (await readPublicBytes(response, limit)).toString('utf8').replace(/^\uFEFF/, '');
 }

@@ -16,3 +16,6 @@ web/public/
 
 # Prose is hand-wrapped (mixed Chinese/English tables); not reflowed by Prettier.
 *.md
+
+# Reviewed upstream TV runtime: preserve original bytes and provenance hashes.
+server/src/tv/vendor/

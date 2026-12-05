@@ -7,6 +7,7 @@ import { HomePage } from '../../features/home/pages/HomePage.tsx';
 import { SearchPage } from '../../features/search/pages/SearchPage.tsx';
 import {
   ReaderPage,
+  TvPage,
   MediaCatalogPage,
   MediaSearchPage,
   MediaFavoritesPage,
@@ -60,6 +61,7 @@ export const routes = [
       { index: true, element: <HomePage /> },
       { path: 'shelf', element: <ShelfPage /> },
       { path: 'search', element: <SearchPage /> },
+      { path: 'tv', element: <TvPage /> },
       // 书库 is the local library in 发现; its old addresses still land there.
       { path: 'library', element: <LibraryRedirect /> },
       { path: 'library/books', element: <LibraryRedirect /> },

@@ -122,7 +122,6 @@ test('TV metadata refuses media responses, oversized bodies and source verificat
     'http://localhost/x',
     'http://user:pass@example.test/x',
     'file:///etc/passwd',
-    'https://example.test:99/x',
   ])
     assert.throws(() => publicHttpUrl(url));
 });

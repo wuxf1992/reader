@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useParams, useSearchParams } from 'react-router-dom';
+import { Navigate, useParams, useSearchParams } from 'react-router-dom';
 import type { ExtensionContent, ExtensionField, ExtensionForm, ExtensionPage } from '../../../api/sources.ts';
 import { ApiError } from '../../../api/errors.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
@@ -216,6 +216,18 @@ function ContentView({
 }
 
 export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: string; pageId: string } } = {}) {
+  const route = useParams();
+  const [params] = useSearchParams();
+  if ((embedded?.sourceId ?? route.sourceId) === 'tv-video' && (embedded?.pageId ?? route.pageId) === 'tv') {
+    const next = new URLSearchParams();
+    if (params.get('tab') === 'live') next.set('tab', 'live');
+    if (params.get('q')) next.set('q', params.get('q')!);
+    return <Navigate to={'/tv' + (next.size ? '?' + next.toString() : '')} replace />;
+  }
+  return <SourceExtensionScreen {...(embedded ? { embedded } : {})} />;
+}
+
+function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pageId: string } } = {}) {
   const runtime = useRuntime();
   const { api } = runtime;
   const route = useParams();

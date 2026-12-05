@@ -215,6 +215,7 @@ export function extensionPage(input: unknown): ExtensionPage {
     label(input.playback.title);
     label(input.playback.url);
     check(input.playback.title.trim() && input.playback.title.length <= 320);
+    if (input.playback.kind !== undefined) check(['hls', 'file'].includes(String(input.playback.kind)));
     if (input.playback.headers !== undefined) {
       record(input.playback.headers);
       check(Object.keys(input.playback.headers).length <= 3);

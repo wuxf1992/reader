@@ -1,0 +1,111 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
+import type { IncomingMessage } from 'node:http';
+import { parseLiveList, createLiveTv } from '../src/sources/tv-live.ts';
+import { SourcePlayback } from '../src/sources/source-playback.ts';
+import { publicHttpUrl } from '../src/sources/public-http.ts';
+import { decodeTvConfig, createTvCatalog } from '../src/tv/config.ts';
+import { createCipheriv } from 'node:crypto';
+import type { SourceContext } from '../src/sources/types.ts';
+import { extensionPage } from '../src/sources/extensions.ts';
+const ctx: SourceContext = {
+  userId: 'member',
+  signal: AbortSignal.timeout(10000),
+  instance: { id: 'tv', pluginId: 'reader.tv', sourceType: 'video-tv', name: 'TV', enabled: true, config: {} },
+};
+const message = (body: string) =>
+  Object.assign(Readable.from([body]), {
+    statusCode: 200,
+    headers: { 'content-type': 'text/plain' },
+  }) as IncomingMessage;
+test('M3U/TXT channel lists preserve groups and safe headers, reject private/unsupported addresses', () => {
+  const body =
+    '#EXTM3U\n#EXTINF:-1 group-title="央视" http-user-agent="APTV",CCTV1\nhttp://8.8.8.8:88/live.php?id=1\n#EXTINF:-1 group-title="卫视",频道,带逗号\nhttps://cdn.example.test/live\n#EXTINF:-1,private\nhttp://127.0.0.1/live.m3u8\n#EXTINF:-1,udp\nudp://239.1.1.1:1234\n';
+  const parsed = parseLiveList(body, new URL('https://lists.example.test/list.m3u'));
+  assert.equal(parsed.channels.length, 2);
+  assert.equal(parsed.unsupported, 2);
+  assert.equal(parsed.channels[0]!.headers['User-Agent'], 'APTV');
+  assert.equal(parsed.channels[1]!.title, '频道,带逗号');
+  const txt = parseLiveList(
+    '央视,#genre#\nCCTV1,https://cdn.example.test/live.m3u8\n',
+    new URL('https://lists.example.test/live.txt'),
+  );
+  assert.equal(txt.channels[0]!.group, '央视');
+  assert.throws(() => parseLiveList('#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\na.ts', new URL('https://a.test/')));
+  for (const address of [
+    'http://10.1.1.1:80/a',
+    'http://169.254.169.254/a',
+    'http://[::1]/a',
+    'http://[::ffff:127.0.0.1]/a',
+  ])
+    assert.throws(() => publicHttpUrl(address));
+  assert.equal(publicHttpUrl('http://8.8.8.8:88/a').port, '88');
+});
+test('channel selection is resolved from server list, paginated and cached without reading media', async () => {
+  let requests = 0;
+  const live = createLiveTv(async (url) => {
+    requests++;
+    return {
+      url,
+      response: message(
+        '#EXTM3U\n' +
+          Array.from(
+            { length: 70 },
+            (_, i) => `#EXTINF:-1 group-title="央视",CCTV${i}\nhttps://cdn.example.test/live/${i}`,
+          ).join('\n'),
+      ),
+    };
+  });
+  const first = extensionPage(await live(ctx, {}, false));
+  assert.equal(first.sections![0]!.items.length, 50);
+  assert.equal(requests, 1);
+  const play = extensionPage(await live(ctx, first.sections![0]!.items[0]!.forms![0]!.values!, true));
+  assert.equal(play.playback!.kind, 'hls');
+  assert.equal(play.playback!.url, 'https://cdn.example.test/live/0');
+  assert.equal(requests, 1);
+  await assert.rejects(live(ctx, { channel: 'forged' }, true));
+  const filtered = await live(ctx, { query: 'CCTV69' }, false);
+  assert.equal(filtered.sections![0]!.items.length, 1);
+  const playback = new SourcePlayback().create(
+    { userId: 'member', sourceId: 'tv', authVersion: 1 },
+    { title: 'live', url: 'http://8.8.8.8:88/live.php?id=1', kind: 'hls' },
+  );
+  assert.equal(playback.kind, 'hls');
+});
+test('TVBox config decoding handles comments, image wrappers, embedded-key CBC and checksum mistakes', () => {
+  const plain = '// comment\n{"sites":[{"key":"x","type":1,"api":"https://api.example.test/vod?x=//a"},],"lives":[],}';
+  assert.equal(decodeTvConfig(Buffer.from(plain)).sites.length, 1);
+  assert.equal(
+    decodeTvConfig(Buffer.from('JPEGpayloadabcdefgh**' + Buffer.from(plain).toString('base64'))).sites.length,
+    1,
+  );
+  const key = '247',
+    iv = '1796431909842',
+    cipher = createCipheriv('aes-128-cbc', Buffer.from(key.padEnd(16, '0')), Buffer.from(iv.padEnd(16, '0'))),
+    data = Buffer.concat([cipher.update(plain), cipher.final()]).toString('hex');
+  const wrapper = '2423' + Buffer.from(key).toString('hex') + '2324' + data + Buffer.from(iv).toString('hex');
+  assert.equal(decodeTvConfig(Buffer.from(wrapper)).sites.length, 1);
+  assert.throws(() => decodeTvConfig(Buffer.from('a'.repeat(32))), { code: 'TV_CONFIG_CHECKSUM' });
+  assert.throws(() => decodeTvConfig(Buffer.from('eval("hello")')));
+});
+test('config imports deduplicate sources, classify CMS and keep Android-only rules visibly unsupported', async () => {
+  const load = createTvCatalog(async (url) => ({
+    url,
+    response: message(
+      JSON.stringify({
+        sites: [
+          { key: 'a', name: 'CMS', type: 1, api: 'https://api.example.test/vod' },
+          { key: 'a2', name: 'same', type: 1, api: 'https://api.example.test/vod' },
+          { key: 'x', name: 'Android', type: 3, api: 'csp_Unknown' },
+        ],
+        lives: [{ name: '直播', url: './live.m3u' }],
+      }),
+    ),
+  }));
+  const catalog = await load(['https://list.example.test/tv.json'], ctx.signal);
+  assert.equal(catalog.rules.length, 2);
+  assert.equal(catalog.rules[0]!.type, 'cms-json');
+  assert.match(catalog.rules[1]!.reason!, /安卓/);
+  assert.equal(catalog.lives[0]!.url, 'https://list.example.test/live.m3u');
+});

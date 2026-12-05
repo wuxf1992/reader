@@ -40,6 +40,7 @@ const destinations: Destination[] = [
   { to: '/', label: '首页', icon: 'home', current: (path) => path === '/' },
   { to: '/shelf', label: '书架', icon: 'book', current: (path) => /^\/(shelf|library|sources)(\/|$)/.test(path) },
   { to: '/media/video', label: '影音', icon: 'video', current: (path) => path.startsWith('/media') },
+  { to: '/tv', label: 'TV', icon: 'video', current: (path) => path === '/tv' },
   { to: '/me', label: '我的', icon: 'account', current: (path) => path === '/me' || path.startsWith('/me/') },
 ];
 
@@ -79,7 +80,7 @@ export function AppNav({ mode }: { mode: Exclude<NavMode, 'hidden'> }) {
       </form>
       <ul className="app-nav-list">
         {destinations
-          .filter((item) => media || item.to !== '/media/video')
+          .filter((item) => media || !['/media/video', '/tv'].includes(item.to))
           .map(({ to, label, icon, current }) => {
             const active = current(pathname);
             return (
