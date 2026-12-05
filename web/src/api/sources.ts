@@ -124,6 +124,7 @@ export interface ExtensionContent {
     items: Array<{
       title: string;
       description?: string;
+      poster?: string;
       collapsible?: boolean;
       selectable?: boolean;
       key?: string;

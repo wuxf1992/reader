@@ -208,7 +208,7 @@ it('shows HTTP/HTTPS badges, filters HTTPS-only live channels, and switches line
   await vi.waitFor(() => expect(root.querySelectorAll('.tv-live-item')).toHaveLength(2));
   expect(root.querySelector('.tv-live-list')?.textContent).toContain('HTTPS/HTTP');
   expect(root.querySelector('.tv-live-list')?.textContent).toContain('HTTP');
-  const httpsFilter = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('仅看 HTTPS 直连'))!;
+  const httpsFilter = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('仅看 HTTPS'))!;
   await act(async () => httpsFilter.click());
   expect(root.querySelectorAll('.tv-live-item')).toHaveLength(1);
   expect(root.querySelector('.tv-live-list')?.textContent).toContain('CCTV1');

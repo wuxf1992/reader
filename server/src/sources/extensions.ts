@@ -34,7 +34,7 @@ export interface ExtensionContent {
   sections?: Array<{
     title: string;
     emptyText?: string;
-    items: Array<{ title: string; description?: string; collapsible?: boolean; forms?: ExtensionForm[] }>;
+    items: Array<{ title: string; description?: string; poster?: string; collapsible?: boolean; forms?: ExtensionForm[] }>;
   }>;
 }
 export interface ExtensionPage extends ExtensionContent {
@@ -201,6 +201,21 @@ export function extensionPage(input: unknown): ExtensionPage {
           record(item);
           label(item.title);
           if (item.description !== undefined) label(item.description);
+          if (item.poster !== undefined) {
+            label(item.poster);
+            let posterUrl;
+            try {
+              posterUrl = new URL(String(item.poster));
+            } catch {
+              check(false);
+            }
+            check(
+              !!posterUrl &&
+                ['http:', 'https:'].includes(posterUrl.protocol) &&
+                !posterUrl.username &&
+                !posterUrl.password,
+            );
+          }
           if (item.forms !== undefined) forms(item.forms);
           if (item.collapsible !== undefined) check(typeof item.collapsible === 'boolean');
           if (item.selectable !== undefined) check(typeof item.selectable === 'boolean');

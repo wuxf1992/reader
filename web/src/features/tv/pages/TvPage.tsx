@@ -13,11 +13,16 @@ import { BusyIndicator } from '../../../ui/busy.tsx';
 import '../styles/tv.css';
 
 type PageItem = NonNullable<ExtensionPage['sections']>[number]['items'][number];
-const FAV_STORAGE_KEY = 'reader.tv.liveFavorites';
-
-function itemHasHttps(item: PageItem): boolean {
-  return (item.forms ?? []).some((f) => /\(HTTPS\)/i.test(f.submit)) || /\bHTTPS\b/i.test(item.description ?? '');
+interface VodHistoryEntry {
+  title: string;
+  site: string;
+  ref: string;
+  episodeTitle: string;
+  poster?: string | undefined;
 }
+
+const FAV_STORAGE_KEY = 'reader.tv.liveFavorites';
+const VOD_HISTORY_KEY = 'reader.tv.vodHistory';
 
 function readFavorites(): string[] {
   try {
@@ -29,11 +34,53 @@ function readFavorites(): string[] {
   }
 }
 
+function readVodHistory(): VodHistoryEntry[] {
+  try {
+    const raw = window.localStorage.getItem(VOD_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter(
+          (x): x is VodHistoryEntry =>
+            Boolean(x && typeof x.title === 'string' && typeof x.site === 'string' && typeof x.ref === 'string'),
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function itemHasHttps(item: PageItem): boolean {
+  return (item.forms ?? []).some((f) => /\(HTTPS\)/i.test(f.submit)) || /\bHTTPS\b/i.test(item.description ?? '');
+}
+
 const siteChoices = (page?: ExtensionPage) =>
   page?.tabs
     ?.find((t) => t.id === 'search')
     ?.forms.find((f) => f.id === 'search')
     ?.fields.find((f) => f.key === 'site')?.options ?? [];
+
+function PosterThumb({ poster, title }: { poster?: string | undefined; title: string }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => {
+    setBroken(false);
+  }, [poster]);
+  if (!poster || broken)
+    return (
+      <div className="tv-poster-fallback" aria-hidden="true">
+        <span>{title}</span>
+      </div>
+    );
+  return (
+    <img
+      className="tv-poster-img"
+      src={poster}
+      alt=""
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setBroken(true)}
+    />
+  );
+}
 
 export function TvPage() {
   const { api } = useRuntime(),
@@ -54,6 +101,11 @@ export function TvPage() {
   const [category, setCategory] = useState('1');
   const [results, setResults] = useState<ExtensionPage>(),
     [episodes, setEpisodes] = useState<ExtensionPage>();
+  const [selectedVodLine, setSelectedVodLine] = useState('');
+  const [activeEpisodeKey, setActiveEpisodeKey] = useState('');
+  const [activeVodPoster, setActiveVodPoster] = useState<string | undefined>();
+  const [autoNext, setAutoNext] = useState(true);
+  const [vodHistory, setVodHistory] = useState<VodHistoryEntry[]>(readVodHistory);
   const [live, setLive] = useState<ExtensionPage>(),
     [liveSource, setLiveSource] = useState('xc-live'),
     [group, setGroup] = useState(''),
@@ -61,6 +113,7 @@ export function TvPage() {
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [onlyHttps, setOnlyHttps] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(readFavorites);
+  const [m3uCopied, setM3uCopied] = useState(false);
   const [activeChannelTitle, setActiveChannelTitle] = useState('');
   const [activeLines, setActiveLines] = useState<ExtensionForm[]>([]);
   const [activeLineIndex, setActiveLineIndex] = useState(0);
@@ -69,11 +122,32 @@ export function TvPage() {
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('');
   const [configText, setConfigText] = useState(''),
+    [proxyText, setProxyText] = useState(''),
     [configNotice, setConfigNotice] = useState('');
   const generation = useRef(0);
+  const m3uTimer = useRef<number | undefined>(undefined);
+  const liveStageRef = useRef<HTMLDivElement>(null);
+
   useEffect(() => {
     setConfigText(Array.isArray(source?.config?.configUrls) ? source.config.configUrls.join('\n') : '');
+    setProxyText(typeof source?.config?.relayProxyUrl === 'string' ? source.config.relayProxyUrl : '');
   }, [source?.id]);
+
+  useEffect(() => () => window.clearTimeout(m3uTimer.current), []);
+
+  const recordVodHistory = useCallback((entry: VodHistoryEntry) => {
+    setVodHistory((prev) => {
+      const next = [entry, ...prev.filter((item) => !(item.site === entry.site && item.ref === entry.ref))].slice(
+        0,
+        10,
+      );
+      try {
+        window.localStorage.setItem(VOD_HISTORY_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
   const run = useCallback(
     async (action: string, values: Record<string, unknown>, label: string) => {
       if (!source) return;
@@ -84,8 +158,13 @@ export function TvPage() {
         const next = await api.sourcePage(source.id, 'tv', action, values);
         if (generation.current !== n) return;
         if (action === 'live' || action === 'live-play') setLive(next);
-        else if (action === 'episodes' || action === 'play') setEpisodes(next);
-        else {
+        else if (action === 'episodes' || action === 'play') {
+          setEpisodes(next);
+          if (action === 'episodes') {
+            setSelectedVodLine('');
+            setActiveEpisodeKey('');
+          }
+        } else {
           setResults((previous) =>
             Number(values.round ?? 0) > 0 && previous
               ? {
@@ -112,6 +191,7 @@ export function TvPage() {
     },
     [api, source],
   );
+
   useEffect(() => {
     generation.current++;
     setError('');
@@ -133,6 +213,7 @@ export function TvPage() {
       generation.current++;
     };
   }, [mode, source?.id, enabled]);
+
   function tab(value: string) {
     setParams(value === 'vod' ? {} : { tab: value });
   }
@@ -148,6 +229,7 @@ export function TvPage() {
       return next;
     });
   }
+
   const active = mode === 'live' ? live : (episodes ?? results);
   const rawItems: PageItem[] = useMemo(() => active?.sections?.flatMap((s) => s.items) ?? [], [active]);
   const items: PageItem[] = useMemo(() => {
@@ -156,17 +238,60 @@ export function TvPage() {
       (item) => (!onlyFavorites || favorites.includes(item.title)) && (!onlyHttps || itemHasHttps(item)),
     );
   }, [mode, onlyFavorites, onlyHttps, rawItems, favorites]);
+
+  const vodLineGroups = useMemo(() => {
+    if (mode !== 'vod' || !episodes) return [] as Array<{ name: string; items: PageItem[] }>;
+    const map = new Map<string, PageItem[]>();
+    for (const item of rawItems) {
+      const hasPlay = item.forms?.some((f) => f.id === 'play');
+      if (!hasPlay) continue;
+      const lineName = item.description?.trim() || '默认线路';
+      const list = map.get(lineName) ?? [];
+      list.push(item);
+      map.set(lineName, list);
+    }
+    return [...map.entries()].map(([name, groupItems]) => ({ name, items: groupItems }));
+  }, [mode, episodes, rawItems]);
+
+  const currentVodLine = useMemo(() => {
+    if (!vodLineGroups.length) return undefined;
+    return vodLineGroups.find((g) => g.name === selectedVodLine) ?? vodLineGroups[0];
+  }, [vodLineGroups, selectedVodLine]);
+
+  const vodEpisodeItems = currentVodLine ? currentVodLine.items : rawItems;
+
   const liveForm = live?.tabs?.find((t) => t.id === 'live')?.forms[0];
   const liveSources = liveForm?.fields.find((f) => f.key === 'source')?.options ?? [];
   const groups = liveForm?.fields.find((f) => f.key === 'group')?.options ?? [];
   const choices = siteChoices(bootstrap.data);
+
   let ruleStatus: Array<{ id: string; name: string; type: string; reason?: string }> = [];
   let configErrors: Array<{ url: string; message: string }> = [];
+  let externalProxyUrl = '';
   try {
     const status = JSON.parse(bootstrap.data?.outputs?.find((o) => o.title === '来源状态')?.text ?? '{}');
     ruleStatus = status.rules ?? [];
     configErrors = status.errors ?? [];
+    externalProxyUrl = typeof status.relayProxyUrl === 'string' ? status.relayProxyUrl : '';
   } catch {}
+
+  let liveSubUrl = '';
+  try {
+    const sub = JSON.parse(live?.outputs?.find((o) => o.title === '直播源订阅')?.text ?? '{}');
+    if (typeof sub.url === 'string') liveSubUrl = sub.url;
+  } catch {}
+
+  function copyLiveSubscription() {
+    if (!liveSubUrl || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(liveSubUrl).then(
+      () => {
+        setM3uCopied(true);
+        window.clearTimeout(m3uTimer.current);
+        m3uTimer.current = window.setTimeout(() => setM3uCopied(false), 2000);
+      },
+      () => {},
+    );
+  }
 
   const playLiveItem = useCallback(
     (item: PageItem, lineIndex = 0) => {
@@ -177,6 +302,7 @@ export function TvPage() {
       setActiveLines(lines);
       setActiveLineIndex(lineIndex);
       setFailoverNotice('');
+      liveStageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       void run('live-play', target.values ?? {}, `正在切换到 ${item.title}…`);
     },
     [run],
@@ -222,6 +348,36 @@ export function TvPage() {
     [mode, items, busy, activeChannelIdx, playLiveItem],
   );
 
+  const playVodEpisode = useCallback(
+    (item: PageItem, form: ExtensionForm) => {
+      const key = `${String(form.values?.site ?? '')}:${String(form.values?.ref ?? '')}:${String(form.values?.episode ?? item.title)}`;
+      setActiveEpisodeKey(key);
+      if (episodes) {
+        recordVodHistory({
+          title: episodes.title,
+          site: String(form.values?.site ?? site),
+          ref: String(form.values?.ref ?? ''),
+          episodeTitle: item.title,
+          poster: activeVodPoster,
+        });
+      }
+      void run('play', form.values ?? {}, `正在解析 ${item.title}…`);
+    },
+    [episodes, site, activeVodPoster, recordVodHistory, run],
+  );
+
+  const handleVodEnded = useCallback(() => {
+    if (mode !== 'vod' || !autoNext || !vodEpisodeItems.length || !activeEpisodeKey) return;
+    const idx = vodEpisodeItems.findIndex((item) => {
+      const f = item.forms?.find((x) => x.id === 'play');
+      const key = `${String(f?.values?.site ?? '')}:${String(f?.values?.ref ?? '')}:${String(f?.values?.episode ?? item.title)}`;
+      return key === activeEpisodeKey;
+    });
+    const nextItem = idx >= 0 ? vodEpisodeItems[idx + 1] : undefined;
+    const nextForm = nextItem?.forms?.find((x) => x.id === 'play');
+    if (nextItem && nextForm) playVodEpisode(nextItem, nextForm);
+  }, [mode, autoNext, vodEpisodeItems, activeEpisodeKey, playVodEpisode]);
+
   useEffect(() => {
     if (mode !== 'live') return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -246,6 +402,28 @@ export function TvPage() {
         <p>此账号尚未启用影音，请联系管理员。</p>
       </main>
     );
+
+  const liveQuickControls =
+    mode === 'live' ? (
+      <>
+        <Button type="button" disabled={!!busy || !items.length} onClick={() => stepChannel(-1)}>
+          上一台
+        </Button>
+        <Button type="button" disabled={!!busy || !items.length} onClick={() => stepChannel(1)}>
+          下一台
+        </Button>
+        {activeChannelTitle && (
+          <Button
+            type="button"
+            aria-pressed={favorites.includes(activeChannelTitle)}
+            onClick={() => toggleFavorite(activeChannelTitle)}
+          >
+            {favorites.includes(activeChannelTitle) ? '★ 已收藏' : '☆ 收藏'}
+          </Button>
+        )}
+      </>
+    ) : undefined;
+
   const liveFullscreenExtra =
     mode === 'live' ? (
       <>
@@ -261,11 +439,12 @@ export function TvPage() {
             disabled={!!busy}
             onClick={() => switchLine((activeLineIndex + 1) % activeLines.length)}
           >
-            线路 {activeLineIndex + 1}/{activeLines.length}
+            线{activeLineIndex + 1}/{activeLines.length}
           </Button>
         )}
       </>
     ) : undefined;
+
   return (
     <main className={'tv-page' + (mode === 'live' ? ' is-live-mode' : '')}>
       <header className="tv-header">
@@ -374,12 +553,11 @@ export function TvPage() {
                   const configUrls = addresses.filter((address) => !/\.md5(?:[?#]|$)/i.test(address));
                   if (configText.trim() && !configUrls.length)
                     throw new Error('没有可导入的配置地址；MD5 校验地址不能作为配置。');
-                  await api.saveSource(source.id, {
-                    config: {
-                      ...source.config,
-                      configUrls,
-                    },
-                  });
+                  const relayProxyUrl = proxyText.trim();
+                  const nextConfig: Record<string, unknown> = { ...source.config, configUrls };
+                  if (relayProxyUrl) nextConfig.relayProxyUrl = relayProxyUrl;
+                  else delete nextConfig.relayProxyUrl;
+                  await api.saveSource(source.id, { config: nextConfig });
                   const refreshed = await bootstrap.refetch();
                   if (refreshed.error) throw refreshed.error;
                   setConfigNotice(
@@ -399,6 +577,16 @@ export function TvPage() {
                   value={configText}
                   placeholder="TVBox JSON 配置地址"
                   onChange={(e) => setConfigText(e.currentTarget.value)}
+                />
+              </label>
+              <label className="field is-stacked">
+                外部 HTTPS 转发代理前缀（选填，用于 HTTP 直播 0 主机流量转发）
+                <input
+                  type="url"
+                  value={proxyText}
+                  maxLength={512}
+                  placeholder="例如 https://proxy.example.com/?url="
+                  onChange={(e) => setProxyText(e.currentTarget.value)}
                 />
               </label>
               <Button type="submit" disabled={!!busy}>
@@ -439,7 +627,7 @@ export function TvPage() {
       )}
       {source && mode === 'live' && (
         <div className="tv-live-workspace">
-          <div className="tv-live-stage">
+          <div ref={liveStageRef} className={'tv-live-stage' + (playback ? '' : ' is-empty')}>
             {playback ? (
               <>
                 <SourcePlaybackPlayer
@@ -447,44 +635,33 @@ export function TvPage() {
                   playback={playback}
                   baseUrl={api.baseUrl}
                   api={api}
+                  externalProxyUrl={externalProxyUrl}
+                  onClose={() => {
+                    setPlayback(undefined);
+                    setActiveChannelTitle('');
+                    setActiveLines([]);
+                    setFailoverNotice('');
+                  }}
                   onPlaybackFailed={handleLiveFailover}
+                  controlsExtra={liveQuickControls}
                   fullscreenExtra={liveFullscreenExtra}
                 />
-                <div className="tv-live-nowbar">
-                  <div className="tv-live-zap">
-                    <Button type="button" disabled={!!busy || !items.length} onClick={() => stepChannel(-1)}>
-                      上一台
-                    </Button>
-                    <Button type="button" disabled={!!busy || !items.length} onClick={() => stepChannel(1)}>
-                      下一台
-                    </Button>
-                    {activeChannelTitle && (
+                {activeLines.length > 1 && (
+                  <div className="tv-live-lines" role="group" aria-label="切换线路">
+                    <span>线路：</span>
+                    {activeLines.map((line, idx) => (
                       <Button
+                        key={String(line.values?.channel ?? idx)}
                         type="button"
-                        aria-pressed={favorites.includes(activeChannelTitle)}
-                        onClick={() => toggleFavorite(activeChannelTitle)}
+                        disabled={!!busy}
+                        aria-pressed={activeLineIndex === idx}
+                        onClick={() => switchLine(idx)}
                       >
-                        {favorites.includes(activeChannelTitle) ? '已收藏' : '收藏频道'}
+                        {line.submit || `线路 ${idx + 1}`}
                       </Button>
-                    )}
+                    ))}
                   </div>
-                  {activeLines.length > 1 && (
-                    <div className="tv-live-lines" role="group" aria-label="切换线路">
-                      <span>线路：</span>
-                      {activeLines.map((line, idx) => (
-                        <Button
-                          key={String(line.values?.channel ?? idx)}
-                          type="button"
-                          disabled={!!busy}
-                          aria-pressed={activeLineIndex === idx}
-                          onClick={() => switchLine(idx)}
-                        >
-                          {line.submit || `线路 ${idx + 1}`}
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                )}
                 {failoverNotice && (
                   <p className="tv-live-notice" role="status">
                     {failoverNotice}
@@ -493,9 +670,8 @@ export function TvPage() {
               </>
             ) : (
               <section className="tv-live-placeholder">
-                <h2>选择频道开始观看</h2>
-                <p>列表已标明 HTTPS / HTTP 协议：HTTPS 可在当前页 0 流量直连播放；HTTP 可按需选择手机播放器、新网页打开（0 流量）或服务器转发。</p>
-                <p>同名频道已合并为多条线路，播放失败会自动尝试下一条；桌面端可用键盘上下方向键快速换台。</p>
+                <h2>选择右侧频道开始观看</h2>
+                <p>支持多线路自动切换与键盘上下键快速换台；HTTP 源可一键转发或唤醒本机播放器。</p>
               </section>
             )}
           </div>
@@ -508,9 +684,9 @@ export function TvPage() {
                 void run('live', { source: liveSource, group, query: channelQuery }, '正在查找频道…');
               }}
             >
-              <label>
-                直播来源
+              <div className="tv-live-source-row">
                 <Select
+                  aria-label="直播来源"
                   value={liveSource}
                   onChange={(e) => {
                     setLiveSource(e.currentTarget.value);
@@ -526,7 +702,15 @@ export function TvPage() {
                     </option>
                   ))}
                 </Select>
-              </label>
+                <Button type="button" aria-pressed={onlyHttps} onClick={() => setOnlyHttps((prev) => !prev)}>
+                  {onlyHttps ? '仅看 HTTPS ✓' : '仅看 HTTPS'}
+                </Button>
+                {liveSubUrl && (
+                  <Button type="button" onClick={copyLiveSubscription}>
+                    {m3uCopied ? '已复制 M3U' : '复制 M3U'}
+                  </Button>
+                )}
+              </div>
               <div className="tv-live-search-row">
                 <input
                   type="search"
@@ -538,15 +722,6 @@ export function TvPage() {
                 />
                 <Button type="submit" disabled={!!busy}>
                   搜索
-                </Button>
-              </div>
-              <div className="tv-live-relay-row">
-                <Button
-                  type="button"
-                  aria-pressed={onlyHttps}
-                  onClick={() => setOnlyHttps((prev) => !prev)}
-                >
-                  {onlyHttps ? '仅看 HTTPS 直连：已开启' : '仅看 HTTPS 直连'}
                 </Button>
               </div>
             </form>
@@ -576,7 +751,7 @@ export function TvPage() {
                     aria-pressed={onlyFavorites}
                     onClick={() => setOnlyFavorites((prev) => !prev)}
                   >
-                    收藏 ({favorites.length})
+                    ★ 收藏 ({favorites.length})
                   </Button>
                 )}
               </div>
@@ -595,7 +770,11 @@ export function TvPage() {
                   </p>
                 )}
                 {!busy && !items.length && !active.noticeKind && (
-                  <p>{onlyFavorites ? '当前列表里暂无已收藏的频道。' : (active.sections?.[0]?.emptyText || '没有匹配频道，请换分组或关键词。')}</p>
+                  <p>
+                    {onlyFavorites
+                      ? '当前列表里暂无已收藏的频道。'
+                      : active.sections?.[0]?.emptyText || '没有匹配频道，请换分组或关键词。'}
+                  </p>
                 )}
                 <ul className="tv-results tv-live-list">
                   {items.map((item, index) => {
@@ -654,14 +833,60 @@ export function TvPage() {
           </aside>
         </div>
       )}
+      {source && mode === 'vod' && !episodes && vodHistory.length > 0 && (
+        <section className="tv-history-strip" aria-label="继续观看">
+          <span className="tv-history-label">继续观看</span>
+          <div className="tv-history-list">
+            {vodHistory.map((entry) => (
+              <button
+                key={`${entry.site}:${entry.ref}`}
+                type="button"
+                className="tv-history-chip"
+                disabled={!!busy}
+                onClick={() => {
+                  setActiveVodPoster(entry.poster);
+                  void run('episodes', { site: entry.site, ref: entry.ref }, `正在打开 ${entry.title}…`);
+                }}
+              >
+                <strong>{entry.title}</strong>
+                <small>{entry.episodeTitle}</small>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
       {playback && mode === 'vod' && (
-        <SourcePlaybackPlayer key={playback.path} playback={playback} baseUrl={api.baseUrl} api={api} />
+        <SourcePlaybackPlayer
+          key={playback.path}
+          playback={playback}
+          baseUrl={api.baseUrl}
+          api={api}
+          externalProxyUrl={externalProxyUrl}
+          onClose={() => setPlayback(undefined)}
+          onEnded={handleVodEnded}
+          controlsExtra={
+            episodes ? (
+              <Button type="button" aria-pressed={autoNext} onClick={() => setAutoNext((prev) => !prev)}>
+                {autoNext ? '自动连播：开' : '自动连播：关'}
+              </Button>
+            ) : undefined
+          }
+        />
       )}
       {mode === 'vod' && active && (
         <section className="tv-list-section" aria-label="点播结果">
           <header>
             <h2>{episodes ? episodes.title : (active.sections?.[0]?.title ?? '节目')}</h2>
-            {episodes && <Button onClick={() => setEpisodes(undefined)}>返回搜索结果</Button>}
+            {episodes && (
+              <Button
+                onClick={() => {
+                  setEpisodes(undefined);
+                  setPlayback(undefined);
+                }}
+              >
+                返回列表
+              </Button>
+            )}
           </header>
           {active.notice && (
             <p
@@ -674,27 +899,74 @@ export function TvPage() {
           {!busy && !items.length && !active.noticeKind && (
             <p>{active.sections?.[0]?.emptyText || '没有匹配结果，请换片名或来源。'}</p>
           )}
-          <ul className={episodes ? 'tv-episodes' : 'tv-results'}>
-            {items.map((item, index) => {
-              const form = item.forms?.find((f) => ['play', 'episodes', 'live-play'].includes(f.id));
-              return (
-                <li key={String(form?.values?.channel ?? form?.values?.ref ?? index)}>
-                  <button
-                    type="button"
-                    disabled={!!busy || !form}
-                    className="tv-result"
-                    onClick={() => {
-                      if (form) choose(form);
-                    }}
-                  >
-                    <strong>{item.title}</strong>
-                    {item.description && <small>{item.description}</small>}
-                    <span>{form?.submit ?? ''}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          {episodes ? (
+            <>
+              {vodLineGroups.length > 1 && (
+                <div className="tv-line-tabs" role="tablist" aria-label="播放线路">
+                  {vodLineGroups.map((line) => (
+                    <Button
+                      key={line.name}
+                      type="button"
+                      aria-pressed={currentVodLine?.name === line.name}
+                      onClick={() => setSelectedVodLine(line.name)}
+                    >
+                      {line.name} ({line.items.length})
+                    </Button>
+                  ))}
+                </div>
+              )}
+              <ul className="tv-episodes">
+                {vodEpisodeItems.map((item, index) => {
+                  const form = item.forms?.find((f) => ['play', 'episodes'].includes(f.id));
+                  const epKey = `${String(form?.values?.site ?? '')}:${String(form?.values?.ref ?? '')}:${String(form?.values?.episode ?? item.title)}`;
+                  const isCurrent = Boolean(activeEpisodeKey && epKey === activeEpisodeKey);
+                  return (
+                    <li key={String(form?.values?.episode ?? form?.values?.ref ?? index)}>
+                      <button
+                        type="button"
+                        disabled={!!busy || !form}
+                        aria-current={isCurrent ? 'true' : undefined}
+                        className={'tv-result' + (isCurrent ? ' is-active' : '')}
+                        onClick={() => {
+                          if (!form) return;
+                          if (form.id === 'play') playVodEpisode(item, form);
+                          else choose(form);
+                        }}
+                      >
+                        <strong>{item.title}</strong>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          ) : (
+            <ul className="tv-results tv-poster-grid">
+              {items.map((item, index) => {
+                const form = item.forms?.find((f) => ['episodes', 'play'].includes(f.id));
+                return (
+                  <li key={String(form?.values?.ref ?? index)}>
+                    <button
+                      type="button"
+                      disabled={!!busy || !form}
+                      className="tv-poster-card"
+                      onClick={() => {
+                        if (!form) return;
+                        setActiveVodPoster(item.poster);
+                        choose(form);
+                      }}
+                    >
+                      <div className="tv-poster-box">
+                        <PosterThumb poster={item.poster} title={item.title} />
+                        {item.description && <span className="tv-poster-badge">{item.description}</span>}
+                      </div>
+                      <strong className="tv-poster-title">{item.title}</strong>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           <div className="tv-pagination">
             {active.forms
               .filter((f) => f.submit === '下一页' || f.submit === '上一页')

@@ -156,9 +156,9 @@ it('switches video fill modes and toggles web fullscreen cleanly', async () => {
   const video = root.querySelector('video')!;
   expect(video.className).toContain('fit-contain');
   const button = (label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;
-  await act(async () => button('铺满').click());
+  await act(async () => button('画面：适应').click());
   expect(video.className).toContain('fit-cover');
-  await act(async () => button('拉伸').click());
+  await act(async () => button('画面：铺满').click());
   expect(video.className).toContain('fit-fill');
   await act(async () => button('网页全屏').click());
   expect(root.querySelector('.source-video-stage')?.className).toContain('is-web-fullscreen');
@@ -166,7 +166,7 @@ it('switches video fill modes and toggles web fullscreen cleanly', async () => {
   expect(root.querySelector('.source-video-stage')?.className).not.toContain('is-web-fullscreen');
 });
 
-it('presents local player, new tab and explicit server relay choices for HTTP streams on HTTPS pages', async () => {
+it('presents compact HTTP stage with external proxy, app launcher chips and explicit server relay', async () => {
   const relayPath = '/api/v1/sources/relay/' + 'e'.repeat(24) + '/' + 'f'.repeat(24);
   const api = {
     confirmSourceRelay: vi.fn().mockResolvedValue({ path: relayPath }),
@@ -184,14 +184,15 @@ it('presents local player, new tab and explicit server relay choices for HTTP st
           playback={{ title: 'CCTV3', kind: 'hls', path, url: 'http://media.example/cctv3.m3u8' }}
           baseUrl="https://reader.example/reader"
           api={api}
+          externalProxyUrl="https://proxy.example/?url="
         />,
         root,
       ),
     );
     expect(root.querySelector('.source-proto-badge')?.textContent).toBe('HTTP');
-    expect(root.querySelector('.source-http-chooser')?.textContent).toContain('手机 / 本机播放器');
-    expect(root.querySelector('.source-http-chooser')?.textContent).toContain('打开新网页播放');
-    expect(root.querySelector('.source-http-chooser')?.textContent).toContain('通过服务器转发播放');
+    expect(root.querySelector('.source-http-stage')?.textContent).toContain('外部代理播放');
+    expect(root.querySelector('.source-http-stage')?.textContent).toContain('通过服务器转发播放');
+    expect(root.querySelector('.source-http-apps')?.textContent).toContain('VLC');
     expect(api.confirmSourceRelay).not.toHaveBeenCalled();
     expect(root.querySelector('[role="alertdialog"]')).toBeNull();
     const button = (label: string) => [...root.querySelectorAll('button')].find((b) => b.textContent === label)!;

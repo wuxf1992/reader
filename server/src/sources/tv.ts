@@ -18,7 +18,17 @@ const sites = {
 type Site = keyof typeof sites;
 const agent =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36';
-type Card = { id: string; title: string; description?: string };
+type Card = { id: string; title: string; description?: string; poster?: string };
+function safePoster(raw: string, base?: URL): string | undefined {
+  const value = raw.trim();
+  if (!value || value.length > 2048) return undefined;
+  try {
+    const parsed = publicHttpUrl(value, base);
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
 type Episode = { title: string; id: string; video?: string; userlink?: string };
 type Detail = { title: string; episodes: Episode[] };
 type Json = Record<string, any>;
@@ -136,13 +146,16 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       .flatMap((node) => {
         if (nodes(node, 'span').some((el) => content(el).includes('VIP'))) return [];
         const href = nodes(node, 'a', (el) => (el.attribs.href ?? '').includes('/play/'))[0]?.attribs.href;
-        const title = nodes(node, 'img', (el) => hasClass(el, 'object-cover'))[0]?.attribs.alt;
+        const img = nodes(node, 'img', (el) => hasClass(el, 'object-cover'))[0];
+        const title = img?.attribs.alt;
         if (!href || !title) return [];
-        const url = publicHttpUrl(href, new URL(sites.bttwoo.origin));
+        const base = new URL(sites.bttwoo.origin);
+        const url = publicHttpUrl(href, base);
         if (url.origin !== sites.bttwoo.origin || !/^\/play\/[^/]+$/.test(url.pathname) || seen.has(url.pathname))
           return [];
         seen.add(url.pathname);
-        return [{ id: url.pathname, title }];
+        const poster = safePoster(img?.attribs['data-src'] || img?.attribs.src || '', base);
+        return [{ id: url.pathname, title, ...(poster ? { poster } : {}) }];
       })
       .slice(0, 100);
   }
@@ -151,7 +164,16 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       .flatMap((it) => {
         const id = text(it.vodId || it.id),
           title = text(it.vodName || it.title);
-        return id && title ? [{ id, title, description: text(it.vodVersion || it.vodRemarks || it.remarks) }] : [];
+        if (!id || !title) return [];
+        const poster = safePoster(text(it.vodPic || it.pic || it.poster), new URL(sites.wencai.origin));
+        return [
+          {
+            id,
+            title,
+            description: text(it.vodVersion || it.vodRemarks || it.remarks),
+            ...(poster ? { poster } : {}),
+          },
+        ];
       })
       .slice(0, 100);
 
@@ -326,13 +348,17 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       capabilities: [],
       configSchema: {
         type: 'object',
-        properties: { liveUrl: { type: 'string', title: '自定义直播列表地址（M3U / TXT，可留空）' } },
+        properties: {
+          liveUrl: { type: 'string', title: '自定义直播列表地址（M3U / TXT，可留空）' },
+          relayProxyUrl: { type: 'string', title: '外部 HTTPS 转发代理前缀（选填，例如 https://proxy.example/?url=）' },
+        },
       },
       extensions: { pages: [{ id: 'tv', title: 'TV 视频' }] },
     },
     validateConfig(config) {
       const value = object(config);
-      if (Object.keys(value).some((key) => !['liveUrl', 'configUrls'].includes(key))) throw badRequest('未知 TV 配置');
+      if (Object.keys(value).some((key) => !['liveUrl', 'configUrls', 'relayProxyUrl'].includes(key)))
+        throw badRequest('未知 TV 配置');
       if (value.configUrls !== undefined) {
         if (!Array.isArray(value.configUrls) || value.configUrls.length > 32)
           throw badRequest('最多导入 32 个配置地址');
@@ -345,6 +371,12 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       if (value.liveUrl !== undefined && value.liveUrl !== '') {
         if (typeof value.liveUrl !== 'string') throw badRequest('直播列表地址无效');
         publicHttpUrl(value.liveUrl);
+      }
+      if (value.relayProxyUrl !== undefined && value.relayProxyUrl !== '') {
+        if (typeof value.relayProxyUrl !== 'string' || value.relayProxyUrl.length > 512)
+          throw badRequest('外部转发地址无效');
+        const parsed = publicHttpUrl(value.relayProxyUrl);
+        if (parsed.protocol !== 'https:') throw badRequest('外部转发地址必须使用 HTTPS');
       }
     },
     async detail() {
@@ -363,13 +395,18 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       const playable = catalog.rules.filter((rule) => rule.type !== 'unsupported');
       const select = page.tabs![0]!.forms[0]!.fields.find((field) => field.key === 'site')!;
       select.options!.push(...playable.map((rule) => ({ value: rule.id, label: rule.name })));
-      if (catalog.configCount || catalog.errors.length) {
-        page.notice = `已读入 ${catalog.configCount} 份配置：${playable.length} 个已适配规则，${catalog.rules.length - playable.length} 个需进一步适配${catalog.errors.length ? `，${catalog.errors.length} 个配置无法读取` : ''}。规则适配不代表源站始终可用。`;
+      const relayProxyUrl = typeof object(ctx.instance.config).relayProxyUrl === 'string'
+        ? String(object(ctx.instance.config).relayProxyUrl).trim()
+        : '';
+      if (catalog.configCount || catalog.errors.length || relayProxyUrl) {
+        if (catalog.configCount || catalog.errors.length)
+          page.notice = `已读入 ${catalog.configCount} 份配置：${playable.length} 个已适配规则，${catalog.rules.length - playable.length} 个需进一步适配${catalog.errors.length ? `，${catalog.errors.length} 个配置无法读取` : ''}。规则适配不代表源站始终可用。`;
         page.outputs = [
           {
             title: '来源状态',
             format: 'json',
             text: JSON.stringify({
+              relayProxyUrl,
               rules: catalog.rules.map((rule) => ({
                 id: rule.id,
                 name: rule.name,
@@ -438,6 +475,7 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
             items.push({
               title: card.title,
               description: [sites[result.value.site].name, card.description].filter(Boolean).join(' · '),
+              ...(card.poster ? { poster: card.poster } : {}),
               forms: [form('episodes', card.title, { site: result.value.site, ref: card.id }, '查看剧集')],
             });
         });

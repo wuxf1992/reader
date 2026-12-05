@@ -220,6 +220,13 @@ export function createLiveTv(
           }),
         },
       ],
+      outputs: [
+        {
+          title: '直播源订阅',
+          format: 'json',
+          text: JSON.stringify({ name: source.name, url: source.url }),
+        },
+      ],
       notice: `共 ${grouped.length} 个频道（${channels.length} 条线路）${unsupported ? `，已过滤 ${unsupported} 个音频或不支持网页播放的地址` : ''}。频道可用性取决于直播源。`,
     };
     if (page > 1)

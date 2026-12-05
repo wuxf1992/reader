@@ -63,6 +63,7 @@ export async function tvRulePage(
         list: array(list.video).map((v) => ({
           vod_id: text(v.id),
           vod_name: text(v.name),
+          vod_pic: text(v.pic),
           vod_content: text(v.des),
           vod_remarks: text(v.note),
           vod_play_from: array(record(v.dl).dd)
@@ -90,10 +91,18 @@ export async function tvRulePage(
         const ref = text(item.vod_id),
           title = text(item.vod_name);
         if (!ref || !title) return [];
+        let poster: string | undefined;
+        const rawPic = text(item.vod_pic).trim();
+        if (rawPic && rawPic.length <= 2048) {
+          try {
+            poster = publicHttpUrl(rawPic, new URL(rule.origin)).href;
+          } catch {}
+        }
         return [
           {
             title,
             description: [rule.name, text(item.vod_remarks)].filter(Boolean).join(' · '),
+            ...(poster ? { poster } : {}),
             forms: [form('episodes', title, { site: rule.id, ref }, '查看剧集')],
           },
         ];
