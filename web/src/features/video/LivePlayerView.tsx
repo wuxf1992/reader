@@ -1022,12 +1022,13 @@ export function LivePlayerView({
     }
   }
 
-  // Single persistent <video> element; NO silent auto-failover — user controls line selection.
+  // Single persistent <video> element; auto-failover runs ONLY on initial start before any video frame plays.
   useEffect(() => {
     const element = media.current;
     if (!element || !video.url) return;
     let disposed = false;
     let failed = false;
+    let hasPlayed = false;
     let stallTimer: number | undefined;
     let loadingSince = Date.now();
     let prevTime = -1;
@@ -1057,9 +1058,9 @@ export function LivePlayerView({
     const commitFailure = (msg?: string) => {
       if (disposed || failed) return;
       failed = true;
-      // TVBox-style automatic line failover on initial channel open/switch (never overrides explicit manual line picks).
+      // TVBox-style automatic line failover ONLY on initial start before playback succeeds (never yank away an active stream).
       const availLines = linesRefLatest.current;
-      if (!manualLinePickRef.current && availLines.length > 1 && switchToFormRef.current) {
+      if (!hasPlayed && !manualLinePickRef.current && availLines.length > 1 && switchToFormRef.current) {
         if (autoFailoverRef.current.title !== video.title) {
           autoFailoverRef.current = { title: video.title, tried: new Set(), count: 0 };
         }
@@ -1154,7 +1155,14 @@ export function LivePlayerView({
     };
     const armStall = (msg: string, force = false) => {
       window.clearTimeout(stallTimer);
-      if (force || !element.paused) stallTimer = window.setTimeout(() => failure(msg), 12_000);
+      if (force || !element.paused) {
+        stallTimer = window.setTimeout(() => {
+          if (disposed || failed) return;
+          // Never fail a stream that is actively advancing frames (e.g. Safari resumed without re-firing 'playing').
+          if (!element.paused && element.readyState >= 3 && element.currentTime > 0 && frozenTicks < 2) return;
+          failure(msg);
+        }, 12_000);
+      }
     };
     const updateResolution = () => {
       if (disposed) return;
@@ -1182,6 +1190,7 @@ export function LivePlayerView({
       armStall('当前线路缓冲超时，可重试或手动切换线路');
     };
     const onPlaying = () => {
+      hasPlayed = true;
       setLoadingStream(false);
       setStalled(false);
       setWaitSec(0);
@@ -1211,7 +1220,10 @@ export function LivePlayerView({
     const onCanPlay = () => {
       setLoadingStream(false);
       updateResolution();
-      if (!element.paused) window.clearTimeout(stallTimer);
+      if (!element.paused) {
+        if (element.currentTime > 0) hasPlayed = true;
+        window.clearTimeout(stallTimer);
+      }
     };
 
     element.addEventListener('waiting', onWaiting);
@@ -1246,10 +1258,14 @@ export function LivePlayerView({
             setWaitSec(Math.max(1, Math.round((Date.now() - loadingSince) / 1000)));
           }
         } else {
+          if (t > 0) hasPlayed = true;
           prevTime = t;
           frozenTicks = 0;
+          window.clearTimeout(stallTimer);
+          setLoadingStream(false);
           setStalled(false);
           setWaitSec(0);
+          if (t > 0) setLineStatus('playing');
           loadingSince = Date.now();
         }
       }
@@ -1312,7 +1328,9 @@ export function LivePlayerView({
     if (playAttempt && typeof playAttempt.then === 'function') {
       void playAttempt.then(
         () => {
-          if (!disposed) armStall('当前线路连接超时，可重试或手动切换线路');
+          if (!disposed && !hasPlayed && element.readyState < 3) {
+            armStall('当前线路连接超时，可重试或手动切换线路');
+          }
         },
         (err: unknown) => {
           const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
@@ -1461,7 +1479,7 @@ export function LivePlayerView({
         window.clearTimeout(hudTimer.current);
         setHudVisible(false);
       } else {
-        bumpHud(false);
+        openChannelDrawer();
       }
     }, 200);
   }
@@ -1758,10 +1776,6 @@ export function LivePlayerView({
                 </button>
               </>
             )}
-            <span className="live-dock-sep" aria-hidden="true" />
-            <button type="button" className="live-dock-btn" aria-label="切换画面比例" onClick={cycleFit}>
-              <span>{FIT_SHORT[fit]}</span>
-            </button>
           </div>
           <div className="live-dock-island">
             <button
@@ -1783,6 +1797,11 @@ export function LivePlayerView({
             >
               <Icon name="speaker" size={18} />
             </button>
+            <span className="live-dock-sep" aria-hidden="true" />
+            <button type="button" className="live-dock-btn" aria-label="切换画面比例" onClick={cycleFit}>
+              <span>{FIT_SHORT[fit]}</span>
+            </button>
+            <span className="live-dock-sep" aria-hidden="true" />
             <button
               type="button"
               className="live-dock-icon"
@@ -1818,6 +1837,19 @@ export function LivePlayerView({
           onTouchEnd={endSheetDrag}
         >
           <div className="live-sheet-grip" aria-hidden="true" />
+          <div className="live-sheet-tabs" role="tablist" aria-label="播放器菜单">
+            <button type="button" role="tab" aria-selected="true" className="is-active" onClick={openChannelDrawer}>
+              频道
+            </button>
+            {lines.length > 0 && (
+              <button type="button" role="tab" aria-selected="false" onClick={openLinesSheet}>
+                线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
+              </button>
+            )}
+            <button type="button" role="tab" aria-selected="false" onClick={openMoreSheet}>
+              画面与设置
+            </button>
+          </div>
           <div className="live-drawer-top">
             {sourceOptions.length > 0 ? (
               <div className="live-drawer-source">
@@ -1984,6 +2016,17 @@ export function LivePlayerView({
           onTouchEnd={endSheetDrag}
         >
           <div className="live-sheet-grip" aria-hidden="true" />
+          <div className="live-sheet-tabs" role="tablist" aria-label="播放器菜单">
+            <button type="button" role="tab" aria-selected="false" onClick={openChannelDrawer}>
+              频道
+            </button>
+            <button type="button" role="tab" aria-selected="true" className="is-active" onClick={openLinesSheet}>
+              线路 {Math.max(1, currentLineIdx + 1)}/{Math.max(1, lines.length)}
+            </button>
+            <button type="button" role="tab" aria-selected="false" onClick={openMoreSheet}>
+              画面与设置
+            </button>
+          </div>
           <div className="live-drawer-top">
             <div className="live-lines-head-meta">
               <strong>切换线路</strong>
@@ -2098,6 +2141,19 @@ export function LivePlayerView({
           onTouchEnd={endSheetDrag}
         >
           <div className="live-sheet-grip" aria-hidden="true" />
+          <div className="live-sheet-tabs" role="tablist" aria-label="播放器菜单">
+            <button type="button" role="tab" aria-selected="false" onClick={openChannelDrawer}>
+              频道
+            </button>
+            {lines.length > 0 && (
+              <button type="button" role="tab" aria-selected="false" onClick={openLinesSheet}>
+                线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
+              </button>
+            )}
+            <button type="button" role="tab" aria-selected="true" className="is-active" onClick={openMoreSheet}>
+              画面与设置
+            </button>
+          </div>
           <div className="live-drawer-top">
             <strong className="live-drawer-heading">画面与播放</strong>
             <button type="button" className="live-close-btn" aria-label="关闭" onClick={() => setMoreOpen(false)}>
@@ -2171,6 +2227,43 @@ export function LivePlayerView({
           <div className="live-more-section">
             <span className="live-more-label">播放控制</span>
             <div className="live-action-row">
+              <button type="button" onClick={() => togglePlayPause(false)}>
+                <Icon name={paused ? 'play' : 'pause'} size={16} />
+                <span>{paused ? '播放' : '暂停'}</span>
+              </button>
+              <button
+                type="button"
+                className={muted ? 'is-active' : undefined}
+                onClick={() => {
+                  haptic();
+                  setMuted((m) => !m);
+                }}
+              >
+                <Icon name="speaker" size={16} />
+                <span>{muted ? '已静音' : '静音'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  haptic();
+                  setMoreOpen(false);
+                  setLocked(true);
+                  showLockButtonBriefly();
+                }}
+              >
+                <Icon name="unlock" size={16} />
+                <span>锁屏</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  enterFullscreen();
+                }}
+              >
+                <Icon name="fullscreen" size={16} />
+                <span>全屏</span>
+              </button>
               <button
                 type="button"
                 className={alwaysShowStats ? 'is-active' : undefined}

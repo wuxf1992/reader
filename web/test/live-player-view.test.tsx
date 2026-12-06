@@ -363,3 +363,32 @@ it('shows quality selector, displays buffer and real speed together without fake
   await act(async () => q1080.click());
   expect(setQuality).toHaveBeenCalledWith(1);
 });
+
+it('never silently auto-fails over to another line once video has already started playing', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  let failStream: ((msg?: string) => void) | undefined;
+  vi.mocked(playSourceVideo).mockImplementation((_video, _url, _kind, _live, failed) => {
+    failStream = failed;
+    return () => {};
+  });
+  const client = {
+    base: 'https://reader.test/reader',
+    initial: baseWorkspace.playback,
+    initialVideo: () => ({ title: 'CCTV1', url: 'http://cdn.test/1.m3u8', kind: 'hls' as const, mode: 'live' as const, key: 's:CCTV1' }),
+    load: vi.fn(async () => baseWorkspace),
+    action: vi.fn(async () => baseWorkspace),
+  } as unknown as SourcePlayerClient;
+
+  act(() => render(<LivePlayerView client={client} />, root));
+  await vi.waitFor(() => expect(root.textContent).toContain('线路 1/2'));
+  const video = root.querySelector('video')!;
+  await act(async () => {
+    video.dispatchEvent(new Event('playing'));
+  });
+  await act(async () => {
+    failStream?.('短暂中断');
+  });
+  // Must stay on line 1 (no silent jump to 2.m3u8) and surface the error card instead.
+  expect(window.location.hash).toContain('1.m3u8');
+  expect(root.querySelector('.live-error-card')).not.toBeNull();
+});
