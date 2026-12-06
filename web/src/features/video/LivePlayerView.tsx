@@ -224,14 +224,8 @@ const sameChannel = (video: Video | undefined, item: VideoItem) => Boolean(video
 const isLandscapeSheet = () =>
   typeof window !== 'undefined' && (window.innerWidth >= 721 || window.innerWidth > window.innerHeight);
 
-/** Cinema dark-glass live TV player with vsync rAF gestures, drag-to-dismiss sheets, and live telemetry. */
-export function LivePlayerView({
-  client,
-  onSwitchToVod,
-}: {
-  client: SourcePlayerClient;
-  onSwitchToVod?: () => void;
-}) {
+/** Live TV overlays share one full-size video surface; VOD keeps its own controls. */
+export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayerClient; onSwitchToVod?: () => void }) {
   const [video, setVideo] = useState<Video>(() => client.initialVideo());
   const [workspace, setWorkspace] = useState<Workspace>();
   const [items, setItems] = useState<VideoItem[]>([]);
@@ -253,13 +247,12 @@ export function LivePlayerView({
   const [waitSec, setWaitSec] = useState(0);
   const [stalled, setStalled] = useState(false);
   const [lineLatencies, setLineLatencies] = useState<Record<string, LineProbe>>({});
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(true);
   const [linesOpen, setLinesOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [hudVisible, setHudVisible] = useState(true);
+  const [hudVisible, setHudVisible] = useState(false);
   const [locked, setLocked] = useState(false);
   const [lockHint, setLockHint] = useState(false);
-  const [pulseIcon, setPulseIcon] = useState<'play' | 'pause' | null>(null);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
   const [fit, setFit] = useState<VideoFit>(readFit);
@@ -297,25 +290,24 @@ export function LivePlayerView({
   const demotedRef = useRef<string[]>([]);
   const activeChannelIdRef = useRef('');
   const switchToFormRef = useRef<
-    ((
-      entry: ExtensionForm,
-      opts: {
-        title: string;
-        switchKind: 'line' | 'channel';
-        lineNum?: number;
-        prefer?: boolean;
-        demote?: string;
-        demoteTitle?: string;
-        autoFailover?: boolean;
-      },
-    ) => void) | null
+    | ((
+        entry: ExtensionForm,
+        opts: {
+          title: string;
+          switchKind: 'line' | 'channel';
+          lineNum?: number;
+          prefer?: boolean;
+          demote?: string;
+          demoteTitle?: string;
+          autoFailover?: boolean;
+        },
+      ) => void)
+    | null
   >(null);
   const hudTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
   const lockTimer = useRef<number | undefined>(undefined);
-  const pulseTimer = useRef<number | undefined>(undefined);
   const searchTimer = useRef<number | undefined>(undefined);
-  const tapTimer = useRef<number | undefined>(undefined);
   const rafId = useRef<number | undefined>(undefined);
   const lastStatAt = useRef(0);
   const lastPerfIdx = useRef(0);
@@ -353,12 +345,6 @@ export function LivePlayerView({
     noticeTimer.current = window.setTimeout(() => setNotice(''), tone === 'success' ? 2800 : 2400);
   }, []);
 
-  const triggerPulse = useCallback((icon: 'play' | 'pause') => {
-    setPulseIcon(icon);
-    window.clearTimeout(pulseTimer.current);
-    pulseTimer.current = window.setTimeout(() => setPulseIcon(null), 520);
-  }, []);
-
   const bumpHud = useCallback((keepOpen = false) => {
     setHudVisible(true);
     window.clearTimeout(hudTimer.current);
@@ -371,22 +357,15 @@ export function LivePlayerView({
     if (anySheetOpen || locked) {
       window.clearTimeout(hudTimer.current);
       setHudVisible(false);
-    } else if (error || paused || autoplayBlocked) {
-      window.clearTimeout(hudTimer.current);
-      setHudVisible(true);
-    } else {
-      bumpHud(false);
     }
-  }, [anySheetOpen, locked, error, paused, autoplayBlocked, bumpHud]);
+  }, [anySheetOpen, locked]);
 
   useEffect(
     () => () => {
       window.clearTimeout(hudTimer.current);
       window.clearTimeout(noticeTimer.current);
       window.clearTimeout(lockTimer.current);
-      window.clearTimeout(pulseTimer.current);
       window.clearTimeout(searchTimer.current);
-      window.clearTimeout(tapTimer.current);
       if (rafId.current) window.cancelAnimationFrame(rafId.current);
       probeAbort.current?.abort();
       prefetchAbort.current?.abort();
@@ -427,12 +406,14 @@ export function LivePlayerView({
       }
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [drawerOpen]);
+  }, [drawerOpen, items]);
 
   const liveForm = workspace?.page.tabs?.find((t) => t.id === 'live')?.forms?.[0] ?? workspace?.page.forms?.[0];
   const sourceOptions = liveForm?.fields.find((f) => f.key === 'source')?.options ?? [];
   const groupOptions = liveForm?.fields.find((f) => f.key === 'group')?.options ?? [];
-  const activeSource = String(workspace?.values?.source ?? liveForm?.values?.source ?? sourceOptions[0]?.value ?? 'iptv');
+  const activeSource = String(
+    workspace?.values?.source ?? liveForm?.values?.source ?? sourceOptions[0]?.value ?? 'iptv',
+  );
   const activeGroup = String(workspace?.values?.group ?? liveForm?.values?.group ?? '');
   const pager = useMemo(
     () =>
@@ -451,10 +432,7 @@ export function LivePlayerView({
     () => findChannelItem([queueItems, items], video, activeChannelId),
     [queueItems, items, video, activeChannelId],
   );
-  const lines = useMemo(
-    () => currentChannel?.forms?.filter((f) => f.id === 'live-play') ?? [],
-    [currentChannel],
-  );
+  const lines = useMemo(() => currentChannel?.forms?.filter((f) => f.id === 'live-play') ?? [], [currentChannel]);
   const currentLineIdx = useMemo(() => {
     if (!lines.length) return -1;
     if (activeChannelId) {
@@ -671,7 +649,10 @@ export function LivePlayerView({
     const targets = groupOptions
       .filter((opt) => opt.value !== activeGroup)
       .slice(0, 5)
-      .map((opt) => ({ key: `${activeSource}|${opt.value}`, values: { source: activeSource, group: opt.value, limit: 200, page: 1 } }));
+      .map((opt) => ({
+        key: `${activeSource}|${opt.value}`,
+        values: { source: activeSource, group: opt.value, limit: 200, page: 1 },
+      }));
     if (!targets.length) return;
     const abort = new AbortController();
     prefetchAbort.current?.abort();
@@ -728,7 +709,8 @@ export function LivePlayerView({
         ...(opts.demote ? { demote: opts.demote, demoteTitle: opts.demoteTitle ?? opts.title } : {}),
       };
       const targetChannelId = String(baseValues.channel ?? '');
-      const probeUrl = typeof baseValues.probe === 'string' && /^https?:\/\//i.test(baseValues.probe) ? baseValues.probe : '';
+      const probeUrl =
+        typeof baseValues.probe === 'string' && /^https?:\/\//i.test(baseValues.probe) ? baseValues.probe : '';
       const label = opts.switchKind === 'line' && opts.lineNum ? `线路 ${opts.lineNum}` : opts.title;
 
       pendingSwitchRef.current = { kind: opts.switchKind, label, startedAt: Date.now() };
@@ -767,7 +749,9 @@ export function LivePlayerView({
     (item: VideoItem): ExtensionForm | undefined => {
       const channelLines = item.forms?.filter((f) => f.id === 'live-play') ?? [];
       const prefId = preferredMap[item.title];
-      return (prefId ? channelLines.find((f) => String(f.values?.channel ?? '') === prefId) : undefined) ?? channelLines[0];
+      return (
+        (prefId ? channelLines.find((f) => String(f.values?.channel ?? '') === prefId) : undefined) ?? channelLines[0]
+      );
     },
     [preferredMap],
   );
@@ -862,7 +846,10 @@ export function LivePlayerView({
         setDemoted((prev) => prev.filter((id) => id !== lineId));
         flashNotice('已取消标错');
         void runAction(
-          { id: 'live-pref', values: { op: 'undemote', title: video.title, channel: lineId, source: activeSource, group: activeGroup } },
+          {
+            id: 'live-pref',
+            values: { op: 'undemote', title: video.title, channel: lineId, source: activeSource, group: activeGroup },
+          },
           { switchStream: false },
         );
         return;
@@ -890,7 +877,10 @@ export function LivePlayerView({
       }
       flashNotice('已标错并沉底');
       void runAction(
-        { id: 'live-pref', values: { op: 'demote', title: video.title, channel: lineId, source: activeSource, group: activeGroup } },
+        {
+          id: 'live-pref',
+          values: { op: 'demote', title: video.title, channel: lineId, source: activeSource, group: activeGroup },
+        },
         { switchStream: false },
       );
     },
@@ -922,23 +912,6 @@ export function LivePlayerView({
       );
     },
     [activeSource, activeGroup, onlyFavorites, favKey, runAction],
-  );
-
-  const togglePlayPause = useCallback(
-    (withPulse = false) => {
-      const el = media.current;
-      if (!el) return;
-      haptic();
-      if (el.paused) {
-        setAutoplayBlocked(false);
-        if (withPulse) triggerPulse('play');
-        void el.play().catch(() => setAutoplayBlocked(true));
-      } else {
-        if (withPulse) triggerPulse('pause');
-        el.pause();
-      }
-    },
-    [triggerPulse],
   );
 
   const chooseFit = useCallback(
@@ -1064,12 +1037,19 @@ export function LivePlayerView({
         if (autoFailoverRef.current.title !== video.title) {
           autoFailoverRef.current = { title: video.title, tried: new Set(), count: 0 };
         }
-        const curId = activeChannelIdRef.current || String(availLines[Math.max(0, currentLineRef.current.num - 1)]?.values?.channel ?? '');
+        const curId =
+          activeChannelIdRef.current ||
+          String(availLines[Math.max(0, currentLineRef.current.num - 1)]?.values?.channel ?? '');
         if (curId) autoFailoverRef.current.tried.add(curId);
         if (autoFailoverRef.current.count < 3) {
           const nextIdx = availLines.findIndex((entry) => {
             const id = String(entry.values?.channel ?? '');
-            return id && !autoFailoverRef.current.tried.has(id) && !demotedRef.current.includes(id) && !/标错/.test(entry.submit);
+            return (
+              id &&
+              !autoFailoverRef.current.tried.has(id) &&
+              !demotedRef.current.includes(id) &&
+              !/标错/.test(entry.submit)
+            );
           });
           if (nextIdx >= 0) {
             const target = availLines[nextIdx]!;
@@ -1362,7 +1342,8 @@ export function LivePlayerView({
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if ((event.target as HTMLElement).closest('input,textarea,select,[contenteditable]')) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (event.key !== 'Escape' && target?.closest('input,textarea,select,button,a,[contenteditable]')) return;
       if (event.key === 'Escape') {
         if (moreOpen) setMoreOpen(false);
         else if (linesOpen) setLinesOpen(false);
@@ -1375,7 +1356,10 @@ export function LivePlayerView({
         setDrawerOpen((v) => !v);
       } else if (event.key === ' ') {
         event.preventDefault();
-        togglePlayPause(true);
+        setDrawerOpen(false);
+        setLinesOpen(false);
+        setMoreOpen(false);
+        bumpHud();
       } else if (event.key === 'ArrowUp' && !anySheetOpen) {
         event.preventDefault();
         stepChannel(-1);
@@ -1392,24 +1376,17 @@ export function LivePlayerView({
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [anySheetOpen, drawerOpen, linesOpen, moreOpen, stepChannel, stepLine, togglePlayPause]);
-
-  function cycleFit() {
-    const next = FIT_ORDER[(FIT_ORDER.indexOf(fit) + 1) % FIT_ORDER.length]!;
-    chooseFit(next);
-  }
+  }, [anySheetOpen, drawerOpen, linesOpen, moreOpen, stepChannel, stepLine, bumpHud]);
 
   function enterFullscreen() {
     haptic();
-    const el = media.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
-    } else if (/iPhone|iPod/.test(navigator.userAgent) && el?.webkitEnterFullscreen) {
-      el.webkitEnterFullscreen();
+    } else if (root.current?.requestFullscreen) {
+      void root.current.requestFullscreen().catch(() => flashNotice('当前使用网页全屏，可横置设备观看'));
     } else {
-      void root.current?.requestFullscreen?.().catch(() => {
-        if (el?.webkitEnterFullscreen) el.webkitEnterFullscreen();
-      });
+      // Native video fullscreen drops the channel overlays on iPhone.
+      flashNotice('当前使用网页全屏，可横置设备观看');
     }
   }
 
@@ -1450,7 +1427,7 @@ export function LivePlayerView({
     lockTimer.current = window.setTimeout(() => setLockHint(false), 2600);
   }
 
-  function onStageClick() {
+  function onStageClick(event: React.MouseEvent<HTMLDivElement>) {
     if (locked) {
       showLockButtonBriefly();
       return;
@@ -1467,21 +1444,14 @@ export function LivePlayerView({
       setDrawerOpen(false);
       return;
     }
-    if (tapTimer.current) {
-      window.clearTimeout(tapTimer.current);
-      tapTimer.current = undefined;
-      togglePlayPause(true);
-      return;
-    }
-    tapTimer.current = window.setTimeout(() => {
-      tapTimer.current = undefined;
-      if (hudVisible) {
-        window.clearTimeout(hudTimer.current);
-        setHudVisible(false);
-      } else {
-        openChannelDrawer();
-      }
-    }, 200);
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - bounds.left) / (bounds.width || window.innerWidth);
+    if (x < 0.4) openChannelDrawer();
+    else if (x > 0.6) openMoreSheet();
+    else if (hudVisible) {
+      window.clearTimeout(hudTimer.current);
+      setHudVisible(false);
+    } else bumpHud();
   }
 
   function onCanvasTouchStart(event: React.TouchEvent<HTMLDivElement>) {
@@ -1563,12 +1533,7 @@ export function LivePlayerView({
         : '正在缓冲';
   const loadingText = busy
     ? busy
-    : [
-        connectingLabel,
-        bufferText,
-        speedText,
-        !bufferText && !speedText && waitSec > 0 ? `${waitSec}s` : '',
-      ]
+    : [connectingLabel, bufferText, speedText, !bufferText && !speedText && waitSec > 0 ? `${waitSec}s` : '']
         .filter(Boolean)
         .join(' · ');
 
@@ -1599,12 +1564,6 @@ export function LivePlayerView({
             muted={muted}
           />
         </div>
-
-        {pulseIcon && (
-          <div className="live-pulse-badge" aria-hidden="true">
-            <Icon name={pulseIcon} size={24} filled />
-          </div>
-        )}
 
         {alwaysShowStats && !hudVisible && !anySheetOpen && !error && !autoplayBlocked && telemetryParts.length > 0 && (
           <div className="live-stats-pin" role="status">
@@ -1694,6 +1653,7 @@ export function LivePlayerView({
       {/* Minimal Floating Top Glass HUD */}
       <header
         className="live-hud-top"
+        inert={!hudVisible || anySheetOpen || locked}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
       >
@@ -1712,43 +1672,6 @@ export function LivePlayerView({
               {telemetryParts.length > 0 && <span className="live-telemetry">{telemetryParts.join(' · ')}</span>}
             </div>
           </div>
-          <div className="live-dock-island">
-            <button
-              type="button"
-              className={'live-dock-icon' + (muted ? ' is-active' : '')}
-              aria-label={muted ? '取消静音' : '静音'}
-              onClick={() => {
-                haptic();
-                setMuted((m) => !m);
-              }}
-            >
-              <Icon name="speaker" size={18} />
-            </button>
-            <span className="live-dock-sep" aria-hidden="true" />
-            <button type="button" className="live-dock-btn" aria-label="切换画面比例" onClick={cycleFit}>
-              <span>{FIT_SHORT[fit]}</span>
-            </button>
-            <span className="live-dock-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className={'live-dock-icon' + (isFav ? ' is-active' : '')}
-              aria-label={isFav ? '取消收藏' : '收藏频道'}
-              aria-pressed={isFav}
-              onClick={() => toggleFavorite(video.title)}
-            >
-              <Icon name="star" size={18} filled={isFav} />
-            </button>
-            <span className="live-dock-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className="live-dock-icon"
-              aria-label="更多选项"
-              aria-expanded={moreOpen}
-              onClick={openMoreSheet}
-            >
-              <Icon name="more" size={18} />
-            </button>
-          </div>
         </div>
       </header>
 
@@ -1756,6 +1679,7 @@ export function LivePlayerView({
       <button
         type="button"
         className="live-side-lock"
+        inert={!hudVisible || anySheetOpen || locked}
         aria-label="锁定屏幕"
         onClick={(e) => {
           e.stopPropagation();
@@ -1771,6 +1695,7 @@ export function LivePlayerView({
       {/* Suspended Floating Glass Dock */}
       <footer
         className="live-hud-bottom"
+        inert={!hudVisible || anySheetOpen || locked}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
       >
@@ -1810,13 +1735,9 @@ export function LivePlayerView({
             )}
           </div>
           <div className="live-dock-island">
-            <button
-              type="button"
-              className="live-dock-icon"
-              aria-label={paused ? '播放' : '暂停'}
-              onClick={() => togglePlayPause(false)}
-            >
-              <Icon name={paused ? 'play' : 'pause'} size={18} />
+            <button type="button" className="live-dock-btn" aria-label="更多选项" onClick={openMoreSheet}>
+              <Icon name="settings" size={18} />
+              <span>设置</span>
             </button>
             <span className="live-dock-sep" aria-hidden="true" />
             <button type="button" className="live-dock-icon" aria-label="全屏" onClick={enterFullscreen}>
@@ -1830,6 +1751,7 @@ export function LivePlayerView({
       <aside
         ref={drawerRef}
         className="live-drawer"
+        inert={!drawerOpen}
         aria-label="频道菜单"
         aria-hidden={!drawerOpen}
         onClick={(e) => e.stopPropagation()}
@@ -1842,19 +1764,6 @@ export function LivePlayerView({
           onTouchEnd={endSheetDrag}
         >
           <div className="live-sheet-grip" aria-hidden="true" />
-          <div className="live-sheet-tabs" role="tablist" aria-label="播放器菜单">
-            <button type="button" role="tab" aria-selected="true" className="is-active" onClick={openChannelDrawer}>
-              频道
-            </button>
-            {lines.length > 0 && (
-              <button type="button" role="tab" aria-selected="false" onClick={openLinesSheet}>
-                线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
-              </button>
-            )}
-            <button type="button" role="tab" aria-selected="false" onClick={openMoreSheet}>
-              画面与设置
-            </button>
-          </div>
           <div className="live-drawer-top">
             {sourceOptions.length > 0 ? (
               <div className="live-drawer-source">
@@ -1951,7 +1860,6 @@ export function LivePlayerView({
                         if (target) {
                           haptic();
                           switchToForm(target, { title: item.title, switchKind: 'channel' });
-                          setDrawerOpen(false);
                         }
                       }}
                     >
@@ -1993,7 +1901,10 @@ export function LivePlayerView({
                     type="button"
                     disabled={Boolean(busy)}
                     onClick={() =>
-                      void runAction({ id: entry.id, values: { ...(entry.values ?? {}), limit: 200 } }, { switchStream: false })
+                      void runAction(
+                        { id: entry.id, values: { ...(entry.values ?? {}), limit: 200 } },
+                        { switchStream: false },
+                      )
                     }
                   >
                     {entry.submit}
@@ -2003,12 +1914,42 @@ export function LivePlayerView({
             )}
           </div>
         </div>
+        <div className="live-menu-feedback" role="status">
+          {autoplayBlocked && !error ? (
+            <button type="button" className="live-play-prompt" onClick={startFromPrompt}>
+              <Icon name="play" size={18} filled />
+              <span>点击播放 {video.title}</span>
+            </button>
+          ) : error ? (
+            <span role="alert">{error}</span>
+          ) : (
+            <span>
+              {video.title} · {lineStatus === 'playing' ? '播放中' : loadingText}
+            </span>
+          )}
+        </div>
+        <div className="live-menu-actions">
+          {lines.length > 0 && (
+            <button type="button" onClick={openLinesSheet}>
+              线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
+            </button>
+          )}
+          <button type="button" aria-label="直播设置" onClick={openMoreSheet}>
+            <Icon name="settings" size={18} />
+            <span>设置</span>
+          </button>
+          <button type="button" aria-label="直播全屏" onClick={enterFullscreen}>
+            <Icon name="fullscreen" size={18} />
+            <span>全屏</span>
+          </button>
+        </div>
       </aside>
 
       {/* Manual Line Selector Sheet with Live Latency Probing & Drag-to-Dismiss */}
       <aside
         ref={linesRef}
         className="live-lines-sheet"
+        inert={!linesOpen}
         aria-label="切换线路"
         aria-hidden={!linesOpen}
         onClick={(e) => e.stopPropagation()}
@@ -2021,18 +1962,10 @@ export function LivePlayerView({
           onTouchEnd={endSheetDrag}
         >
           <div className="live-sheet-grip" aria-hidden="true" />
-          <div className="live-sheet-tabs" role="tablist" aria-label="播放器菜单">
-            <button type="button" role="tab" aria-selected="false" onClick={openChannelDrawer}>
-              频道
-            </button>
-            <button type="button" role="tab" aria-selected="true" className="is-active" onClick={openLinesSheet}>
-              线路 {Math.max(1, currentLineIdx + 1)}/{Math.max(1, lines.length)}
-            </button>
-            <button type="button" role="tab" aria-selected="false" onClick={openMoreSheet}>
-              画面与设置
-            </button>
-          </div>
           <div className="live-drawer-top">
+            <button type="button" className="live-close-btn" aria-label="返回选台" onClick={openChannelDrawer}>
+              <Icon name="chevron-left" size={18} />
+            </button>
             <div className="live-lines-head-meta">
               <strong>切换线路</strong>
               <span>{video.title}</span>
@@ -2134,6 +2067,7 @@ export function LivePlayerView({
       <aside
         ref={moreRef}
         className="live-more-sheet"
+        inert={!moreOpen}
         aria-label="更多操作"
         aria-hidden={!moreOpen}
         onClick={(e) => e.stopPropagation()}
@@ -2146,20 +2080,10 @@ export function LivePlayerView({
           onTouchEnd={endSheetDrag}
         >
           <div className="live-sheet-grip" aria-hidden="true" />
-          <div className="live-sheet-tabs" role="tablist" aria-label="播放器菜单">
-            <button type="button" role="tab" aria-selected="false" onClick={openChannelDrawer}>
-              频道
-            </button>
-            {lines.length > 0 && (
-              <button type="button" role="tab" aria-selected="false" onClick={openLinesSheet}>
-                线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
-              </button>
-            )}
-            <button type="button" role="tab" aria-selected="true" className="is-active" onClick={openMoreSheet}>
-              画面与设置
-            </button>
-          </div>
           <div className="live-drawer-top">
+            <button type="button" className="live-close-btn" aria-label="返回选台" onClick={openChannelDrawer}>
+              <Icon name="chevron-left" size={18} />
+            </button>
             <strong className="live-drawer-heading">画面与播放</strong>
             <button type="button" className="live-close-btn" aria-label="关闭" onClick={() => setMoreOpen(false)}>
               <Icon name="close" size={18} />
@@ -2168,9 +2092,7 @@ export function LivePlayerView({
         </div>
         <div className="live-more-body">
           <div className="live-more-section">
-            <span className="live-more-label">
-              清晰度{resolution ? `（当前 ${resolution}）` : ''}
-            </span>
+            <span className="live-more-label">清晰度{resolution ? `（当前 ${resolution}）` : ''}</span>
             {mediaTracks && mediaTracks.qualities.length > 0 ? (
               <div className="live-action-row" role="group" aria-label="清晰度选择">
                 <button
@@ -2232,9 +2154,9 @@ export function LivePlayerView({
           <div className="live-more-section">
             <span className="live-more-label">播放控制</span>
             <div className="live-action-row">
-              <button type="button" onClick={() => togglePlayPause(false)}>
-                <Icon name={paused ? 'play' : 'pause'} size={16} />
-                <span>{paused ? '播放' : '暂停'}</span>
+              <button type="button" aria-pressed={isFav} onClick={() => toggleFavorite(video.title)}>
+                <Icon name="star" size={16} filled={isFav} />
+                <span>{isFav ? '取消收藏' : '收藏频道'}</span>
               </button>
               <button
                 type="button"
@@ -2360,8 +2282,7 @@ export function LivePlayerView({
       {notice && (
         <p
           className={
-            'live-toast' +
-            (noticeTone === 'success' ? ' is-success' : noticeTone === 'error' ? ' is-error' : '')
+            'live-toast' + (noticeTone === 'success' ? ' is-success' : noticeTone === 'error' ? ' is-error' : '')
           }
           role="status"
         >
