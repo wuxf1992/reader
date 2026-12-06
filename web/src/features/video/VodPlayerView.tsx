@@ -701,6 +701,15 @@ export function VodPlayerView({
                     >
                       重试播放
                     </button>
+                    {!library && (
+                      <>
+                        <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
+                        <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
+                        <a href={video.url} target="_blank" rel="noopener noreferrer">
+                          源地址
+                        </a>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

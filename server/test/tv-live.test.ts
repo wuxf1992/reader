@@ -249,3 +249,52 @@ test('live TV splits TXT multi-URL lines, skips test videos, deduplicates varian
   assert.equal(cctv1.forms![1]!.values!.probe, 'http://8.8.8.8:8080/live/cctv1.m3u8');
   assert.match(cctv1.forms![2]!.submit, /标错/);
 });
+
+test('TVBox catalog preserves live UA, searchable flag, and type:1 JSON parses for parse:1 VOD rules', async () => {
+  const load = createTvCatalog(async (url) => ({
+    url,
+    response: message(
+      JSON.stringify({
+        sites: [
+          { key: 'a', name: 'CMS', type: 1, api: 'https://api.example.test/vod', searchable: 0 },
+        ],
+        lives: [{ name: '综合', url: 'http://8.8.8.8/iptv.php', ua: 'bingcha/1.1' }],
+        parses: [
+          { name: 'web', type: 0, url: 'https://web.example.test/?url=' },
+          { name: 'json', type: 1, url: 'https://jx.example.test/api?url=' },
+        ],
+      }),
+    ),
+  }));
+  const catalog = await load(['https://list.example.test/tv.json'], ctx.signal);
+  assert.equal(catalog.rules[0]!.searchable, false);
+  assert.equal(catalog.lives[0]!.ua, 'bingcha/1.1');
+  assert.equal(catalog.parses?.length, 1);
+  assert.equal(catalog.parses?.[0]!.url, 'https://jx.example.test/api?url=');
+
+  const rule: TvRule = { id: 'rule-jx', name: 'JX', type: 'drpy', origin: 'https://source.example.test' };
+  const run = async (_ctx: SourceContext, _rule: TvRule, method: string) =>
+    method === 'play'
+      ? { parse: 1, url: 'https://v.example.test/watch/1' }
+      : { list: [{ vod_name: '测试剧', vod_play_from: '官源', vod_play_url: '第1集$ep1' }] };
+  const resolved = await tvRulePage(
+    ctx,
+    rule,
+    'play',
+    { ref: '1', episode: 0 },
+    run,
+    catalog.parses,
+    async (url) => ({
+      url,
+      response: Object.assign(
+        Readable.from([JSON.stringify({ code: 200, url: 'https://cdn.example.test/resolved.m3u8' })]),
+        { statusCode: 200, headers: { 'content-type': 'application/json' } },
+      ) as IncomingMessage,
+    }),
+  );
+  assert.equal(resolved.playback?.url, 'https://cdn.example.test/resolved.m3u8');
+  assert.equal(
+    parseLiveList('卫视,#genre#\n湖南卫视,http://satellitepull.cnr.cn/live/wx32hunws/playlist.m3u8\n', new URL('https://a.test/')).channels.length,
+    0,
+  );
+});

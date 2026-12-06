@@ -4,7 +4,7 @@ import type { ExtensionPage, ExtensionForm } from '../sources/extensions.ts';
 import { badRequest } from '../lib/errors.ts';
 import { openPublicHttp, publicHttpUrl, readPublicText } from '../sources/public-http.ts';
 import { runTvRule } from './runtime.ts';
-import { record, type TvRule, type TvObject } from './config.ts';
+import { record, type TvRule, type TvObject, type TvParse } from './config.ts';
 const array = (v: unknown): TvObject[] =>
   Array.isArray(v) ? v.map(record) : v && typeof v === 'object' ? [record(v)] : [];
 const text = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
@@ -16,12 +16,58 @@ const form = (id: string, title: string, values: Record<string, unknown>, submit
   fields: [],
 });
 
+/** Resolve a TVBox parse:1 URL through imported type:1 JSON parsers (metadata-only, zero media bytes). */
+async function resolveViaJsonParses(
+  rawUrl: string,
+  parses: TvParse[],
+  signal: AbortSignal,
+  open = openPublicHttp,
+): Promise<{ url: URL; headers: Record<string, string> } | undefined> {
+  if (!parses.length) return undefined;
+  const attempts = parses.slice(0, 4).map(async (parser) => {
+    const endpoint = publicHttpUrl(parser.url + encodeURIComponent(rawUrl));
+    const { response } = await open(
+      endpoint,
+      { 'User-Agent': 'okhttp/4.12.0', 'accept-encoding': 'gzip, deflate' },
+      AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+    );
+    const mime = String(response.headers['content-type'] ?? '');
+    if (response.statusCode !== 200 || /^(?:video|audio)\//i.test(mime) || /mpegurl|octet-stream/i.test(mime)) {
+      response.destroy();
+      throw Error('parser_unavailable');
+    }
+    const body = await readPublicText(response, 256 * 1024);
+    const doc = record(JSON.parse(body));
+    const resolved = text(doc.url || record(doc.data).url).trim();
+    if (!resolved) throw Error('parser_empty');
+    const url = publicHttpUrl(resolved);
+    const headers: Record<string, string> = {};
+    for (const [key, value] of Object.entries(record(doc.header || doc.headers || record(doc.data).header))) {
+      if (
+        ['user-agent', 'referer', 'origin'].includes(key.toLowerCase()) &&
+        typeof value === 'string' &&
+        value.length <= 2048 &&
+        !/[\r\n\0]/.test(value)
+      )
+        headers[key] = value;
+    }
+    return { url, headers };
+  });
+  try {
+    return await Promise.any(attempts);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function tvRulePage(
   ctx: SourceContext,
   rule: TvRule,
   action: string,
   values: Record<string, unknown>,
   runRule = runTvRule,
+  parses: TvParse[] = [],
+  open = openPublicHttp,
 ): Promise<ExtensionPage> {
   const pn = Number(values.page ?? 1);
   if (!Number.isInteger(pn) || pn < 1 || pn > 500) throw badRequest('无效页码');
@@ -159,10 +205,17 @@ export async function tvRulePage(
       ep = episodes[index];
     if (!Number.isInteger(index) || !ep) throw badRequest('无效剧集');
     const play = rule.type === 'drpy' ? await call('play', [ep.flag, ep.id, []]) : { parse: 0, url: ep.id };
-    if (Number(play.parse || 0) !== 0)
-      throw badRequest('此来源需要专用嗅探或外部解析器，当前网页尚未适配，请换源', 'TV_PARSE_REQUIRED');
-    const url = publicHttpUrl(text(play.url), new URL(rule.origin));
+    let url: URL;
     const headers: Record<string, string> = {};
+    if (Number(play.parse || 0) !== 0) {
+      const parsed = await resolveViaJsonParses(text(play.url), parses, ctx.signal, open);
+      if (!parsed)
+        throw badRequest('此来源需要专用嗅探或外部解析器，当前网页尚未适配，请换源', 'TV_PARSE_REQUIRED');
+      url = parsed.url;
+      Object.assign(headers, parsed.headers);
+    } else {
+      url = publicHttpUrl(text(play.url), new URL(rule.origin));
+    }
     for (const [key, value] of Object.entries(record(play.header || play.headers)))
       if (
         ['user-agent', 'referer', 'origin'].includes(key.toLowerCase()) &&

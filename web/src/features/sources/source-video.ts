@@ -46,6 +46,12 @@ export function sourceVideoFormat(head: Uint8Array, mime: string): VideoFormat |
   return undefined;
 }
 
+function isAppleSafari(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent;
+  return /Safari/i.test(ua) && !/Chrome|Chromium|CriOS|Edg|OPR|Android/i.test(ua);
+}
+
 /** All media bytes stay between the browser and the source; never fall back to a Reader relay. */
 export function playSourceVideo(
   video: HTMLVideoElement,
@@ -61,7 +67,9 @@ export function playSourceVideo(
   let disposed = false;
   let destroyEngine = () => {};
   let nativeFallback = false;
+  let triedNative = false;
   let activeFormat: VideoFormat = kind;
+  let activeUrl = url;
   const controller = new AbortController();
   const initialRemotePlayback = video.disableRemotePlayback;
   const fail = (message?: string) => {
@@ -83,22 +91,29 @@ export function playSourceVideo(
     }
   };
 
-  async function probe(): Promise<VideoFormat | undefined> {
-    if (disposed) return undefined;
+  async function probe(targetUrl = activeUrl): Promise<{ format?: VideoFormat; finalUrl?: string }> {
+    if (disposed) return {};
     const abort = new AbortController();
     const cancel = () => abort.abort();
     controller.signal.addEventListener('abort', cancel, { once: true });
-    const timer = window.setTimeout(cancel, 2000);
+    // 4s covers slow 302 redirectors (e.g. YY/Huya ~2.2s) without double-fetching.
+    const timer = window.setTimeout(cancel, 4000);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
-      const response = await fetch(url, { signal: abort.signal, credentials: 'omit' });
-      if (!response.ok) return undefined;
+      const response = await fetch(targetUrl, { signal: abort.signal, credentials: 'omit' });
+      if (!response.ok) return {};
+      const resolved =
+        response.url &&
+        /^https?:\/\//i.test(response.url) &&
+        !(typeof location !== 'undefined' && location.protocol === 'https:' && response.url.startsWith('http:'))
+          ? response.url
+          : undefined;
       const mime = response.headers.get('content-type') ?? '';
-      if (/mpegurl/i.test(mime)) return 'hls';
-      if (/mp2t/i.test(mime)) return 'mpegts';
-      if (/flv/i.test(mime)) return 'flv';
-      if (/video\/mp4/i.test(mime)) return 'file';
-      if (!response.body) return undefined;
+      if (/mpegurl/i.test(mime)) return { format: 'hls', ...(resolved ? { finalUrl: resolved } : {}) };
+      if (/mp2t/i.test(mime)) return { format: 'mpegts', ...(resolved ? { finalUrl: resolved } : {}) };
+      if (/flv/i.test(mime)) return { format: 'flv', ...(resolved ? { finalUrl: resolved } : {}) };
+      if (/video\/mp4/i.test(mime)) return { format: 'file', ...(resolved ? { finalUrl: resolved } : {}) };
+      if (!response.body) return resolved ? { finalUrl: resolved } : {};
       reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;
@@ -115,9 +130,10 @@ export function playSourceVideo(
         head.set(bytes, offset);
         offset += bytes.length;
       }
-      return sourceVideoFormat(head, mime);
+      const format = sourceVideoFormat(head, mime);
+      return { ...(format ? { format } : {}), ...(resolved ? { finalUrl: resolved } : {}) };
     } catch {
-      return undefined;
+      return {};
     } finally {
       void reader?.cancel().catch(() => {});
       abort.abort();
@@ -126,15 +142,16 @@ export function playSourceVideo(
     }
   }
 
-  async function start(format: VideoFormat) {
+  async function start(format: VideoFormat, streamUrl = activeUrl, forceNativeHls = false) {
     if (disposed) return;
     activeFormat = format;
+    activeUrl = streamUrl;
     closeEngine();
     video.removeEventListener('error', nativeError);
     video.disableRemotePlayback = initialRemotePlayback;
     if (format === 'file') {
       video.addEventListener('error', nativeError);
-      video.src = url;
+      video.src = streamUrl;
       mode('设备原生播放 · 直连源站');
       tryPlay();
       return;
@@ -149,7 +166,7 @@ export function playSourceVideo(
         return;
       }
       const player = mpegts.createPlayer(
-        { type: format, isLive: live, url },
+        { type: format, isLive: live, url: streamUrl },
         {
           enableStashBuffer: true,
           stashInitialSize: 128,
@@ -184,9 +201,13 @@ export function playSourceVideo(
       mode('设备端转封装 · 直连源站');
       return;
     }
-    if (!nativeFallback && video.canPlayType('application/vnd.apple.mpegurl')) {
+    const canNativeHls = Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+    const preferNativeHls = forceNativeHls || (!nativeFallback && canNativeHls && isAppleSafari());
+    if (preferNativeHls) {
+      triedNative = true;
+      if (forceNativeHls) nativeFallback = true;
       video.addEventListener('error', nativeError);
-      video.src = url;
+      video.src = streamUrl;
       mode('设备原生 HLS · 直连源站');
       tryPlay();
       return;
@@ -194,6 +215,10 @@ export function playSourceVideo(
     const { default: Hls } = await loadHls();
     if (disposed) return;
     if (!Hls.isSupported()) {
+      if (!triedNative && canNativeHls) {
+        await start('hls', streamUrl, true);
+        return;
+      }
       fail('当前浏览器不支持此视频格式，请使用本机播放器。');
       return;
     }
@@ -206,6 +231,8 @@ export function playSourceVideo(
       levelLoadingTimeOut: 6000,
       levelLoadingMaxRetry: 1,
       fragLoadingTimeOut: 10000,
+      fragLoadingMaxRetry: 1,
+      fragLoadingRetryDelay: 300,
       maxBufferLength: live ? 12 : 24,
       maxMaxBufferLength: live ? 24 : 45,
       backBufferLength: live ? 15 : 60,
@@ -222,6 +249,11 @@ export function playSourceVideo(
       }
       const code = data.response?.code;
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        // When CORS blocks manifest or .ts segments (code === 0), try native HLS once if supported (ignores CORS).
+        if (code === 0 && !triedNative && canNativeHls) {
+          void start('hls', streamUrl, true);
+          return;
+        }
         if (typeof code === 'number' && code >= 400) {
           fail(`源站返回 ${code}，请切换其他线路`);
         } else if (String(data.details ?? '').includes('TimeOut')) {
@@ -274,7 +306,7 @@ export function playSourceVideo(
         onStats({ speedBps: player.bandwidthEstimate / 8 });
       }
     });
-    player.loadSource(url);
+    player.loadSource(streamUrl);
     player.attachMedia(video);
     mode('设备端 HLS · 直连源站');
   }
@@ -282,12 +314,12 @@ export function playSourceVideo(
   function nativeError() {
     video.removeEventListener('error', nativeError);
     if (nativeFallback || activeFormat === 'file') {
-      fail();
+      fail('源站拒绝跨域或无法直连，请切换线路或使用本机播放器');
       return;
     }
     nativeFallback = true;
     void probe()
-      .then((format) => start(format ?? 'hls'))
+      .then(({ format, finalUrl }) => start(format ?? 'hls', finalUrl ?? activeUrl))
       .catch(() => fail());
   }
   const parsed = new URL(url);
@@ -303,17 +335,17 @@ export function playSourceVideo(
           ? 'hls'
           : undefined;
   if (known !== 'file') preloadVideoEngines();
-  // On Safari/WebKit native HLS, skip CORS-sensitive probe on extensionless live URLs unless likely FLV;
+  // On Apple Safari native HLS, skip CORS-sensitive probe on extensionless live URLs unless likely FLV;
   // nativeError falls back to probe + MSE if the stream is actually FLV/TS.
   const likelyFlvRedirect = /\/(?:huya|douyu|yy)\//i.test(pathname);
   const skipProbeForNativeHls =
-    !known && kind === 'hls' && !likelyFlvRedirect && Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+    !known && kind === 'hls' && !likelyFlvRedirect && isAppleSafari() && Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
   void (
     known
       ? start(known)
       : skipProbeForNativeHls
         ? start('hls')
-        : probe().then((format) => start(format ?? (kind === 'file' ? 'file' : 'hls')))
+        : probe().then(({ format, finalUrl }) => start(format ?? (kind === 'file' ? 'file' : 'hls'), finalUrl ?? url))
   ).catch(() => fail());
   return () => {
     disposed = true;

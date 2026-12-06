@@ -264,6 +264,29 @@ export function LivePlayerView({
   const currentLineRef = useRef<{ num: number; total: number }>({ num: 1, total: 0 });
   const lineLatenciesRef = useRef<Record<string, LineProbe>>({});
   const resolvedRedirectRef = useRef('');
+  const manualLinePickRef = useRef(false);
+  const autoFailoverRef = useRef<{ title: string; tried: Set<string>; count: number }>({
+    title: '',
+    tried: new Set(),
+    count: 0,
+  });
+  const linesRefLatest = useRef<ExtensionForm[]>([]);
+  const demotedRef = useRef<string[]>([]);
+  const activeChannelIdRef = useRef('');
+  const switchToFormRef = useRef<
+    ((
+      entry: ExtensionForm,
+      opts: {
+        title: string;
+        switchKind: 'line' | 'channel';
+        lineNum?: number;
+        prefer?: boolean;
+        demote?: string;
+        demoteTitle?: string;
+        autoFailover?: boolean;
+      },
+    ) => void) | null
+  >(null);
   const hudTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
   const lockTimer = useRef<number | undefined>(undefined);
@@ -425,6 +448,9 @@ export function LivePlayerView({
     return 0;
   }, [lines, activeChannelId, video.url]);
   currentLineRef.current = { num: Math.max(1, currentLineIdx + 1), total: lines.length };
+  linesRefLatest.current = lines;
+  demotedRef.current = demoted;
+  activeChannelIdRef.current = activeChannelId;
 
   const filteredItems = useMemo(
     () =>
@@ -666,8 +692,15 @@ export function LivePlayerView({
         prefer?: boolean;
         demote?: string;
         demoteTitle?: string;
+        autoFailover?: boolean;
       },
     ) => {
+      if (opts.switchKind === 'channel') {
+        manualLinePickRef.current = false;
+        autoFailoverRef.current = { title: opts.title, tried: new Set(), count: 0 };
+      } else if (!opts.autoFailover) {
+        manualLinePickRef.current = true;
+      }
       const baseValues = entry.values ?? {};
       const actionValues: Record<string, unknown> = {
         ...baseValues,
@@ -708,6 +741,7 @@ export function LivePlayerView({
     },
     [scope, runAction],
   );
+  switchToFormRef.current = switchToForm;
 
   const pickChannelForm = useCallback(
     (item: VideoItem): ExtensionForm | undefined => {
@@ -999,6 +1033,35 @@ export function LivePlayerView({
     const commitFailure = (msg?: string) => {
       if (disposed || failed) return;
       failed = true;
+      // TVBox-style automatic line failover on initial channel open/switch (never overrides explicit manual line picks).
+      const availLines = linesRefLatest.current;
+      if (!manualLinePickRef.current && availLines.length > 1 && switchToFormRef.current) {
+        if (autoFailoverRef.current.title !== video.title) {
+          autoFailoverRef.current = { title: video.title, tried: new Set(), count: 0 };
+        }
+        const curId = activeChannelIdRef.current || String(availLines[Math.max(0, currentLineRef.current.num - 1)]?.values?.channel ?? '');
+        if (curId) autoFailoverRef.current.tried.add(curId);
+        if (autoFailoverRef.current.count < 3) {
+          const nextIdx = availLines.findIndex((entry) => {
+            const id = String(entry.values?.channel ?? '');
+            return id && !autoFailoverRef.current.tried.has(id) && !demotedRef.current.includes(id) && !/标错/.test(entry.submit);
+          });
+          if (nextIdx >= 0) {
+            const target = availLines[nextIdx]!;
+            const nextId = String(target.values?.channel ?? '');
+            if (nextId) autoFailoverRef.current.tried.add(nextId);
+            autoFailoverRef.current.count++;
+            flashNotice(`线路 ${currentLineRef.current.num} 失败，自动切至线路 ${nextIdx + 1}…`);
+            switchToFormRef.current(target, {
+              title: video.title,
+              switchKind: 'line',
+              lineNum: nextIdx + 1,
+              autoFailover: true,
+            });
+            return;
+          }
+        }
+      }
       setLoadingStream(false);
       setStalled(false);
       setAutoplayBlocked(false);

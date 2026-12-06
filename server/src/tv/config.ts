@@ -35,15 +35,22 @@ export interface TvRule {
   adapter?: string;
   manifest?: TvObject;
   reason?: string;
+  searchable?: boolean;
 }
 export interface TvLiveSource {
   id: string;
+  name: string;
+  url: string;
+  ua?: string;
+}
+export interface TvParse {
   name: string;
   url: string;
 }
 export interface TvCatalog {
   rules: TvRule[];
   lives: TvLiveSource[];
+  parses?: TvParse[];
   errors: { url: string; message: string }[];
   configCount: number;
 }
@@ -166,7 +173,7 @@ export function createTvCatalog(
     return { bytes: await readPublicBytes(response, limit), url };
   }
   async function buildCatalog(urls: string[], signal: AbortSignal): Promise<TvCatalog> {
-    const catalog: TvCatalog = { rules: [], lives: [], errors: [], configCount: 0 };
+    const catalog: TvCatalog = { rules: [], lives: [], parses: [], errors: [], configCount: 0 };
     let programBytes = 0;
     const seen = new Set<string>(),
       jars = new Map<string, Promise<Buffer>>(),
@@ -202,12 +209,29 @@ export function createTvCatalog(
           if (typeof live.url !== 'string') continue;
           try {
             const address = publicHttpUrl(live.url, result.url).href;
+            const rawUa = typeof live.ua === 'string' ? live.ua.trim() : '';
+            const ua = rawUa && rawUa.length <= 512 && !/[\r\n\0]/.test(rawUa) ? rawUa : undefined;
             if (!catalog.lives.some((x) => x.url === address))
               catalog.lives.push({
                 id: 'config-' + digest(address),
                 name: String(live.name || '配置直播').slice(0, 100),
                 url: address,
+                ...(ua ? { ua } : {}),
               });
+          } catch {}
+        }
+        // Import TVBox type:1 JSON parsers (metadata-only, zero media proxying).
+        for (const parse of Array.isArray(doc.parses) ? doc.parses.slice(0, 24) : []) {
+          if ((catalog.parses?.length ?? 0) >= 12) break;
+          if (Number(parse?.type) !== 1 || typeof parse?.url !== 'string') continue;
+          try {
+            const parseUrl = publicHttpUrl(parse.url.trim(), result.url).href;
+            if (!catalog.parses!.some((x) => x.url === parseUrl)) {
+              catalog.parses!.push({
+                name: String(parse.name || '解析').slice(0, 60),
+                url: parseUrl,
+              });
+            }
           } catch {}
         }
         for (const site of Array.isArray(doc.sites) ? doc.sites.slice(0, 500) : []) {
@@ -217,6 +241,7 @@ export function createTvCatalog(
           const signature = JSON.stringify([api, ext, site.jar || doc.spider || doc.jar]);
           if (seen.has(signature)) continue;
           seen.add(signature);
+          const searchable = site.searchable !== 0 && site.searchable !== '0' && site.searchable !== false;
           const rule: TvRule = {
             id: 'rule-' + digest(signature),
             name: String(site.name || site.key || '未命名来源')
@@ -224,6 +249,7 @@ export function createTvCatalog(
               .slice(0, 160),
             type: 'unsupported',
             origin: result.url.origin,
+            searchable,
           };
           if ([0, 1].includes(Number(site.type)) && /^https?:\/\//i.test(api)) {
             try {

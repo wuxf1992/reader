@@ -134,7 +134,7 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
         if (value.length > 2048 || /[\r\n\0]/.test(value)) throw Error();
       const url = publicHttpUrl(address!.trim(), base);
       if (/\.(?:mpd|mkv|mp3|aac)$/i.test(url.pathname)) throw Error();
-      if (/(?:^|\/)audio\/|_audio\//i.test(url.pathname)) throw Error();
+      if (/(?:^|\/)audio\/|_audio\//i.test(url.pathname) || url.hostname.toLowerCase() === 'satellitepull.cnr.cn') throw Error();
       if (/\/feiyang666999\/testvideo\//i.test(url.pathname)) return;
       const normalizedHref = canonicalLiveUrl(url);
       const id = createHash('sha256')
@@ -235,7 +235,7 @@ function writeDiskCache(dir: string | undefined, url: string, payload: DiskLiveC
 
 export function createLiveTv(
   open = openPublicHttp,
-  imported?: (ctx: SourceContext) => Promise<Array<{ id: string; name: string; url: string }>>,
+  imported?: (ctx: SourceContext) => Promise<Array<{ id: string; name: string; url: string; ua?: string }>>,
   cacheDir = process.env.DATA_DIR ? join(process.env.DATA_DIR, 'tv-cache') : undefined,
 ) {
   const cache = new Map<string, LiveCacheEntry>();

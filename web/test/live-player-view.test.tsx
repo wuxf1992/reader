@@ -280,3 +280,51 @@ it('ignores NotSupportedError from premature play() before MSE attaches and flag
   await vi.waitFor(() => expect(root.textContent).toContain('403 不可用'));
   vi.unstubAllGlobals();
 });
+
+it('auto-fails over to the next working line on initial channel load without blocking on an error card', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  let failStream: ((msg?: string) => void) | undefined;
+  vi.mocked(playSourceVideo).mockImplementation((_video, _url, _kind, _live, failed) => {
+    failStream = failed;
+    return () => {};
+  });
+  const ws: Workspace = {
+    ...baseWorkspace,
+    queue: {
+      ...baseWorkspace.queue!,
+      page: {
+        ...baseWorkspace.queue!.page,
+        sections: [
+          {
+            title: '频道列表',
+            items: [
+              {
+                title: 'CCTV1',
+                forms: [
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTP)', fields: [], values: { channel: 'line-1', probe: 'http://cdn.test/1.m3u8' } },
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP)', fields: [], values: { channel: 'line-2', probe: 'http://cdn.test/2.m3u8' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  const client = {
+    base: 'https://reader.test/reader',
+    initial: ws.playback,
+    initialVideo: () => ({ title: 'CCTV1', url: 'http://cdn.test/1.m3u8', kind: 'hls' as const, mode: 'live' as const, key: 's:CCTV1' }),
+    load: vi.fn(async () => ws),
+    action: vi.fn(async () => ws),
+  } as unknown as SourcePlayerClient;
+
+  act(() => render(<LivePlayerView client={client} />, root));
+  await vi.waitFor(() => expect(root.textContent).toContain('线路 1/2'));
+  await act(async () => {
+    failStream?.('连接超时');
+  });
+  expect(window.location.hash).toContain('2.m3u8');
+  expect(root.querySelector('.live-toast')?.textContent).toContain('自动切至线路 2');
+  expect(root.querySelector('.live-error-card')).toBeNull();
+});

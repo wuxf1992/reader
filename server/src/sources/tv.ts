@@ -67,6 +67,8 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
   };
   const catalogFor = (ctx: SourceContext): Promise<TvCatalog> => loadCatalog(configUrls(ctx), ctx.signal);
   const livePage = createLiveTv(open, async (ctx) => (await catalogFor(ctx)).lives);
+  const ruleCooldown = new Map<string, number>();
+  const COOLDOWN_MS = 5 * 60_000;
   async function get(
     ctx: SourceContext,
     site: Site,
@@ -424,7 +426,7 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
         const rule = catalog.rules.find((rule) => rule.id === values.site);
         if (!rule) throw badRequest('规则已更新，请刷新来源后重试');
         if (rule.type === 'unsupported') throw badRequest(rule.reason || '此规则尚未适配');
-        const result = await tvRulePage(ctx, rule, action, values);
+        const result = await tvRulePage(ctx, rule, action, values, undefined, catalog.parses ?? [], open);
         return { ...page, ...result };
       }
       if (action === 'search-page') return { ...page, activeTab: 'search' };
@@ -480,13 +482,39 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
               forms: [form('episodes', card.title, { site: result.value.site, ref: card.id }, '查看剧集')],
             });
         });
-        const batch = action === 'search' && !values.site ? playable.slice(round * 3, round * 3 + 3) : [];
+        const now = Date.now();
+        // Follow TVBox searchable flag and sink recently-failed rules behind healthy ones during aggregate search.
+        const searchableRules = playable
+          .filter((rule) => rule.searchable !== false)
+          .sort((a, b) => {
+            const aCool = (ruleCooldown.get(a.id) ?? 0) > now ? 1 : 0;
+            const bCool = (ruleCooldown.get(b.id) ?? 0) > now ? 1 : 0;
+            return aCool - bCool;
+          });
+        const batchSize = 4;
+        const batch = action === 'search' && !values.site ? searchableRules.slice(round * batchSize, round * batchSize + batchSize) : [];
         const imported = await Promise.allSettled(
-          batch.map((rule) => tvRulePage(ctx, rule, action, { ...values, site: rule.id })),
+          batch.map((rule) =>
+            tvRulePage(
+              { ...ctx, signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(7000)]) },
+              rule,
+              action,
+              { ...values, site: rule.id },
+              undefined,
+              catalog.parses ?? [],
+              open,
+            ),
+          ),
         );
         imported.forEach((result, index) => {
-          if (result.status === 'rejected') failures.push(batch[index]!.name);
-          else items.push(...(result.value.sections?.[0]?.items ?? []).slice(0, 30));
+          const rule = batch[index]!;
+          if (result.status === 'rejected') {
+            ruleCooldown.set(rule.id, Date.now() + COOLDOWN_MS);
+            failures.push(rule.name);
+          } else {
+            ruleCooldown.delete(rule.id);
+            items.push(...(result.value.sections?.[0]?.items ?? []).slice(0, 30));
+          }
         });
         page.activeTab = action === 'search' ? 'search' : 'discover';
         page.sections = [
@@ -502,7 +530,7 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
         }
         if (items.length && pn < 500)
           page.forms = [form(action, '第 ' + pn + ' 页', { ...values, query, page: pn + 1 }, '下一页')];
-        if (action === 'search' && !values.site && (round + 1) * 3 < playable.length)
+        if (action === 'search' && !values.site && (round + 1) * batchSize < searchableRules.length)
           page.forms = [form('search', '继续搜索其他来源', { ...values, query, round: round + 1 }, '下一页')];
         return page;
       }

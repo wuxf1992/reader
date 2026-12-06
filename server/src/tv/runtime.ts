@@ -11,7 +11,7 @@ import { record } from './config.ts';
 let activeWorkers = 0;
 export async function runTvRule(ctx: SourceContext, rule: TvRule, method: string, args: unknown[]): Promise<TvObject> {
   if (rule.type !== 'drpy' || !rule.manifest) throw badRequest(rule.reason || '此来源未适配');
-  if (activeWorkers >= 3) throw new AppError(429, 'TV_BUSY', 'TV 正在解析其他来源，请稍后重试');
+  if (activeWorkers >= 5) throw new AppError(429, 'TV_BUSY', 'TV 正在解析其他来源，请稍后重试');
   activeWorkers++;
   let worker: Worker | undefined, state: string | undefined;
   const pending = new Set<AbortController>();
@@ -42,7 +42,7 @@ export async function runTvRule(ctx: SourceContext, rule: TvRule, method: string
         } else if (message.kind === 'http') {
           const controller = new AbortController();
           pending.add(controller);
-          const signal = AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(12000)]);
+          const signal = AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(8000)]);
           const answer = (ok: boolean, value: unknown) => {
             const bytes = Buffer.from(JSON.stringify(value)),
               control = new Int32Array(message.buffer, 0, 4);

@@ -31,9 +31,13 @@ export function playerEndpoint(
   baseUrl: string,
   endpoint = import.meta.env.VITE_TV_DEVICE_PLAYER_URL,
 ): string {
-  if (source.startsWith('http:')) {
+  // Known HTTPS->HTTP 302 redirectors (e.g. mursor Huya) would hit mixed-content on HTTPS;
+  // route them straight to the HTTP player when configured.
+  const prefersHttpPlayer = source.startsWith('http:') || /^https:\/\/mursor\.ottiptv\.cc\/huya\//i.test(source);
+  if (prefersHttpPlayer) {
     const target = safeHttpUrl(endpoint, 8192);
-    return target && new URL(target).protocol === 'http:' ? target : '';
+    if (target && new URL(target).protocol === 'http:') return target;
+    if (source.startsWith('http:')) return '';
   }
   const base = safeHttpUrl(baseUrl, 8192);
   return base ? base.replace(/\/$/, '') + '/device-player.html' : '';
