@@ -126,7 +126,10 @@ it('shows tap-to-play prompt, opens manual line sheet, sends one atomic demote r
   );
   await vi.waitFor(() => expect(window.location.hash).toContain('2.m3u8'));
 
-  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="返回选台"]')!.click());
+  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="关闭线路菜单"]')!.click());
+  await act(async () => root.querySelector<HTMLButtonElement>('.live-canvas')!.click());
+  const channelsBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('频道'))!;
+  await act(async () => channelsBtn.click());
   const favTab = [...root.querySelectorAll<HTMLButtonElement>('.live-drawer-tab')].find((b) => b.textContent?.includes('收藏'))!;
   await act(async () => favTab.click());
   expect(action).toHaveBeenLastCalledWith(
@@ -389,20 +392,57 @@ it('never silently auto-fails over to another line once video has already starte
   await act(async () => {
     failStream?.('短暂中断');
   });
-  // Must stay on line 1 (no silent jump to 2.m3u8) and surface the error card instead.
+  // Must stay on line 1 (no silent jump to 2.m3u8) and surface the error card immediately since playback starts clean.
   expect(window.location.hash).toContain('1.m3u8');
-  expect(root.querySelector('.live-menu-feedback [role="alert"]')?.textContent).toContain('短暂中断');
-  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="关闭频道菜单"]')!.click());
-  expect(root.querySelector('.live-error-card')).not.toBeNull();
+  expect(root.querySelector('.live-error-card')?.textContent).toContain('短暂中断');
 });
 
-it('starts with channel overlays, keeps them after tuning, and uses left/info/right taps without pausing live video', async () => {
+it('starts playing cleanly without covering video, keeps channel window open after tuning, hides on outside tap, and always shows single line and resolution', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
   vi.mocked(playSourceVideo).mockImplementation(() => () => {});
-  const action = vi.fn(async () => baseWorkspace);
+  const singleLineWs: Workspace = {
+    ...baseWorkspace,
+    queue: {
+      values: { source: 'xc-live', group: '', channel: 'only-1' },
+      page: {
+        title: 'TV 直播',
+        forms: [],
+        sections: [
+          {
+            title: '频道列表',
+            items: [
+              {
+                title: 'CCTV1',
+                forms: [
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTP)', fields: [], values: { channel: 'only-1' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    page: {
+      ...baseWorkspace.page,
+      sections: [
+        {
+          title: '频道列表',
+          items: [
+            {
+              title: 'CCTV1',
+              forms: [
+                { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTP)', fields: [], values: { channel: 'only-1' } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const action = vi.fn(async () => singleLineWs);
   const client = {
     base: 'https://reader.test/reader',
-    initial: baseWorkspace.playback,
+    initial: singleLineWs.playback,
     initialVideo: () => ({
       title: 'CCTV1',
       url: 'http://cdn.test/1.m3u8',
@@ -410,7 +450,7 @@ it('starts with channel overlays, keeps them after tuning, and uses left/info/ri
       mode: 'live' as const,
       key: 's:CCTV1',
     }),
-    load: vi.fn(async () => baseWorkspace),
+    load: vi.fn(async () => singleLineWs),
     action,
   } as unknown as SourcePlayerClient;
   await act(async () => render(<LivePlayerView client={client} />, root));
@@ -422,52 +462,61 @@ it('starts with channel overlays, keeps them after tuning, and uses left/info/ri
   const tap = async (x: number) => {
     await act(async () => canvas.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: x })));
   };
-  expect(stage.classList.contains('is-drawer')).toBe(true);
-  expect(drawer.getAttribute('aria-hidden')).toBe('false');
-  expect(root.querySelector('[role="tablist"]')).toBeNull();
+
+  // Starts playing cleanly with no drawer or HUD covering the video.
+  expect(stage.classList.contains('is-drawer')).toBe(false);
+  expect(stage.classList.contains('is-hud')).toBe(false);
+  expect(drawer.hasAttribute('inert')).toBe(true);
   expect(root.querySelector('button[aria-label="暂停"]')).toBeNull();
-  expect(root.querySelector('.live-hud-bottom')!.hasAttribute('inert')).toBe(true);
-  const nativeFullscreen = vi.fn();
-  Object.defineProperty(video, 'webkitEnterFullscreen', { value: nativeFullscreen });
-  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="直播全屏"]')!.click());
-  expect(nativeFullscreen).not.toHaveBeenCalled();
+
+  // Tapping anywhere (left, center, or right) toggles the minimal HUD without jumping straight to drawers or pausing.
+  const pauseCalls = vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length;
+  const engineCalls = vi.mocked(playSourceVideo).mock.calls.length;
+  await tap(window.innerWidth * 0.1);
+  expect(stage.classList.contains('is-hud')).toBe(true);
+  expect(stage.classList.contains('is-drawer')).toBe(false);
+  // Single line (1/1) and single resolution (原画) are always displayed.
+  expect(root.querySelector('.live-hud-bottom')?.textContent).toContain('线路 1/1');
+  expect(root.querySelector('.live-res-tag')?.textContent).toBe('原画');
+
+  // Open channel floating window, tune a channel -> stays open until user taps outside.
+  const channelsBtn = [...root.querySelectorAll<HTMLButtonElement>('.live-hud-bottom button')].find((b) =>
+    b.textContent?.includes('频道'),
+  )!;
+  await act(async () => channelsBtn.click());
   expect(stage.classList.contains('is-drawer')).toBe(true);
-  expect(root.querySelector('.live-toast')?.textContent).toContain('网页全屏');
-
-
   await act(async () => root.querySelector<HTMLButtonElement>('.live-channel-btn')!.click());
   expect(action).toHaveBeenCalledWith(expect.objectContaining({ id: 'live-play' }), expect.any(AbortSignal));
   expect(stage.classList.contains('is-drawer')).toBe(true);
   expect(root.querySelector('video')).toBe(video);
 
-  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="关闭频道菜单"]')!.click());
-  expect(drawer.hasAttribute('inert')).toBe(true);
-  const pauseCalls = vi.mocked(HTMLMediaElement.prototype.pause).mock.calls.length;
-  const engineCalls = vi.mocked(playSourceVideo).mock.calls.length;
-  await tap(window.innerWidth / 2);
-  expect(stage.classList.contains('is-hud')).toBe(true);
-  await tap(window.innerWidth / 2);
-  expect(stage.classList.contains('is-hud')).toBe(false);
-  expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(pauseCalls);
-
-  await tap(window.innerWidth * 0.9);
-  expect(stage.classList.contains('is-more')).toBe(true);
-  expect(stage.classList.contains('is-drawer')).toBe(false);
-  await act(async () =>
-    root.querySelector<HTMLButtonElement>('.live-more-sheet button[aria-label="返回选台"]')!.click(),
-  );
+  // Inline search toggle opens input; Enter keeps drawer open, Escape closes search first without dismissing drawer.
+  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="搜索频道"]')!.click());
+  const search = root.querySelector<HTMLInputElement>('.live-inline-search input')!;
+  await act(async () => search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   expect(stage.classList.contains('is-drawer')).toBe(true);
+  await act(async () => search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+  expect(stage.classList.contains('is-drawer')).toBe(true);
+  expect(root.querySelector('.live-inline-search')).toBeNull();
+
+  // Tapping outside on the video canvas hides the channel floating window.
+  await tap(window.innerWidth * 0.8);
+  expect(stage.classList.contains('is-drawer')).toBe(false);
+  expect(drawer.hasAttribute('inert')).toBe(true);
+
+  // Single-resolution settings popover still shows the resolution and 3 aspect ratios.
+  await tap(window.innerWidth * 0.5);
+  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="直播设置"]')!.click());
+  expect(stage.classList.contains('is-more')).toBe(true);
+  expect(root.querySelector('.live-seg-row')?.textContent).toContain('原画');
+  expect(root.querySelectorAll('.live-ratio-bar button')).toHaveLength(3);
+  await tap(window.innerWidth * 0.5);
   expect(stage.classList.contains('is-more')).toBe(false);
 
+  // Resize keeps video mounted without restarting engine; Space reveals HUD without pausing.
   await act(async () => window.dispatchEvent(new Event('resize')));
   expect(root.querySelector('video')).toBe(video);
   expect(playSourceVideo).toHaveBeenCalledTimes(engineCalls);
-  const search = root.querySelector('input')!;
-  await act(async () => search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-  expect(stage.classList.contains('is-drawer')).toBe(true);
-  await act(async () => canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  await tap(window.innerWidth * 0.1);
-  expect(stage.classList.contains('is-drawer')).toBe(true);
   await act(async () => canvas.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
   expect(stage.classList.contains('is-hud')).toBe(true);
   expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(pauseCalls);

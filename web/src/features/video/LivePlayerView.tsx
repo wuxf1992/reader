@@ -13,7 +13,7 @@ import {
   type Workspace,
 } from './player-client.ts';
 
-type VideoFit = 'contain' | '16x9' | '4x3' | 'cover' | 'fill';
+type VideoFit = 'contain' | 'cover' | 'fill';
 type LineStatus = 'connecting' | 'playing' | 'error';
 type NoticeTone = 'neutral' | 'success' | 'error';
 type LineProbe =
@@ -27,18 +27,14 @@ type LineProbe =
 const FIT_KEY = 'reader.live.videoFit';
 const STATS_PIN_KEY = 'reader.live.alwaysShowStats';
 const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
-const FIT_ORDER: VideoFit[] = ['contain', '16x9', '4x3', 'cover', 'fill'];
+const FIT_ORDER: VideoFit[] = ['contain', 'cover', 'fill'];
 const FIT_SHORT: Record<VideoFit, string> = {
-  contain: '原始',
-  '16x9': '16:9',
-  '4x3': '4:3',
+  contain: '适应',
   cover: '铺满',
   fill: '拉伸',
 };
 const FIT_FULL: Record<VideoFit, string> = {
-  contain: '原始比例',
-  '16x9': '强制 16:9',
-  '4x3': '强制 4:3',
+  contain: '适应画面',
   cover: '等比铺满',
   fill: '全屏拉伸',
 };
@@ -52,7 +48,7 @@ function haptic() {
 function readFit(): VideoFit {
   try {
     const v = localStorage.getItem(FIT_KEY);
-    if (v === 'contain' || v === '16x9' || v === '4x3' || v === 'cover' || v === 'fill') return v;
+    if (v === 'contain' || v === 'cover' || v === 'fill') return v;
   } catch {}
   return 'contain';
 }
@@ -247,9 +243,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const [waitSec, setWaitSec] = useState(0);
   const [stalled, setStalled] = useState(false);
   const [lineLatencies, setLineLatencies] = useState<Record<string, LineProbe>>({});
-  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [linesOpen, setLinesOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [hudVisible, setHudVisible] = useState(false);
   const [locked, setLocked] = useState(false);
   const [lockHint, setLockHint] = useState(false);
@@ -271,6 +268,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const linesRef = useRef<HTMLElement>(null);
   const moreRef = useRef<HTMLElement>(null);
   const drawerListRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
   const operation = useRef<AbortController | null>(null);
   const prefetchAbort = useRef<AbortController | null>(null);
@@ -358,7 +356,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       window.clearTimeout(hudTimer.current);
       setHudVisible(false);
     }
-  }, [anySheetOpen, locked]);
+    if (!drawerOpen && !query) {
+      setSearchOpen(false);
+    }
+  }, [anySheetOpen, locked, drawerOpen, query]);
 
   useEffect(
     () => () => {
@@ -1347,6 +1348,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       if (event.key === 'Escape') {
         if (moreOpen) setMoreOpen(false);
         else if (linesOpen) setLinesOpen(false);
+        else if (drawerOpen && (searchOpen || query)) toggleSearch(false);
         else if (drawerOpen) setDrawerOpen(false);
         else setHudVisible(false);
       } else if (event.key === 'Enter' || event.key.toLowerCase() === 'm') {
@@ -1376,7 +1378,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [anySheetOpen, drawerOpen, linesOpen, moreOpen, stepChannel, stepLine, bumpHud]);
+  }, [anySheetOpen, drawerOpen, linesOpen, moreOpen, searchOpen, query, stepChannel, stepLine, bumpHud]);
 
   function enterFullscreen() {
     haptic();
@@ -1421,13 +1423,23 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     setMoreOpen(true);
   }
 
+  function toggleSearch(open: boolean) {
+    setSearchOpen(open);
+    if (open) {
+      window.requestAnimationFrame(() => searchInputRef.current?.focus());
+    } else if (query) {
+      setQuery('');
+      submitDrawerSearch('');
+    }
+  }
+
   function showLockButtonBriefly() {
     setLockHint(true);
     window.clearTimeout(lockTimer.current);
     lockTimer.current = window.setTimeout(() => setLockHint(false), 2600);
   }
 
-  function onStageClick(event: React.MouseEvent<HTMLDivElement>) {
+  function onStageClick() {
     if (locked) {
       showLockButtonBriefly();
       return;
@@ -1444,14 +1456,12 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       setDrawerOpen(false);
       return;
     }
-    const bounds = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - bounds.left) / (bounds.width || window.innerWidth);
-    if (x < 0.4) openChannelDrawer();
-    else if (x > 0.6) openMoreSheet();
-    else if (hudVisible) {
+    if (hudVisible) {
       window.clearTimeout(hudTimer.current);
       setHudVisible(false);
-    } else bumpHud();
+    } else {
+      bumpHud();
+    }
   }
 
   function onCanvasTouchStart(event: React.TouchEvent<HTMLDivElement>) {
@@ -1523,11 +1533,23 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const videoEl = media.current;
   const speedText = formatSpeed(speedBps);
   const bufferText = bufferSec !== null ? `缓冲 ${bufferSec.toFixed(1)}s` : '';
+  const lineTotal = Math.max(1, lines.length);
+  const lineNum = Math.max(1, currentLineIdx + 1);
   const nextLineNum = lines.length > 1 ? ((Math.max(0, currentLineIdx) + 1) % lines.length) + 1 : 1;
-  const telemetryParts = [resolution, bufferText, speedText].filter(Boolean);
+  const displayResolution =
+    resolution ||
+    mediaTracks?.qualities.find((q) => q.value === selectedQuality)?.label ||
+    mediaTracks?.qualities[0]?.label ||
+    extractResolutionHint(video.url) ||
+    '原画';
+  const hudTelemetry = [bufferText, speedText].filter(Boolean);
+  const telemetryParts = [displayResolution, ...hudTelemetry];
+  const canFullscreen =
+    typeof document !== 'undefined' &&
+    Boolean(document.fullscreenEnabled || typeof document.documentElement?.requestFullscreen === 'function');
   const connectingLabel =
     lines.length > 1 && lineStatus === 'connecting'
-      ? `线路 ${Math.max(1, currentLineIdx + 1)} 连接中`
+      ? `线路 ${lineNum} 连接中`
       : stalled
         ? '卡顿缓冲'
         : '正在缓冲';
@@ -1554,7 +1576,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         onTouchMove={onCanvasTouchMove}
         onTouchEnd={onCanvasTouchEnd}
       >
-        <div ref={videoFrameRef} className={`live-video-frame ratio-${fit}`}>
+        <div ref={videoFrameRef} className="live-video-frame">
           <video
             ref={media}
             className={`live-video fit-${fit}`}
@@ -1627,13 +1649,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 >
                   重试
                 </button>
-                {lines.length > 1 && (
-                  <button type="button" onClick={openLinesSheet}>
-                    全部线路 ({lines.length})
-                  </button>
-                )}
+                <button type="button" onClick={openLinesSheet}>
+                  线路 ({lineTotal})
+                </button>
                 <button type="button" onClick={openChannelDrawer}>
-                  选其他频道
+                  选台
                 </button>
               </div>
               {video.url && (
@@ -1650,7 +1670,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         )}
       </div>
 
-      {/* Minimal Floating Top Glass HUD */}
+      {/* Minimal Translucent Top Bar */}
       <header
         className="live-hud-top"
         inert={!hudVisible || anySheetOpen || locked}
@@ -1660,39 +1680,58 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         <div className="live-hud-inner">
           <div className="live-hud-left">
             {back && (
-              <a className="live-glass-circle" href={back} aria-label="返回频道列表">
+              <a className="live-bar-icon" href={back} aria-label="返回频道列表">
                 <Icon name="chevron-left" size={20} />
               </a>
             )}
             <div className="live-title-stack">
               <div className="live-title-row">
-                <span className={'live-dot' + (stalled ? ' is-warn' : '')} aria-hidden="true" />
+                <span className={'live-dot' + (stalled || lineStatus === 'error' ? ' is-warn' : '')} aria-hidden="true" />
                 <h1 className="live-title">{video.title}</h1>
+                <span className="live-res-tag">{displayResolution}</span>
               </div>
-              {telemetryParts.length > 0 && <span className="live-telemetry">{telemetryParts.join(' · ')}</span>}
+              {hudTelemetry.length > 0 && <span className="live-telemetry">{hudTelemetry.join(' · ')}</span>}
             </div>
+          </div>
+          <div className="live-hud-actions">
+            <button
+              type="button"
+              className={'live-bar-icon' + (isFav ? ' is-active' : '')}
+              aria-label={isFav ? '取消收藏' : '收藏频道'}
+              aria-pressed={isFav}
+              onClick={() => {
+                toggleFavorite(video.title);
+                bumpHud();
+              }}
+            >
+              <Icon name="star" size={18} filled={isFav} />
+            </button>
+            <button
+              type="button"
+              className={'live-bar-icon' + (muted ? ' is-muted' : '')}
+              aria-label={muted ? '取消静音' : '静音'}
+              aria-pressed={muted}
+              onClick={() => {
+                haptic();
+                setMuted((m) => !m);
+                bumpHud();
+              }}
+            >
+              <Icon name="speaker" size={18} />
+            </button>
+            <button
+              type="button"
+              className="live-bar-icon"
+              aria-label="直播设置"
+              onClick={openMoreSheet}
+            >
+              <Icon name="settings" size={18} />
+            </button>
           </div>
         </div>
       </header>
 
-      {/* Right-Edge Floating Lock Button (standard mobile video player position) */}
-      <button
-        type="button"
-        className="live-side-lock"
-        inert={!hudVisible || anySheetOpen || locked}
-        aria-label="锁定屏幕"
-        onClick={(e) => {
-          e.stopPropagation();
-          haptic();
-          setLocked(true);
-          showLockButtonBriefly();
-        }}
-        onTouchStart={(e) => e.stopPropagation()}
-      >
-        <Icon name="unlock" size={18} />
-      </button>
-
-      {/* Suspended Floating Glass Dock */}
+      {/* Minimal Translucent Bottom Bar */}
       <footer
         className="live-hud-bottom"
         inert={!hudVisible || anySheetOpen || locked}
@@ -1700,54 +1739,75 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         onTouchStart={(e) => e.stopPropagation()}
       >
         <div className="live-controls-bar">
-          <div className="live-dock-island">
-            <button type="button" className="live-dock-btn is-lead" onClick={openChannelDrawer}>
+          <div className="live-bar-group">
+            <button type="button" className="live-bar-btn is-lead" onClick={openChannelDrawer}>
               <Icon name="menu" size={16} />
               <span>频道</span>
             </button>
             {queueItems.length > 1 && (
               <>
-                <span className="live-dock-sep" aria-hidden="true" />
-                <button type="button" className="live-dock-icon" aria-label="上一台" onClick={() => stepChannel(-1)}>
+                <button
+                  type="button"
+                  className="live-bar-icon"
+                  aria-label="上一台"
+                  onClick={() => {
+                    stepChannel(-1);
+                    bumpHud();
+                  }}
+                >
                   <Icon name="chevron-left" size={16} />
                 </button>
-                <button type="button" className="live-dock-icon" aria-label="下一台" onClick={() => stepChannel(1)}>
+                <button
+                  type="button"
+                  className="live-bar-icon"
+                  aria-label="下一台"
+                  onClick={() => {
+                    stepChannel(1);
+                    bumpHud();
+                  }}
+                >
                   <Icon name="chevron-right" size={16} />
                 </button>
               </>
             )}
-            {lines.length > 0 && (
-              <>
-                <span className="live-dock-sep" aria-hidden="true" />
-                <button type="button" className="live-dock-btn" onClick={openLinesSheet}>
-                  <span
-                    className={
-                      'live-line-dot' +
-                      (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : ' is-connecting')
-                    }
-                    aria-hidden="true"
-                  />
-                  <span>
-                    线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
-                  </span>
-                </button>
-              </>
-            )}
           </div>
-          <div className="live-dock-island">
-            <button type="button" className="live-dock-btn" aria-label="更多选项" onClick={openMoreSheet}>
-              <Icon name="settings" size={18} />
-              <span>设置</span>
+          <div className="live-bar-group">
+            <button type="button" className="live-bar-btn" onClick={openLinesSheet}>
+              <span
+                className={
+                  'live-line-dot' +
+                  (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : ' is-connecting')
+                }
+                aria-hidden="true"
+              />
+              <span>
+                线路 {lineNum}/{lineTotal}
+              </span>
             </button>
-            <span className="live-dock-sep" aria-hidden="true" />
-            <button type="button" className="live-dock-icon" aria-label="全屏" onClick={enterFullscreen}>
-              <Icon name="fullscreen" size={18} />
+            <button
+              type="button"
+              className="live-bar-icon"
+              aria-label="重连"
+              onClick={() => {
+                haptic();
+                setError('');
+                setLineStatus('connecting');
+                setRetry((r) => r + 1);
+                bumpHud();
+              }}
+            >
+              <Icon name="refresh" size={16} />
             </button>
+            {canFullscreen && (
+              <button type="button" className="live-bar-icon" aria-label="全屏" onClick={enterFullscreen}>
+                <Icon name="fullscreen" size={18} />
+              </button>
+            )}
           </div>
         </div>
       </footer>
 
-      {/* Adaptive Dark-Glass Channel Drawer with VSync Drag-to-Dismiss */}
+      {/* TVBox-style Translucent Floating Channel Window (stays open after tuning; tap outside to hide) */}
       <aside
         ref={drawerRef}
         className="live-drawer"
@@ -1758,47 +1818,92 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         onTouchStart={(e) => e.stopPropagation()}
       >
         <div
-          className="live-drag-zone"
+          className="live-drag-zone live-float-head"
           onTouchStart={(e) => startSheetDrag(e, drawerRef, 'left', () => setDrawerOpen(false))}
           onTouchMove={moveSheetDrag}
           onTouchEnd={endSheetDrag}
         >
-          <div className="live-sheet-grip" aria-hidden="true" />
-          <div className="live-drawer-top">
-            {sourceOptions.length > 0 ? (
-              <div className="live-drawer-source">
-                <Select
-                  aria-label="直播来源"
-                  value={activeSource}
-                  onChange={(event) => {
-                    groupCacheRef.current.clear();
-                    setOnlyFavorites(false);
-                    setQuery('');
-                    void runAction(
-                      { id: 'live', values: { source: event.target.value, saveSource: true, limit: 200, page: 1 } },
-                      { switchStream: false, label: '切换来源…' },
-                    );
-                  }}
-                >
-                  {sourceOptions.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-            ) : (
-              <strong className="live-drawer-heading">频道列表</strong>
-            )}
-            <button
-              type="button"
-              className="live-close-btn"
-              aria-label="关闭频道菜单"
-              onClick={() => setDrawerOpen(false)}
+          {searchOpen || query ? (
+            <form
+              className="live-inline-search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                submitDrawerSearch(query);
+              }}
             >
-              <Icon name="close" size={18} />
-            </button>
-          </div>
+              <Icon name="search" size={16} />
+              <input
+                ref={searchInputRef}
+                type="search"
+                aria-label="筛选频道"
+                placeholder="搜频道名…"
+                value={query}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setQuery(val);
+                  window.clearTimeout(searchTimer.current);
+                  searchTimer.current = window.setTimeout(() => submitDrawerSearch(val), 350);
+                }}
+              />
+              <button
+                type="button"
+                className="live-head-icon"
+                aria-label="取消搜索"
+                onClick={() => toggleSearch(false)}
+              >
+                <Icon name="close" size={16} />
+              </button>
+            </form>
+          ) : (
+            <>
+              {sourceOptions.length > 1 ? (
+                <div className="live-drawer-source">
+                  <Select
+                    aria-label="直播来源"
+                    value={activeSource}
+                    onChange={(event) => {
+                      groupCacheRef.current.clear();
+                      setOnlyFavorites(false);
+                      setQuery('');
+                      void runAction(
+                        { id: 'live', values: { source: event.target.value, saveSource: true, limit: 200, page: 1 } },
+                        { switchStream: false, label: '切换来源…' },
+                      );
+                    }}
+                  >
+                    {sourceOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+              ) : (
+                <strong className="live-float-title">
+                  {sourceOptions[0]?.label || '频道'}
+                  {filteredItems.length > 0 && <small>{filteredItems.length}</small>}
+                </strong>
+              )}
+              <div className="live-head-actions">
+                <button
+                  type="button"
+                  className="live-head-icon"
+                  aria-label="搜索频道"
+                  onClick={() => toggleSearch(true)}
+                >
+                  <Icon name="search" size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="live-head-icon"
+                  aria-label="关闭频道菜单"
+                  onClick={() => setDrawerOpen(false)}
+                >
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="live-drawer-body">
@@ -1808,9 +1913,9 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               className={'live-drawer-tab' + (onlyFavorites ? ' is-active' : '')}
               onClick={() => selectGroup('', true)}
             >
-              ★ 收藏{favorites.length ? ` (${favorites.length})` : ''}
+              ★ 收藏{favorites.length ? ` ${favorites.length}` : ''}
             </button>
-            {(groupOptions.length ? groupOptions : [{ value: '', label: '全部分组' }]).map((opt) => (
+            {(groupOptions.length ? groupOptions : [{ value: '', label: '全部' }]).map((opt) => (
               <button
                 key={opt.value || 'all'}
                 type="button"
@@ -1823,29 +1928,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           </nav>
 
           <div className="live-drawer-channels-pane">
-            <form
-              className="live-drawer-search"
-              onSubmit={(event) => {
-                event.preventDefault();
-                submitDrawerSearch(query);
-              }}
-            >
-              <Icon name="search" size={16} />
-              <input
-                type="search"
-                aria-label="筛选频道"
-                placeholder="搜频道名…"
-                value={query}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setQuery(val);
-                  window.clearTimeout(searchTimer.current);
-                  searchTimer.current = window.setTimeout(() => submitDrawerSearch(val), 350);
-                }}
-              />
-            </form>
             <div ref={drawerListRef} className="live-drawer-list" role="list">
-              {filteredItems.map((item, idx) => {
+              {filteredItems.map((item) => {
                 const current = sameChannel(video, item);
                 const fav = favorites.includes(item.title);
                 const count = item.forms?.filter((f) => f.id === 'live-play').length ?? 0;
@@ -1863,7 +1947,6 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                         }
                       }}
                     >
-                      <span className="live-ch-num">{String(idx + 1).padStart(2, '0')}</span>
                       <strong>{item.title}</strong>
                       {current ? (
                         <span className="live-eq" aria-label="播放中">
@@ -1872,7 +1955,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                           <i />
                         </span>
                       ) : (
-                        count > 1 && <small>{count} 线</small>
+                        count > 0 && <small>{count}线</small>
                       )}
                     </button>
                     <button
@@ -1889,7 +1972,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               })}
               {!filteredItems.length && (
                 <p className="live-drawer-empty">
-                  {busy ? '正在加载频道…' : onlyFavorites ? '暂无收藏，点频道旁星标收藏' : '没有匹配的频道'}
+                  {busy ? '正在加载频道…' : onlyFavorites ? '暂无收藏，点右侧星标收藏' : '没有匹配的频道'}
                 </p>
               )}
             </div>
@@ -1914,38 +1997,22 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             )}
           </div>
         </div>
-        <div className="live-menu-feedback" role="status">
-          {autoplayBlocked && !error ? (
-            <button type="button" className="live-play-prompt" onClick={startFromPrompt}>
-              <Icon name="play" size={18} filled />
-              <span>点击播放 {video.title}</span>
-            </button>
-          ) : error ? (
-            <span role="alert">{error}</span>
-          ) : (
-            <span>
-              {video.title} · {lineStatus === 'playing' ? '播放中' : loadingText}
-            </span>
-          )}
-        </div>
-        <div className="live-menu-actions">
-          {lines.length > 0 && (
-            <button type="button" onClick={openLinesSheet}>
-              线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
-            </button>
-          )}
-          <button type="button" aria-label="直播设置" onClick={openMoreSheet}>
-            <Icon name="settings" size={18} />
-            <span>设置</span>
-          </button>
-          <button type="button" aria-label="直播全屏" onClick={enterFullscreen}>
-            <Icon name="fullscreen" size={18} />
-            <span>全屏</span>
-          </button>
-        </div>
+
+        {(error || autoplayBlocked) && (
+          <div className="live-drawer-alert" role={error ? 'alert' : 'status'}>
+            {autoplayBlocked && !error ? (
+              <button type="button" className="live-inline-play" onClick={startFromPrompt}>
+                <Icon name="play" size={16} filled />
+                <span>点击播放 {video.title}</span>
+              </button>
+            ) : (
+              <span>{error}</span>
+            )}
+          </div>
+        )}
       </aside>
 
-      {/* Manual Line Selector Sheet with Live Latency Probing & Drag-to-Dismiss */}
+      {/* Compact Translucent Floating Line Window (always displays even when only 1 line) */}
       <aside
         ref={linesRef}
         className="live-lines-sheet"
@@ -1956,182 +2023,201 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         onTouchStart={(e) => e.stopPropagation()}
       >
         <div
-          className="live-drag-zone"
+          className="live-drag-zone live-float-head"
           onTouchStart={(e) => startSheetDrag(e, linesRef, 'right', () => setLinesOpen(false))}
           onTouchMove={moveSheetDrag}
           onTouchEnd={endSheetDrag}
         >
-          <div className="live-sheet-grip" aria-hidden="true" />
-          <div className="live-drawer-top">
-            <button type="button" className="live-close-btn" aria-label="返回选台" onClick={openChannelDrawer}>
-              <Icon name="chevron-left" size={18} />
-            </button>
-            <div className="live-lines-head-meta">
-              <strong>切换线路</strong>
-              <span>{video.title}</span>
-            </div>
-            <div className="live-sheet-head-actions">
-              {lines.length > 0 && (
-                <button type="button" className="live-probe-btn" onClick={() => probeAllLines(true)}>
-                  <Icon name="speed" size={14} />
-                  <span>测速</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className="live-close-btn"
-                aria-label="关闭线路菜单"
-                onClick={() => setLinesOpen(false)}
-              >
-                <Icon name="close" size={18} />
+          <div className="live-lines-head-meta">
+            <strong>
+              线路 {lineNum}/{lineTotal}
+            </strong>
+            <span>{video.title}</span>
+          </div>
+          <div className="live-head-actions">
+            {lines.length > 0 && (
+              <button type="button" className="live-probe-btn" onClick={() => probeAllLines(true)}>
+                <Icon name="speed" size={14} />
+                <span>测速</span>
               </button>
-            </div>
+            )}
+            <button
+              type="button"
+              className="live-head-icon"
+              aria-label="关闭线路菜单"
+              onClick={() => setLinesOpen(false)}
+            >
+              <Icon name="close" size={16} />
+            </button>
           </div>
         </div>
         <div className="live-lines-list" role="list">
-          {lines.map((entry, idx) => {
-            const id = String(entry.values?.channel ?? idx);
-            const isCurrent = idx === currentLineIdx;
-            const parsed = parseLineLabel(entry.submit, idx);
-            const isBad = demoted.includes(id) || parsed.bad;
-            const isPref = preferredMap[video.title] === id;
-            const latency = formatLatency(lineLatencies[id]);
-            const probeUrl = typeof entry.values?.probe === 'string' ? entry.values.probe : '';
-            const lineRes =
-              (isCurrent && resolution) || lineResolutions[id] || extractResolutionHint(probeUrl || entry.submit);
-            return (
-              <div
-                key={id}
-                role="listitem"
-                className={'live-line-row' + (isCurrent ? ' is-current' : '') + (isBad ? ' is-bad' : '')}
-              >
-                <button
-                  type="button"
-                  className="live-line-pick"
-                  aria-pressed={isCurrent}
-                  onClick={() => selectLine(entry, idx)}
+          {lines.length > 0 ? (
+            lines.map((entry, idx) => {
+              const id = String(entry.values?.channel ?? idx);
+              const isCurrent = idx === currentLineIdx;
+              const parsed = parseLineLabel(entry.submit, idx);
+              const isBad = demoted.includes(id) || parsed.bad;
+              const isPref = preferredMap[video.title] === id;
+              const latency = formatLatency(lineLatencies[id]);
+              const probeUrl = typeof entry.values?.probe === 'string' ? entry.values.probe : '';
+              const lineRes =
+                (isCurrent && displayResolution) ||
+                lineResolutions[id] ||
+                extractResolutionHint(probeUrl || entry.submit);
+              return (
+                <div
+                  key={id}
+                  role="listitem"
+                  className={'live-line-row' + (isCurrent ? ' is-current' : '') + (isBad ? ' is-bad' : '')}
                 >
-                  <span className="live-line-info">
-                    <strong>
-                      {parsed.name}
-                      {lineRes && <span className="live-line-badge">{lineRes}</span>}
-                      {isPref && !isCurrent && <span className="live-line-badge">默认</span>}
-                      {isBad ? ' · 已标错' : ''}
-                    </strong>
-                    {parsed.meta && <small>{parsed.meta}</small>}
-                  </span>
-                  <span className="live-line-right">
-                    {latency && <span className={'live-latency ' + latency.tone}>{latency.text}</span>}
-                    {isCurrent && (
-                      <span
-                        className={
-                          'live-line-state' +
-                          (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : '')
-                        }
-                      >
-                        {lineStatus === 'playing' ? (
-                          <>
-                            <span className="live-eq" aria-hidden="true">
-                              <i />
-                              <i />
-                              <i />
-                            </span>
-                            <span>播放中</span>
-                          </>
-                        ) : lineStatus === 'error' ? (
-                          '失败'
-                        ) : (
-                          '连接中'
-                        )}
-                      </span>
-                    )}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="live-line-flag"
-                  disabled={Boolean(busy)}
-                  aria-label={isBad ? `取消标错线路 ${idx + 1}` : `标错沉底线路 ${idx + 1}`}
-                  onClick={() => toggleDemoteLine(id, isBad)}
+                  <button
+                    type="button"
+                    className="live-line-pick"
+                    aria-pressed={isCurrent}
+                    onClick={() => selectLine(entry, idx)}
+                  >
+                    <span className="live-line-info">
+                      <strong>
+                        {parsed.name}
+                        {lineRes && <span className="live-line-badge">{lineRes}</span>}
+                        {isPref && !isCurrent && <span className="live-line-badge">默认</span>}
+                        {isBad ? ' · 已标错' : ''}
+                      </strong>
+                      {parsed.meta && <small>{parsed.meta}</small>}
+                    </span>
+                    <span className="live-line-right">
+                      {latency && <span className={'live-latency ' + latency.tone}>{latency.text}</span>}
+                      {isCurrent && (
+                        <span
+                          className={
+                            'live-line-state' +
+                            (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : '')
+                          }
+                        >
+                          {lineStatus === 'playing' ? (
+                            <>
+                              <span className="live-eq" aria-hidden="true">
+                                <i />
+                                <i />
+                                <i />
+                              </span>
+                              <span>播放中</span>
+                            </>
+                          ) : lineStatus === 'error' ? (
+                            '失败'
+                          ) : (
+                            '连接中'
+                          )}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="live-line-flag"
+                    disabled={Boolean(busy)}
+                    aria-label={isBad ? `取消标错线路 ${idx + 1}` : `标错沉底线路 ${idx + 1}`}
+                    onClick={() => toggleDemoteLine(id, isBad)}
+                  >
+                    {isBad ? '恢复' : '标错'}
+                  </button>
+                </div>
+              );
+            })
+          ) : (
+            <div role="listitem" className="live-line-row is-current">
+              <div className="live-line-pick">
+                <span className="live-line-info">
+                  <strong>
+                    线路 1
+                    <span className="live-line-badge">{displayResolution}</span>
+                  </strong>
+                  <small>{engine || '当前直播流'}</small>
+                </span>
+                <span
+                  className={
+                    'live-line-state' +
+                    (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : '')
+                  }
                 >
-                  {isBad ? '恢复' : '标错'}
-                </button>
+                  {lineStatus === 'playing' ? '播放中' : lineStatus === 'error' ? '失败' : '连接中'}
+                </span>
               </div>
-            );
-          })}
-          {!lines.length && <p className="live-drawer-empty">当前频道仅有 1 条线路</p>}
+            </div>
+          )}
         </div>
       </aside>
 
-      {/* Symmetrical Dark-Glass Settings Sheet with Drag-to-Dismiss */}
+      {/* Compact Translucent Floating Settings Popover */}
       <aside
         ref={moreRef}
         className="live-more-sheet"
         inert={!moreOpen}
-        aria-label="更多操作"
+        aria-label="直播设置"
         aria-hidden={!moreOpen}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
       >
         <div
-          className="live-drag-zone"
+          className="live-drag-zone live-float-head"
           onTouchStart={(e) => startSheetDrag(e, moreRef, 'right', () => setMoreOpen(false))}
           onTouchMove={moveSheetDrag}
           onTouchEnd={endSheetDrag}
         >
-          <div className="live-sheet-grip" aria-hidden="true" />
-          <div className="live-drawer-top">
-            <button type="button" className="live-close-btn" aria-label="返回选台" onClick={openChannelDrawer}>
-              <Icon name="chevron-left" size={18} />
-            </button>
-            <strong className="live-drawer-heading">画面与播放</strong>
-            <button type="button" className="live-close-btn" aria-label="关闭" onClick={() => setMoreOpen(false)}>
-              <Icon name="close" size={18} />
-            </button>
-          </div>
+          <strong className="live-float-title">设置</strong>
+          <button type="button" className="live-head-icon" aria-label="关闭设置" onClick={() => setMoreOpen(false)}>
+            <Icon name="close" size={16} />
+          </button>
         </div>
+
         <div className="live-more-body">
           <div className="live-more-section">
-            <span className="live-more-label">清晰度{resolution ? `（当前 ${resolution}）` : ''}</span>
-            {mediaTracks && mediaTracks.qualities.length > 0 ? (
-              <div className="live-action-row" role="group" aria-label="清晰度选择">
-                <button
-                  type="button"
-                  className={selectedQuality === -1 ? 'is-active' : undefined}
-                  aria-pressed={selectedQuality === -1}
-                  onClick={() => {
-                    haptic();
-                    setSelectedQuality(-1);
-                    mediaTracks.quality(-1);
-                    flashNotice('清晰度：自动');
-                  }}
-                >
-                  自动
-                </button>
-                {mediaTracks.qualities.map((q) => (
+            <span className="live-more-label">分辨率</span>
+            <div className="live-seg-row" role="group" aria-label="分辨率选择">
+              {mediaTracks && mediaTracks.qualities.length > 1 ? (
+                <>
                   <button
-                    key={q.value}
                     type="button"
-                    className={selectedQuality === q.value ? 'is-active' : undefined}
-                    aria-pressed={selectedQuality === q.value}
+                    className={selectedQuality === -1 ? 'is-active' : undefined}
+                    aria-pressed={selectedQuality === -1}
                     onClick={() => {
                       haptic();
-                      setSelectedQuality(q.value);
-                      mediaTracks.quality(q.value);
-                      flashNotice(`清晰度：${q.label}`);
+                      setSelectedQuality(-1);
+                      mediaTracks.quality(-1);
+                      flashNotice('分辨率：自动');
                     }}
                   >
-                    {q.label}
+                    自动
                   </button>
-                ))}
-              </div>
-            ) : (
-              <div className="live-action-row">
-                <button type="button" onClick={openLinesSheet}>
-                  <span>{resolution ? `当前 ${resolution} · 切换线路调整` : '切换线路调整清晰度'}</span>
+                  {mediaTracks.qualities.map((q) => (
+                    <button
+                      key={q.value}
+                      type="button"
+                      className={selectedQuality === q.value ? 'is-active' : undefined}
+                      aria-pressed={selectedQuality === q.value}
+                      onClick={() => {
+                        haptic();
+                        setSelectedQuality(q.value);
+                        mediaTracks.quality(q.value);
+                        flashNotice(`分辨率：${q.label}`);
+                      }}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="is-active"
+                  aria-pressed="true"
+                  onClick={() => flashNotice(`当前分辨率：${displayResolution}`)}
+                >
+                  {displayResolution}
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           <div className="live-more-section">
@@ -2151,130 +2237,109 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             </div>
           </div>
 
-          <div className="live-more-section">
-            <span className="live-more-label">播放控制</span>
-            <div className="live-action-row">
-              <button type="button" aria-pressed={isFav} onClick={() => toggleFavorite(video.title)}>
-                <Icon name="star" size={16} filled={isFav} />
-                <span>{isFav ? '取消收藏' : '收藏频道'}</span>
-              </button>
-              <button
-                type="button"
-                className={muted ? 'is-active' : undefined}
-                onClick={() => {
-                  haptic();
-                  setMuted((m) => !m);
-                }}
-              >
-                <Icon name="speaker" size={16} />
-                <span>{muted ? '已静音' : '静音'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  haptic();
-                  setMoreOpen(false);
-                  setLocked(true);
-                  showLockButtonBriefly();
-                }}
-              >
-                <Icon name="unlock" size={16} />
-                <span>锁屏</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen(false);
-                  enterFullscreen();
-                }}
-              >
-                <Icon name="fullscreen" size={16} />
-                <span>全屏</span>
-              </button>
-              <button
-                type="button"
-                className={alwaysShowStats ? 'is-active' : undefined}
-                aria-pressed={alwaysShowStats}
-                onClick={() => {
-                  haptic();
-                  setAlwaysShowStats((prev) => {
-                    const next = !prev;
-                    try {
-                      localStorage.setItem(STATS_PIN_KEY, next ? '1' : '0');
-                    } catch {}
-                    flashNotice(next ? '已开启常显缓冲与网速' : '状态信息将随菜单隐藏');
-                    return next;
-                  });
-                }}
-              >
+          <div className="live-more-list">
+            <button
+              type="button"
+              className="live-more-item"
+              aria-pressed={alwaysShowStats}
+              onClick={() => {
+                haptic();
+                setAlwaysShowStats((prev) => {
+                  const next = !prev;
+                  try {
+                    localStorage.setItem(STATS_PIN_KEY, next ? '1' : '0');
+                  } catch {}
+                  flashNotice(next ? '已开启常显状态' : '状态信息将随控制条隐藏');
+                  return next;
+                });
+              }}
+            >
+              <span className="live-more-item-lead">
                 <Icon name="speed" size={16} />
-                <span>{alwaysShowStats ? '常显状态：开' : '常显状态：关'}</span>
-              </button>
+                <span>常显状态</span>
+              </span>
+              <span className={'live-switch-state' + (alwaysShowStats ? ' is-on' : '')}>
+                {alwaysShowStats ? '开' : '关'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="live-more-item"
+              onClick={() => {
+                haptic();
+                setMoreOpen(false);
+                setLocked(true);
+                showLockButtonBriefly();
+              }}
+            >
+              <span className="live-more-item-lead">
+                <Icon name="lock" size={16} />
+                <span>锁定屏幕</span>
+              </span>
+            </button>
+
+            {document.pictureInPictureEnabled && (
               <button
                 type="button"
+                className="live-more-item"
                 onClick={() => {
+                  void media.current?.requestPictureInPicture?.().catch(() => flashNotice('暂不支持画中画'));
                   setMoreOpen(false);
-                  setError('');
-                  setRetry((r) => r + 1);
                 }}
               >
-                <Icon name="refresh" size={16} />
-                <span>重连</span>
-              </button>
-              {document.pictureInPictureEnabled && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void media.current?.requestPictureInPicture?.().catch(() => flashNotice('暂不支持画中画'));
-                    setMoreOpen(false);
-                  }}
-                >
+                <span className="live-more-item-lead">
                   <Icon name="fit-whole" size={16} />
                   <span>画中画</span>
-                </button>
-              )}
-              {videoEl && 'webkitShowPlaybackTargetPicker' in videoEl && !videoEl.disableRemotePlayback && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    (
-                      media.current as HTMLVideoElement & { webkitShowPlaybackTargetPicker(): void }
-                    ).webkitShowPlaybackTargetPicker()
-                  }
-                >
+                </span>
+              </button>
+            )}
+
+            {videoEl && 'webkitShowPlaybackTargetPicker' in videoEl && !videoEl.disableRemotePlayback && (
+              <button
+                type="button"
+                className="live-more-item"
+                onClick={() =>
+                  (
+                    media.current as HTMLVideoElement & { webkitShowPlaybackTargetPicker(): void }
+                  ).webkitShowPlaybackTargetPicker()
+                }
+              >
+                <span className="live-more-item-lead">
                   <Icon name="external" size={16} />
                   <span>AirPlay</span>
-                </button>
-              )}
-              {onSwitchToVod && workspace?.tv && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMoreOpen(false);
-                    onSwitchToVod();
-                  }}
-                >
+                </span>
+              </button>
+            )}
+
+            {onSwitchToVod && workspace?.tv && (
+              <button
+                type="button"
+                className="live-more-item"
+                onClick={() => {
+                  setMoreOpen(false);
+                  onSwitchToVod();
+                }}
+              >
+                <span className="live-more-item-lead">
                   <Icon name="video" size={16} />
                   <span>去点播</span>
-                </button>
-              )}
-            </div>
+                </span>
+              </button>
+            )}
           </div>
 
-          <div className="live-more-section">
-            <span className="live-more-label">外部播放器</span>
-            <div className="live-ext-row">
-              <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
-              <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
-              <a href={video.url} target="_blank" rel="noopener noreferrer">
-                源地址
-              </a>
-            </div>
-          </div>
-
-          <div className="live-more-meta">
-            <span>{engine || '设备直连'}</span>
-            {telemetryParts.length > 0 && <span>{telemetryParts.join(' · ')}</span>}
+          <div className="live-more-footer">
+            {video.url && (
+              <div className="live-ext-links">
+                <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
+                <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
+                <a href={video.url} target="_blank" rel="noopener noreferrer">
+                  源地址
+                </a>
+              </div>
+            )}
+            <span className="live-more-meta">{engine || '设备直连'}</span>
           </div>
         </div>
       </aside>
