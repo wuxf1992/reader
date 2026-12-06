@@ -1,5 +1,7 @@
 import { createDecipheriv, createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { badRequest } from '../lib/errors.ts';
 import { openPublicHttp, publicHttpUrl, readPublicBytes } from '../sources/public-http.ts';
 
@@ -118,8 +120,34 @@ export function decodeTvConfig(bytes: Buffer): TvObject {
 }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 24);
 
-export function createTvCatalog(open = openPublicHttp) {
-  const cached = new Map<string, { expires: number; value: TvCatalog }>();
+const CATALOG_TTL_MS = 60 * 60_000;
+
+export function createTvCatalog(
+  open = openPublicHttp,
+  cacheDir = process.env.DATA_DIR ? join(process.env.DATA_DIR, 'tv-cache') : undefined,
+) {
+  const cached = new Map<string, { expires: number; value: TvCatalog; refreshing?: Promise<void> }>();
+  function readDisk(key: string): { expires: number; value: TvCatalog; refreshing?: Promise<void> } | undefined {
+    if (!cacheDir) return undefined;
+    try {
+      const file = join(cacheDir, 'catalog-' + digest(key) + '.json');
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as { savedAt?: number; value?: TvCatalog };
+      if (!saved.value || !Array.isArray(saved.value.rules)) return undefined;
+      return { value: saved.value, expires: (saved.savedAt || 0) + CATALOG_TTL_MS };
+    } catch {
+      return undefined;
+    }
+  }
+  function writeDisk(key: string, value: TvCatalog): void {
+    if (!cacheDir) return;
+    try {
+      mkdirSync(cacheDir, { recursive: true });
+      const file = join(cacheDir, 'catalog-' + digest(key) + '.json');
+      const tmp = file + '.tmp';
+      writeFileSync(tmp, JSON.stringify({ savedAt: Date.now(), value }));
+      renameSync(tmp, file);
+    } catch {}
+  }
   async function download(
     raw: string,
     signal: AbortSignal,
@@ -137,10 +165,7 @@ export function createTvCatalog(open = openPublicHttp) {
     }
     return { bytes: await readPublicBytes(response, limit), url };
   }
-  return async function load(urls: string[], signal: AbortSignal): Promise<TvCatalog> {
-    const key = JSON.stringify(urls),
-      hit = cached.get(key);
-    if (hit && hit.expires > Date.now()) return hit.value;
+  async function buildCatalog(urls: string[], signal: AbortSignal): Promise<TvCatalog> {
     const catalog: TvCatalog = { rules: [], lives: [], errors: [], configCount: 0 };
     let programBytes = 0;
     const seen = new Set<string>(),
@@ -268,8 +293,37 @@ export function createTvCatalog(open = openPublicHttp) {
       if (signal.aborted || Date.now() - started > 40000) break;
       await Promise.all(urls.slice(index, index + 2).map((url) => config(url)));
     }
+    return catalog;
+  }
+  return async function load(urls: string[], signal: AbortSignal): Promise<TvCatalog> {
+    if (!urls.length) return { rules: [], lives: [], errors: [], configCount: 0 };
+    const key = JSON.stringify(urls);
+    let hit = cached.get(key) ?? readDisk(key);
+    if (hit && !cached.has(key)) cached.set(key, hit);
+    if (hit) {
+      if (hit.expires <= Date.now() && !hit.refreshing) {
+        const current = hit;
+        current.refreshing = buildCatalog(urls, AbortSignal.timeout(45_000))
+          .then((fresh) => {
+            if (fresh.configCount || !current.value.configCount) {
+              cached.set(key, { expires: Date.now() + CATALOG_TTL_MS, value: fresh });
+              writeDisk(key, fresh);
+            } else {
+              current.expires = Date.now() + 10 * 60_000;
+              delete current.refreshing;
+            }
+          })
+          .catch(() => {
+            current.expires = Date.now() + 10 * 60_000;
+            delete current.refreshing;
+          });
+      }
+      return hit.value;
+    }
+    const catalog = await buildCatalog(urls, signal);
     if (cached.size >= 4) cached.delete(cached.keys().next().value!);
-    cached.set(key, { expires: Date.now() + 10 * 60000, value: catalog });
+    cached.set(key, { expires: Date.now() + CATALOG_TTL_MS, value: catalog });
+    writeDisk(key, catalog);
     return catalog;
   };
 }

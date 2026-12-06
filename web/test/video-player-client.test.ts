@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
-import { LibraryPlayerClient, playerJson, videoFromWorkspace } from '../src/features/video/player-client.ts';
+import {
+  LibraryPlayerClient,
+  SourcePlayerClient,
+  parseLivePrefs,
+  playerJson,
+  videoFromWorkspace,
+} from '../src/features/video/player-client.ts';
 import { libraryPlaybackUrl } from '../src/features/sources/device-playback.ts';
 const grant = 'g'.repeat(43);
 const client = () =>
@@ -107,4 +113,40 @@ it('cancels metadata requests on older Safari without AbortSignal.any', async ()
   } finally {
     unsupported.mockRestore();
   }
+});
+
+it('starts source playback immediately from fragment without blocking on /info HEAD probe', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const hash =
+    '#' +
+    new URLSearchParams({
+      url: 'http://cdn.example.test/live/cctv1.m3u8',
+      title: 'CCTV1',
+      kind: 'hls',
+      mode: 'live',
+      info: 'https://reader.example/reader/api/v1/sources/playback/aaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbb/info',
+    });
+  const src = new SourcePlayerClient(hash);
+  const instant = src.initialVideo();
+  expect(instant.url).toBe('http://cdn.example.test/live/cctv1.m3u8');
+  expect(instant.mode).toBe('live');
+  const resolved = await src.video({
+    playback: src.initial,
+    page: {
+      title: 'TV 直播',
+      forms: [],
+      outputs: [{ title: '直播偏好', format: 'json', text: JSON.stringify({ version: 'abc123', favorites: ['CCTV1'], demoted: [], preferred: {} }) }],
+    },
+    tv: true,
+    values: {},
+  });
+  expect(resolved.url).toBe('http://cdn.example.test/live/cctv1.m3u8');
+  expect(fetchMock).not.toHaveBeenCalled();
+  const prefs = parseLivePrefs({
+    title: 'TV 直播',
+    forms: [],
+    outputs: [{ title: '直播偏好', format: 'json', text: JSON.stringify({ version: 'abc123', favorites: ['CCTV1'], demoted: ['bad1'], preferred: { CCTV1: 'good1' } }) }],
+  });
+  expect(prefs).toEqual({ version: 'abc123', favorites: ['CCTV1'], demoted: ['bad1'], preferred: { CCTV1: 'good1' } });
 });

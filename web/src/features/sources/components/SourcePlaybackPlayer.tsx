@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ExtensionPage } from '../../../api/sources.ts';
 import { safeHttpUrl } from '../source-search-bridge.ts';
 import { devicePlaybackUrl, navigateToVideo } from '../device-playback.ts';
@@ -18,14 +18,6 @@ export function SourcePlaybackPlayer({
   compactAudio?: boolean;
   liveMode?: boolean;
   onClose?: () => void;
-  onEnded?: () => void;
-  onPlaybackFailed?: () => void;
-  controlsExtra?: ReactNode;
-  fullscreenExtra?: ReactNode;
-  drawerOpen?: boolean;
-  onToggleDrawer?: (open?: boolean) => void;
-  drawerOverlay?: ReactNode;
-  onSwipeChannel?: (delta: number) => void;
 }) {
   const audio = compactAudio || playback.kind === 'audio';
   const element = useRef<HTMLAudioElement>(null);

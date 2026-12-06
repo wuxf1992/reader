@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { badRequest } from '../lib/errors.ts';
 import type { ExtensionPage } from './extensions.ts';
 import type { SourceContext } from './types.ts';
@@ -18,12 +20,58 @@ const lists: Array<{ id: string; name: string; url: string; ua?: string }> = [
   { id: 'douyu', name: '斗鱼一起看', url: 'https://sub.ottiptv.cc/douyuyqk.m3u' },
   { id: 'yy', name: 'YY 轮播', url: 'https://sub.ottiptv.cc/yylunbo.m3u' },
 ];
+
+// Upstream live.txt mislabels this bfgd program ID as CCTV1; demote it below working lines.
+const KNOWN_BAD_LIVE_URLS = new Set(['http://120.76.248.139/live/bfgd/4200000489.m3u8']);
+const LIVE_CACHE_TTL_MS = 30 * 60_000;
+const PREFS_KEY = 'tv-live-prefs';
+
 export interface LiveChannel {
   id: string;
   title: string;
   group: string;
   url: string;
   headers: Record<string, string>;
+}
+
+export interface LivePrefs {
+  favorites: string[];
+  preferred: Record<string, string>;
+  demoted: string[];
+  defaultSource?: string;
+}
+
+const emptyPrefs = (): LivePrefs => ({ favorites: [], preferred: {}, demoted: [] });
+
+async function readPrefs(ctx: SourceContext): Promise<LivePrefs> {
+  try {
+    const raw = await ctx.storage?.get(PREFS_KEY);
+    if (typeof raw !== 'string') return emptyPrefs();
+    const parsed = JSON.parse(raw) as Partial<LivePrefs>;
+    const favorites = Array.isArray(parsed.favorites)
+      ? parsed.favorites.filter((x): x is string => typeof x === 'string').slice(0, 500)
+      : [];
+    const demoted = Array.isArray(parsed.demoted)
+      ? parsed.demoted.filter((x): x is string => typeof x === 'string').slice(0, 500)
+      : [];
+    const preferred: Record<string, string> = {};
+    if (parsed.preferred && typeof parsed.preferred === 'object' && !Array.isArray(parsed.preferred)) {
+      for (const [k, v] of Object.entries(parsed.preferred).slice(0, 500)) {
+        if (typeof v === 'string' && v.length <= 64) preferred[k.slice(0, 120)] = v;
+      }
+    }
+    const defaultSource =
+      typeof parsed.defaultSource === 'string' && parsed.defaultSource.length <= 80 ? parsed.defaultSource : undefined;
+    return { favorites, preferred, demoted, ...(defaultSource ? { defaultSource } : {}) };
+  } catch {
+    return emptyPrefs();
+  }
+}
+
+async function writePrefs(ctx: SourceContext, prefs: LivePrefs): Promise<void> {
+  try {
+    await ctx.storage?.set(PREFS_KEY, JSON.stringify(prefs));
+  } catch {}
 }
 
 /** Read channel lists, never HLS segment lists or executable TVBox scripts. */
@@ -102,45 +150,187 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
   return { channels, unsupported };
 }
 
+interface LiveCacheEntry {
+  value: ReturnType<typeof parseLiveList>;
+  hash: string;
+  etag?: string;
+  expires: number;
+  refreshing?: Promise<void>;
+}
+
+interface DiskLiveCache {
+  body: string;
+  finalUrl: string;
+  hash: string;
+  etag?: string;
+  savedAt: number;
+}
+
+function readDiskCache(dir: string | undefined, url: string): LiveCacheEntry | undefined {
+  if (!dir) return undefined;
+  try {
+    const file = join(dir, 'live-' + createHash('sha256').update(url).digest('hex').slice(0, 24) + '.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as DiskLiveCache;
+    if (typeof saved.body !== 'string' || typeof saved.finalUrl !== 'string') return undefined;
+    const value = parseLiveList(saved.body, new URL(saved.finalUrl));
+    if (!value.channels.length) return undefined;
+    return {
+      value,
+      hash: saved.hash || createHash('sha256').update(saved.body).digest('hex').slice(0, 12),
+      ...(saved.etag ? { etag: saved.etag } : {}),
+      expires: (saved.savedAt || 0) + LIVE_CACHE_TTL_MS,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function writeDiskCache(dir: string | undefined, url: string, payload: DiskLiveCache): void {
+  if (!dir) return;
+  try {
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'live-' + createHash('sha256').update(url).digest('hex').slice(0, 24) + '.json');
+    const tmp = file + '.tmp';
+    writeFileSync(tmp, JSON.stringify(payload));
+    renameSync(tmp, file);
+  } catch {}
+}
+
 export function createLiveTv(
   open = openPublicHttp,
   imported?: (ctx: SourceContext) => Promise<Array<{ id: string; name: string; url: string }>>,
+  cacheDir = process.env.DATA_DIR ? join(process.env.DATA_DIR, 'tv-cache') : undefined,
 ) {
-  const cache = new Map<string, { expires: number; value: ReturnType<typeof parseLiveList> }>();
+  const cache = new Map<string, LiveCacheEntry>();
+
+  async function fetchLiveSource(
+    source: { url: string; ua?: string },
+    previous: LiveCacheEntry | undefined,
+    signal: AbortSignal,
+  ): Promise<LiveCacheEntry> {
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': 'ua' in source && typeof source.ua === 'string' ? source.ua : 'okhttp/4.12.0',
+      'accept-encoding': 'gzip, deflate',
+      ...(previous?.etag ? { 'if-none-match': previous.etag } : {}),
+    };
+    const { response, url } = await open(publicHttpUrl(source.url), reqHeaders, signal);
+    if (response.statusCode === 304 && previous) {
+      response.destroy();
+      const renewed: LiveCacheEntry = { ...previous, expires: Date.now() + LIVE_CACHE_TTL_MS };
+      delete renewed.refreshing;
+      cache.set(source.url, renewed);
+      return renewed;
+    }
+    if (response.statusCode !== 200 || /^video\//i.test(String(response.headers['content-type'] ?? ''))) {
+      response.destroy();
+      throw upstreamError();
+    }
+    const body = await readPublicText(response);
+    const hash = createHash('sha256').update(body).digest('hex').slice(0, 12);
+    const etag = typeof response.headers.etag === 'string' ? response.headers.etag : undefined;
+    if (previous && previous.hash === hash) {
+      const renewed: LiveCacheEntry = {
+        ...previous,
+        ...(etag ? { etag } : {}),
+        expires: Date.now() + LIVE_CACHE_TTL_MS,
+      };
+      delete renewed.refreshing;
+      cache.set(source.url, renewed);
+      writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: Date.now() });
+      return renewed;
+    }
+    const value = parseLiveList(body, url);
+    if (!value.channels.length) throw badRequest('直播来源没有网页可用的频道，请换一个来源', 'TV_LIVE_EMPTY');
+    const entry: LiveCacheEntry = {
+      value,
+      hash,
+      ...(etag ? { etag } : {}),
+      expires: Date.now() + LIVE_CACHE_TTL_MS,
+    };
+    if (cache.size >= 16) cache.delete(cache.keys().next().value!);
+    cache.set(source.url, entry);
+    writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: Date.now() });
+    return entry;
+  }
+
   return async function livePage(
     ctx: SourceContext,
     values: Record<string, unknown>,
-    playing: boolean,
+    mode: boolean | 'live' | 'live-play' | 'live-pref',
   ): Promise<ExtensionPage> {
+    const action = typeof mode === 'boolean' ? (mode ? 'live-play' : 'live') : mode;
     const config = ctx.instance.config as { liveUrl?: string } | null;
     const defaults = [...lists, ...((await imported?.(ctx)) ?? [])];
     const sources = config?.liveUrl
       ? [...defaults, { id: 'custom', name: '自定义直播', url: config.liveUrl }]
       : defaults;
-    const sourceId = values.source ?? 'xc-live',
-      source = sources.find((s) => s.id === sourceId);
-    if (!source) throw badRequest('未知直播来源');
-    let entry = cache.get(source.url);
-    if (!entry || entry.expires < Date.now()) {
-      const { response, url } = await open(
-        publicHttpUrl(source.url),
-        {
-          'User-Agent': 'ua' in source && typeof source.ua === 'string' ? source.ua : 'okhttp/4.12.0',
-          'accept-encoding': 'gzip, deflate',
-        },
-        ctx.signal,
-      );
-      if (response.statusCode !== 200 || /^video\//i.test(String(response.headers['content-type'] ?? ''))) {
-        response.destroy();
-        throw upstreamError();
+    const prefs = await readPrefs(ctx);
+    let prefsDirty = false;
+
+    if (action === 'live-pref') {
+      const op = String(values.op ?? '');
+      const title = typeof values.title === 'string' ? values.title.trim().slice(0, 120) : '';
+      const channelId = typeof values.channel === 'string' ? values.channel.trim().slice(0, 64) : '';
+      if (op === 'favorite' && title) {
+        prefs.favorites = prefs.favorites.includes(title)
+          ? prefs.favorites.filter((x) => x !== title)
+          : [title, ...prefs.favorites].slice(0, 500);
+        prefsDirty = true;
+      } else if (op === 'prefer' && title && channelId) {
+        prefs.preferred[title] = channelId;
+        prefs.demoted = prefs.demoted.filter((id) => id !== channelId);
+        prefsDirty = true;
+      } else if (op === 'demote' && channelId) {
+        if (!prefs.demoted.includes(channelId)) prefs.demoted = [channelId, ...prefs.demoted].slice(0, 500);
+        if (title && prefs.preferred[title] === channelId) delete prefs.preferred[title];
+        prefsDirty = true;
+      } else if (op === 'undemote' && channelId) {
+        prefs.demoted = prefs.demoted.filter((id) => id !== channelId);
+        prefsDirty = true;
       }
-      const value = parseLiveList(await readPublicText(response), url);
-      if (!value.channels.length) throw badRequest('直播来源没有网页可用的频道，请换一个来源', 'TV_LIVE_EMPTY');
-      entry = { value, expires: Date.now() + 60000 };
-      if (cache.size >= 8) cache.delete(cache.keys().next().value!);
-      cache.set(source.url, entry);
+      if (prefsDirty) await writePrefs(ctx, prefs);
     }
+
+    const requestedSource = typeof values.source === 'string' && values.source ? values.source : undefined;
+    const sourceId = requestedSource ?? (prefs.defaultSource && sources.some((s) => s.id === prefs.defaultSource) ? prefs.defaultSource : 'xc-live');
+    const source = sources.find((s) => s.id === sourceId);
+    if (!source) throw badRequest('未知直播来源');
+    if (requestedSource && requestedSource !== prefs.defaultSource && action === 'live') {
+      prefs.defaultSource = requestedSource;
+      prefsDirty = true;
+    }
+
+    let entry = cache.get(source.url) ?? readDiskCache(cacheDir, source.url);
+    if (entry && !cache.has(source.url)) cache.set(source.url, entry);
+    const forceRefresh = values.refresh === true;
+    if (!entry || forceRefresh) {
+      entry = await fetchLiveSource(source, entry, ctx.signal);
+    } else if (entry.expires <= Date.now() && !entry.refreshing) {
+      // Serve stale cache immediately and refresh silently in the background.
+      const current = entry;
+      current.refreshing = fetchLiveSource(source, current, AbortSignal.timeout(15_000))
+        .then(() => undefined)
+        .catch(() => {
+          current.expires = Date.now() + 5 * 60_000;
+          delete current.refreshing;
+        });
+    }
+
     const { channels, unsupported } = entry.value;
+    const playing = action === 'live-play';
+    let playedChannel: LiveChannel | undefined;
+    if (playing) {
+      playedChannel = channels.find((c) => c.id === values.channel);
+      if (!playedChannel) throw badRequest('频道已更新，请刷新列表后重选', 'TV_LIVE_CHANNEL');
+      if (values.prefer === true && !prefs.demoted.includes(playedChannel.id)) {
+        if (prefs.preferred[playedChannel.title] !== playedChannel.id) {
+          prefs.preferred[playedChannel.title] = playedChannel.id;
+          prefsDirty = true;
+        }
+      }
+    }
+    if (prefsDirty) await writePrefs(ctx, prefs);
+
     const groups = [...new Set(channels.map((c) => c.group))];
     const group = typeof values.group === 'string' && groups.includes(values.group) ? values.group : '';
     const query = typeof values.query === 'string' ? values.query.trim().slice(0, 120) : '';
@@ -150,6 +340,7 @@ export function createLiveTv(
       (c) =>
         (!group || c.group === group) && (!query || c.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
     );
+    const demotedSet = new Set(prefs.demoted);
     const grouped: Array<{ title: string; group: string; lines: LiveChannel[] }> = [];
     const byKey = new Map<string, { title: string; group: string; lines: LiveChannel[] }>();
     for (const channel of filtered) {
@@ -162,15 +353,27 @@ export function createLiveTv(
       }
       bucket.lines.push(channel);
     }
-    for (const bucket of grouped)
-      bucket.lines.sort((a, b) => Number(b.url.startsWith('https:')) - Number(a.url.startsWith('https:')));
-    const selected = grouped.slice((page - 1) * 50, page * 50);
+    const lineScore = (channel: LiveChannel, preferredId?: string) => {
+      if (preferredId && channel.id === preferredId) return 3;
+      if (demotedSet.has(channel.id) || KNOWN_BAD_LIVE_URLS.has(channel.url)) return -1;
+      return channel.url.startsWith('https:') ? 2 : 1;
+    };
+    for (const bucket of grouped) {
+      const preferredId = prefs.preferred[bucket.title];
+      bucket.lines.sort((a, b) => lineScore(b, preferredId) - lineScore(a, preferredId));
+    }
+    const pageSize = values.limit === 200 ? 200 : 50;
+    const selected = grouped.slice((page - 1) * pageSize, page * pageSize);
     const formValues = { source: source.id, group, query };
+    const prefsHash = createHash('sha256')
+      .update(entry.hash + '\0' + JSON.stringify(prefs))
+      .digest('hex')
+      .slice(0, 12);
     const result: ExtensionPage = {
       title: 'TV 直播',
       activeTab: 'live',
       tabs: [{ id: 'live', title: '直播', forms: [] }],
-      description: '选择频道进入统一播放器，设备直接读取源站视频，可在播放页换台和切换线路。',
+      description: '选择频道直接播放。列表标明 HTTPS / HTTP，HTTP 频道可选择本机播放器、新网页打开或手动确认服务器转发。',
       forms: [
         {
           id: 'live',
@@ -208,10 +411,12 @@ export function createLiveTv(
               description: `${channel.group} · ${protoLabel}` + (lineCount > 1 ? ` · ${lineCount} 条线路` : ''),
               forms: channel.lines.slice(0, 16).map((line, index) => {
                 const proto = line.url.startsWith('https:') ? 'HTTPS' : 'HTTP';
+                const bad = demotedSet.has(line.id) || KNOWN_BAD_LIVE_URLS.has(line.url);
+                const suffix = bad ? ' · 标错' : '';
                 return {
                   id: 'live-play',
                   title: channel.title,
-                  submit: lineCount > 1 ? `线路 ${index + 1} (${proto})` : `播放 (${proto})`,
+                  submit: lineCount > 1 ? `线路 ${index + 1} (${proto}${suffix})` : `播放 (${proto}${suffix})`,
                   fields: [],
                   values: { ...formValues, page, channel: line.id },
                 };
@@ -226,6 +431,17 @@ export function createLiveTv(
           format: 'json',
           text: JSON.stringify({ name: source.name, url: source.url }),
         },
+        {
+          title: '直播偏好',
+          format: 'json',
+          text: JSON.stringify({
+            version: prefsHash,
+            source: source.id,
+            favorites: prefs.favorites,
+            demoted: prefs.demoted,
+            preferred: prefs.preferred,
+          }),
+        },
       ],
       notice: `共 ${grouped.length} 个频道（${channels.length} 条线路）${unsupported ? `，已过滤 ${unsupported} 个音频或不支持网页播放的地址` : ''}。频道可用性取决于直播源。`,
     };
@@ -237,7 +453,7 @@ export function createLiveTv(
         fields: [],
         values: { ...formValues, page: page - 1 },
       });
-    if (grouped.length > page * 50)
+    if (grouped.length > page * pageSize)
       result.forms.push({
         id: 'live',
         title: '下一页',
@@ -245,17 +461,15 @@ export function createLiveTv(
         fields: [],
         values: { ...formValues, page: page + 1 },
       });
-    if (playing) {
-      const channel = channels.find((c) => c.id === values.channel);
-      if (!channel) throw badRequest('频道已更新，请刷新列表后重选', 'TV_LIVE_CHANNEL');
+    if (playedChannel) {
       const playback: PlaybackRequest = {
-        title: channel.title,
-        url: channel.url,
+        title: playedChannel.title,
+        url: playedChannel.url,
         headers: {
           'User-Agent': 'ua' in source && typeof source.ua === 'string' ? source.ua : 'okhttp/4.12.0',
-          ...channel.headers,
+          ...playedChannel.headers,
         },
-        kind: /\.mp4$/i.test(new URL(channel.url).pathname) ? 'file' : 'hls',
+        kind: /\.mp4$/i.test(new URL(playedChannel.url).pathname) ? 'file' : 'hls',
       };
       result.playback = playback;
     }

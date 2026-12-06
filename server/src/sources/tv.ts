@@ -427,8 +427,8 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
         return { ...page, ...result };
       }
       if (action === 'search-page') return { ...page, activeTab: 'search' };
-      if (action === 'live' || action === 'live-play') {
-        const live = await livePage(ctx, values, action === 'live-play');
+      if (action === 'live' || action === 'live-play' || action === 'live-pref') {
+        const live = await livePage(ctx, values, action);
         return {
           ...page,
           ...live,

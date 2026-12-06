@@ -161,3 +161,47 @@ test('live TV filters pure-audio streams and aggregates multi-line channels with
   const secondPlay = extensionPage(await live(ctx, cctv3.forms![1]!.values!, true));
   assert.equal(secondPlay.playback!.url, 'http://8.8.8.8:8080/live/cctv3.m3u8');
 });
+test('live TV demotes known bad CCTV1 line, persists preferred/demoted/favorites, and caches with version', async () => {
+  const store = new Map<string, string>();
+  const userCtx: SourceContext = {
+    ...ctx,
+    storage: {
+      get: async (k) => store.get(k),
+      set: async (k, v) => void store.set(k, v),
+      delete: async (k) => void store.delete(k),
+    },
+  };
+  let fetches = 0;
+  const live = createLiveTv(async (url) => {
+    fetches++;
+    return {
+      url,
+      response: message(
+        [
+          '央视,#genre#',
+          'CCTV1,http://120.76.248.139/live/bfgd/4200000489.m3u8',
+          'CCTV1,http://8.8.8.8:8080/live/cctv1_good.m3u8',
+          'CCTV1,http://8.8.8.8:8080/live/cctv1_alt.m3u8',
+        ].join('\n'),
+      ),
+    };
+  }, undefined, undefined);
+  const initial = extensionPage(await live(userCtx, {}, 'live'));
+  const cctv1 = initial.sections![0]!.items[0]!;
+  assert.equal(cctv1.forms!.length, 3);
+  // Known bad upstream URL is demoted to the last line automatically.
+  const firstUrl = extensionPage(await live(userCtx, cctv1.forms![0]!.values!, 'live-play')).playback!.url;
+  assert.equal(firstUrl, 'http://8.8.8.8:8080/live/cctv1_good.m3u8');
+  assert.match(cctv1.forms![2]!.submit, /标错/);
+
+  // Prefer line 2 -> becomes line 1 on next list.
+  const altId = String(cctv1.forms![1]!.values!.channel);
+  await live(userCtx, { op: 'prefer', title: 'CCTV1', channel: altId }, 'live-pref');
+  await live(userCtx, { op: 'favorite', title: 'CCTV1' }, 'live-pref');
+  const updated = extensionPage(await live(userCtx, {}, 'live'));
+  assert.equal(updated.sections![0]!.items[0]!.forms![0]!.values!.channel, altId);
+  const prefsOut = JSON.parse(updated.outputs!.find((o) => o.title === '直播偏好')!.text);
+  assert.deepEqual(prefsOut.favorites, ['CCTV1']);
+  assert.equal(typeof prefsOut.version, 'string');
+  assert.equal(fetches, 1);
+});

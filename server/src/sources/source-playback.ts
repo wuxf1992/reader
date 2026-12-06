@@ -11,7 +11,7 @@ export interface PlaybackContext {
   action: string;
   values: Record<string, unknown>;
 }
-const videoActions = new Set(['live', 'live-play', 'episodes', 'play', 'search', 'discover', 'search-page']);
+const videoActions = new Set(['live', 'live-play', 'live-pref', 'episodes', 'play', 'search', 'discover', 'search-page']);
 export function playbackPage(page: ExtensionPage, tv = false) {
   const forms = (list?: ExtensionForm[]) =>
     list?.filter(
@@ -31,12 +31,14 @@ export function playbackPage(page: ExtensionPage, tv = false) {
       })),
     })),
   });
+  const safeOutputs = page.outputs?.filter((entry) => entry.title === '直播偏好');
   return {
     title: page.title,
     notice: page.notice,
     noticeKind: page.noticeKind,
     activeTab: page.activeTab,
     ...content(page),
+    ...(safeOutputs?.length ? { outputs: safeOutputs } : {}),
     tabs: (tv ? page.tabs : undefined)
       ?.filter((tab) => ['live', 'search', 'discover'].includes(tab.id))
       .map((tab) => ({ id: tab.id, title: tab.title, ...content(tab) })),

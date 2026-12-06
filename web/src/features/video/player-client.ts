@@ -24,6 +24,29 @@ export type Workspace = {
 };
 export type VideoItem = { id: string; title: string; description?: string; forms?: ExtensionForm[] };
 export type Subtitle = { id: string; label: string; language: string };
+export type LivePrefsPayload = {
+  version?: string;
+  source?: string;
+  favorites: string[];
+  demoted: string[];
+  preferred: Record<string, string>;
+};
+export function parseLivePrefs(page?: ExtensionPage): LivePrefsPayload | undefined {
+  const raw = page?.outputs?.find((entry) => entry.title === '直播偏好')?.text;
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Partial<LivePrefsPayload>;
+    return {
+      ...(typeof parsed.version === 'string' ? { version: parsed.version } : {}),
+      ...(typeof parsed.source === 'string' ? { source: parsed.source } : {}),
+      favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter((x): x is string => typeof x === 'string') : [],
+      demoted: Array.isArray(parsed.demoted) ? parsed.demoted.filter((x): x is string => typeof x === 'string') : [],
+      preferred: parsed.preferred && typeof parsed.preferred === 'object' ? parsed.preferred : {},
+    };
+  } catch {
+    return undefined;
+  }
+}
 export async function playerJson<T>(
   url: string,
   body?: unknown,
@@ -81,6 +104,14 @@ export class SourcePlayerClient {
     this.initial = readDevicePlayback(hash);
     this.base = this.initial.info?.replace(/\/api\/v1\/sources\/playback\/.*$/, '') ?? '';
   }
+  initialVideo(): Video {
+    return videoFromWorkspace({
+      playback: this.initial,
+      page: { title: this.initial.title, forms: [] },
+      tv: this.initial.mode === 'live',
+      values: {},
+    });
+  }
   async load(signal?: AbortSignal) {
     this.state = this.initial.workspace
       ? await playerJson<Workspace>(this.initial.workspace, undefined, {}, 'GET', signal)
@@ -98,18 +129,9 @@ export class SourcePlayerClient {
     );
     return this.state!;
   }
-  async video(state: Workspace, signal?: AbortSignal) {
-    let video = videoFromWorkspace(state);
-    if (this.initial.info) {
-      try {
-        const value = await playerJson<{ url: string }>(this.initial.info, undefined, {}, 'GET', signal, 8000);
-        const url = safeHttpUrl(value.url, 8192);
-        if (url) video = { ...video, url };
-      } catch {
-        if (signal?.aborted) throw signal.reason;
-      }
-    }
-    return video;
+  async video(state: Workspace, _signal?: AbortSignal) {
+    // Play directly from the resolved source URL; skip blocking 8s HEAD /info probe.
+    return videoFromWorkspace(state);
   }
 }
 export class LibraryPlayerClient {
