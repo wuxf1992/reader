@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ExtensionForm } from '../../api/sources.ts';
 import { Icon } from '../../ui/icon.tsx';
 import { Select } from '../../ui/select.tsx';
-import { SourceCastControls } from '../sources/components/SourceCastControls.tsx';
 import { playSourceVideo } from '../sources/source-video.ts';
 import { playerEndpoint } from '../sources/device-playback.ts';
 import {
@@ -22,6 +21,7 @@ type LineProbe =
   | { state: 'mixed' };
 
 const FIT_KEY = 'reader.live.videoFit';
+const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
 const FIT_ORDER: VideoFit[] = ['contain', '16x9', '4x3', 'cover', 'fill'];
 const FIT_SHORT: Record<VideoFit, string> = {
   contain: '原始',
@@ -37,6 +37,12 @@ const FIT_FULL: Record<VideoFit, string> = {
   cover: '等比铺满',
   fill: '全屏拉伸',
 };
+
+function haptic() {
+  try {
+    navigator.vibrate?.(8);
+  } catch {}
+}
 
 function readFit(): VideoFit {
   try {
@@ -97,7 +103,7 @@ function formatResolution(w: number, h: number): string {
 
 function formatLatency(probe?: LineProbe): { text: string; tone: string } | null {
   if (!probe) return null;
-  if (probe.state === 'testing') return { text: '测速中…', tone: '' };
+  if (probe.state === 'testing') return { text: '测速中', tone: '' };
   if (probe.state === 'mixed') return { text: 'HTTP 源', tone: '' };
   if (probe.state === 'timeout') return { text: '超时', tone: 'is-slow' };
   if (probe.ms >= 1000) return { text: `${(probe.ms / 1000).toFixed(1)}s`, tone: 'is-slow' };
@@ -126,8 +132,10 @@ async function measureLineLatency(url: string, signal: AbortSignal): Promise<Lin
 }
 
 const sameChannel = (video: Video | undefined, item: VideoItem) => Boolean(video && video.title === item.title);
+const isLandscapeSheet = () =>
+  typeof window !== 'undefined' && (window.innerWidth >= 721 || window.innerWidth > window.innerHeight);
 
-/** Adaptive TVBox / FongMi live TV player with aspect ratio modes, live speed telemetry, and line latency probing. */
+/** Cinema dark-glass live TV player with vsync rAF gestures, drag-to-dismiss sheets, and live telemetry. */
 export function LivePlayerView({
   client,
   onSwitchToVod,
@@ -152,8 +160,12 @@ export function LivePlayerView({
   const [lineLatencies, setLineLatencies] = useState<Record<string, LineProbe>>({});
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [linesOpen, setLinesOpen] = useState(false);
-  const [hudVisible, setHudVisible] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [locked, setLocked] = useState(false);
+  const [lockHint, setLockHint] = useState(false);
+  const [pulseIcon, setPulseIcon] = useState<'play' | 'pause' | null>(null);
+  const [swipePreview, setSwipePreview] = useState<{ dir: 'prev' | 'next'; title: string; ready: boolean } | null>(null);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
   const [fit, setFit] = useState<VideoFit>(readFit);
@@ -166,17 +178,46 @@ export function LivePlayerView({
 
   const root = useRef<HTMLElement>(null);
   const media = useRef<HTMLVideoElement>(null);
+  const videoFrameRef = useRef<HTMLDivElement>(null);
+  const drawerRef = useRef<HTMLElement>(null);
+  const linesRef = useRef<HTMLElement>(null);
+  const moreRef = useRef<HTMLElement>(null);
   const drawerListRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   const operation = useRef<AbortController | null>(null);
   const probeAbort = useRef<AbortController | null>(null);
   const hudTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
+  const lockTimer = useRef<number | undefined>(undefined);
+  const pulseTimer = useRef<number | undefined>(undefined);
   const searchTimer = useRef<number | undefined>(undefined);
   const tapTimer = useRef<number | undefined>(undefined);
-  const touch = useRef<{ x: number; y: number } | null>(null);
+  const rafId = useRef<number | undefined>(undefined);
   const lastStatAt = useRef(0);
   const lastPerfIdx = useRef(0);
+
+  // VSync gesture state kept strictly in refs to avoid React re-renders during 60/120Hz touchmove.
+  const canvasTouch = useRef<{
+    mode: 'none' | 'swipe' | 'pinch';
+    x: number;
+    y: number;
+    t: number;
+    pinchStart: number;
+    pinchScale: number;
+    lastDir: 'prev' | 'next' | null;
+    lastReady: boolean;
+  }>({ mode: 'none', x: 0, y: 0, t: 0, pinchStart: 0, pinchScale: 1, lastDir: null, lastReady: false });
+
+  const sheetDrag = useRef<{
+    el: HTMLElement | null;
+    axis: 'y' | 'x-left' | 'x-right';
+    startX: number;
+    startY: number;
+    startTime: number;
+    delta: number;
+    active: boolean;
+    close: () => void;
+  } | null>(null);
 
   const base = client.base;
   const back = base ? base + '/#/tv?tab=live' : '';
@@ -187,7 +228,13 @@ export function LivePlayerView({
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
     window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => setNotice(''), 2600);
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 2400);
+  }, []);
+
+  const triggerPulse = useCallback((icon: 'play' | 'pause') => {
+    setPulseIcon(icon);
+    window.clearTimeout(pulseTimer.current);
+    pulseTimer.current = window.setTimeout(() => setPulseIcon(null), 520);
   }, []);
 
   const bumpHud = useCallback((keepOpen = false) => {
@@ -199,7 +246,7 @@ export function LivePlayerView({
   }, []);
 
   useEffect(() => {
-    if (anySheetOpen) {
+    if (anySheetOpen || locked) {
       window.clearTimeout(hudTimer.current);
       setHudVisible(false);
     } else if (error || paused || autoplayBlocked) {
@@ -208,18 +255,43 @@ export function LivePlayerView({
     } else {
       bumpHud(false);
     }
-  }, [anySheetOpen, error, paused, autoplayBlocked, bumpHud]);
+  }, [anySheetOpen, locked, error, paused, autoplayBlocked, bumpHud]);
 
   useEffect(
     () => () => {
       window.clearTimeout(hudTimer.current);
       window.clearTimeout(noticeTimer.current);
+      window.clearTimeout(lockTimer.current);
+      window.clearTimeout(pulseTimer.current);
       window.clearTimeout(searchTimer.current);
       window.clearTimeout(tapTimer.current);
+      if (rafId.current) window.cancelAnimationFrame(rafId.current);
       probeAbort.current?.abort();
     },
     [],
   );
+
+  // Persist last watched live channel title for TvPage "Continue Watching" pill.
+  useEffect(() => {
+    if (!video.title) return;
+    try {
+      localStorage.setItem(LAST_LIVE_KEY, JSON.stringify({ title: video.title, at: Date.now() }));
+    } catch {}
+  }, [video.title]);
+
+  // Auto-resume live playback smoothly when returning from iOS background / lock screen.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const el = media.current;
+      if (!el || paused || error || autoplayBlocked) return;
+      if (el.paused || el.readyState < 2) {
+        void el.play().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [paused, error, autoplayBlocked]);
 
   // Scroll ONLY the inner list container (never scrollIntoView, which scrolls outer fixed stages in WebKit).
   useEffect(() => {
@@ -273,6 +345,16 @@ export function LivePlayerView({
           (!query.trim() || item.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())),
       ),
     [items, onlyFavorites, favorites, query],
+  );
+
+  const adjacentChannel = useCallback(
+    (delta: number) => {
+      const list = queueItems.length ? queueItems : items;
+      if (!list.length) return undefined;
+      const idx = list.findIndex((item) => sameChannel(video, item));
+      return list[(idx + delta + list.length) % list.length];
+    },
+    [queueItems, items, video],
   );
 
   const probeAllLines = useCallback(() => {
@@ -405,20 +487,19 @@ export function LivePlayerView({
 
   const stepChannel = useCallback(
     (delta: number) => {
-      const list = queueItems.length ? queueItems : items;
-      if (!list.length) return;
-      const idx = list.findIndex((item) => sameChannel(video, item));
-      const next = list[(idx + delta + list.length) % list.length];
+      const next = adjacentChannel(delta);
       if (next?.forms?.[0]) {
+        haptic();
         flashNotice(next.title);
         void runAction(next.forms[0], { switchStream: true });
       }
     },
-    [queueItems, items, video, runAction, flashNotice],
+    [adjacentChannel, runAction, flashNotice],
   );
 
   const selectLine = useCallback(
     (entry: ExtensionForm, idx: number) => {
+      haptic();
       flashNotice(`切换到线路 ${idx + 1}`);
       setLinesOpen(false);
       void runAction(
@@ -443,6 +524,7 @@ export function LivePlayerView({
   const toggleDemoteLine = useCallback(
     (lineId: string, isCurrentlyBad: boolean) => {
       if (!lineId) return;
+      haptic();
       if (isCurrentlyBad) {
         setDemoted((prev) => prev.filter((id) => id !== lineId));
         flashNotice('已取消标错');
@@ -460,7 +542,6 @@ export function LivePlayerView({
           return id && id !== lineId && !nextDemoted.includes(id);
         });
         if (fallback) {
-          // Single atomic live-play request with demote avoids /workspace generation races.
           flashNotice('已标错沉底，切换到下一条线路');
           void runAction(
             {
@@ -483,6 +564,7 @@ export function LivePlayerView({
 
   const toggleFavorite = useCallback(
     (title: string) => {
+      haptic();
       setFavorites((prev) => {
         const next = prev.includes(title) ? prev.filter((x) => x !== title) : [title, ...prev].slice(0, 500);
         try {
@@ -507,19 +589,26 @@ export function LivePlayerView({
     [activeSource, activeGroup, onlyFavorites, favKey, runAction],
   );
 
-  const togglePlayPause = useCallback(() => {
-    const el = media.current;
-    if (!el) return;
-    if (el.paused) {
-      setAutoplayBlocked(false);
-      void el.play().catch(() => setAutoplayBlocked(true));
-    } else {
-      el.pause();
-    }
-  }, []);
+  const togglePlayPause = useCallback(
+    (withPulse = false) => {
+      const el = media.current;
+      if (!el) return;
+      haptic();
+      if (el.paused) {
+        setAutoplayBlocked(false);
+        if (withPulse) triggerPulse('play');
+        void el.play().catch(() => setAutoplayBlocked(true));
+      } else {
+        if (withPulse) triggerPulse('pause');
+        el.pause();
+      }
+    },
+    [triggerPulse],
+  );
 
   const chooseFit = useCallback(
     (next: VideoFit) => {
+      haptic();
       setFit(next);
       try {
         localStorage.setItem(FIT_KEY, next);
@@ -528,6 +617,75 @@ export function LivePlayerView({
     },
     [flashNotice],
   );
+
+  // VSync-locked sheet drag handlers (portrait pull-down / landscape pull-aside)
+  function startSheetDrag(
+    event: React.TouchEvent,
+    ref: React.RefObject<HTMLElement | null>,
+    sideDir: 'left' | 'right',
+    close: () => void,
+  ) {
+    if (event.touches.length !== 1 || !ref.current) return;
+    const t = event.touches[0]!;
+    const axis = isLandscapeSheet() ? (sideDir === 'left' ? 'x-left' : 'x-right') : 'y';
+    sheetDrag.current = {
+      el: ref.current,
+      axis,
+      startX: t.clientX,
+      startY: t.clientY,
+      startTime: performance.now(),
+      delta: 0,
+      active: false,
+      close,
+    };
+  }
+
+  function moveSheetDrag(event: React.TouchEvent) {
+    const drag = sheetDrag.current;
+    if (!drag || !drag.el || event.touches.length !== 1) return;
+    const t = event.touches[0]!;
+    const dx = t.clientX - drag.startX;
+    const dy = t.clientY - drag.startY;
+    let d = 0;
+    if (drag.axis === 'y') {
+      if (!drag.active && (dy < 8 || Math.abs(dy) < Math.abs(dx))) return;
+      d = Math.max(0, dy);
+    } else if (drag.axis === 'x-left') {
+      if (!drag.active && (dx > -8 || Math.abs(dx) < Math.abs(dy))) return;
+      d = Math.min(0, dx);
+    } else {
+      if (!drag.active && (dx < 8 || Math.abs(dx) < Math.abs(dy))) return;
+      d = Math.max(0, dx);
+    }
+    drag.active = true;
+    drag.delta = d;
+    const el = drag.el;
+    el.classList.add('is-dragging');
+    if (rafId.current) window.cancelAnimationFrame(rafId.current);
+    rafId.current = window.requestAnimationFrame(() => {
+      if (drag.axis === 'y') el.style.transform = `translate3d(0, ${d}px, 0)`;
+      else el.style.transform = `translate3d(${d}px, 0, 0)`;
+    });
+  }
+
+  function endSheetDrag() {
+    const drag = sheetDrag.current;
+    sheetDrag.current = null;
+    if (!drag || !drag.el) return;
+    if (rafId.current) window.cancelAnimationFrame(rafId.current);
+    const el = drag.el;
+    el.classList.remove('is-dragging');
+    el.style.transform = '';
+    if (!drag.active) return;
+    const elapsed = Math.max(1, performance.now() - drag.startTime);
+    const dist = Math.abs(drag.delta);
+    const velocity = dist / elapsed;
+    const size = drag.axis === 'y' ? el.clientHeight : el.clientWidth;
+    if (dist > Math.min(110, size * 0.24) || velocity > 0.45) {
+      haptic();
+      drag.close();
+    }
+  }
 
   // Single persistent <video> element; NO silent auto-failover — user controls line selection.
   useEffect(() => {
@@ -603,13 +761,11 @@ export function LivePlayerView({
     element.addEventListener('loadedmetadata', updateResolution);
     element.addEventListener('resize', updateResolution);
 
-    // 1s telemetry loop: buffer ahead, elapsed wait timer, stall detection, and native Safari speed fallback.
     const telemetry = window.setInterval(() => {
       if (disposed) return;
       if (element.videoWidth && element.videoHeight) {
         setResolution(formatResolution(element.videoWidth, element.videoHeight));
       }
-      // Compute buffered ahead seconds
       let ahead: number | null = null;
       const t = element.currentTime;
       for (let i = 0; i < element.buffered.length; i++) {
@@ -638,7 +794,6 @@ export function LivePlayerView({
         }
       }
 
-      // If engine hasn't reported speed in 5s, check PerformanceResourceTiming (works for CORS-enabled native HLS).
       if (Date.now() - lastStatAt.current > 4500) {
         try {
           const entries = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
@@ -734,7 +889,7 @@ export function LivePlayerView({
         setDrawerOpen((v) => !v);
       } else if (event.key === ' ') {
         event.preventDefault();
-        togglePlayPause();
+        togglePlayPause(true);
       } else if (event.key === 'ArrowUp' && !anySheetOpen) {
         event.preventDefault();
         stepChannel(-1);
@@ -759,6 +914,7 @@ export function LivePlayerView({
   }
 
   function enterFullscreen() {
+    haptic();
     const el = media.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
@@ -775,6 +931,7 @@ export function LivePlayerView({
     event.stopPropagation();
     const el = media.current;
     if (!el) return;
+    haptic();
     setAutoplayBlocked(false);
     setLoadingStream(true);
     void el.play().catch(() => {
@@ -801,7 +958,17 @@ export function LivePlayerView({
     setMoreOpen(true);
   }
 
+  function showLockButtonBriefly() {
+    setLockHint(true);
+    window.clearTimeout(lockTimer.current);
+    lockTimer.current = window.setTimeout(() => setLockHint(false), 2600);
+  }
+
   function onStageClick(event: React.MouseEvent<HTMLDivElement>) {
+    if (locked) {
+      showLockButtonBriefly();
+      return;
+    }
     if (moreOpen) {
       setMoreOpen(false);
       return;
@@ -819,10 +986,9 @@ export function LivePlayerView({
     if (tapTimer.current) {
       window.clearTimeout(tapTimer.current);
       tapTimer.current = undefined;
-      togglePlayPause();
+      togglePlayPause(true);
       return;
     }
-    // TVBox convention: tap center or left opens channel drawer; tap right toggles HUD.
     tapTimer.current = window.setTimeout(() => {
       tapTimer.current = undefined;
       if (relX < 0.72) {
@@ -831,7 +997,118 @@ export function LivePlayerView({
         setHudVisible((v) => !v);
         if (!hudVisible) bumpHud(false);
       }
-    }, 210);
+    }, 200);
+  }
+
+  function onCanvasTouchStart(event: React.TouchEvent<HTMLDivElement>) {
+    if (locked) return;
+    if (event.touches.length === 2 && !anySheetOpen) {
+      const a = event.touches[0]!;
+      const b = event.touches[1]!;
+      const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      canvasTouch.current = {
+        mode: 'pinch',
+        x: 0,
+        y: 0,
+        t: performance.now(),
+        pinchStart: Math.max(1, dist),
+        pinchScale: 1,
+        lastDir: null,
+        lastReady: false,
+      };
+      return;
+    }
+    if (event.touches.length === 1) {
+      const t = event.touches[0]!;
+      canvasTouch.current = {
+        mode: 'swipe',
+        x: t.clientX,
+        y: t.clientY,
+        t: performance.now(),
+        pinchStart: 0,
+        pinchScale: 1,
+        lastDir: null,
+        lastReady: false,
+      };
+    }
+  }
+
+  function onCanvasTouchMove(event: React.TouchEvent<HTMLDivElement>) {
+    const g = canvasTouch.current;
+    if (locked || g.mode === 'none') return;
+    if (g.mode === 'pinch' && event.touches.length === 2) {
+      const a = event.touches[0]!;
+      const b = event.touches[1]!;
+      const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      const raw = dist / g.pinchStart;
+      // Gentle damped preview scale strictly via rAF GPU transform
+      g.pinchScale = Math.max(0.82, Math.min(1.28, 1 + (raw - 1) * 0.55));
+      if (rafId.current) window.cancelAnimationFrame(rafId.current);
+      rafId.current = window.requestAnimationFrame(() => {
+        const frame = videoFrameRef.current;
+        if (frame) {
+          frame.classList.add('is-pinching');
+          frame.style.transform = `scale3d(${g.pinchScale}, ${g.pinchScale}, 1)`;
+        }
+      });
+      return;
+    }
+    if (g.mode === 'swipe' && !anySheetOpen && event.touches.length === 1) {
+      const t = event.touches[0]!;
+      const dx = t.clientX - g.x;
+      const dy = t.clientY - g.y;
+      if (Math.abs(dy) > 22 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+        const dir: 'prev' | 'next' = dy < 0 ? 'next' : 'prev';
+        const ready = Math.abs(dy) >= 68;
+        if (dir !== g.lastDir || ready !== g.lastReady) {
+          g.lastDir = dir;
+          g.lastReady = ready;
+          const target = adjacentChannel(dir === 'next' ? 1 : -1);
+          if (target) setSwipePreview({ dir, title: target.title, ready });
+        }
+      } else if (g.lastDir !== null) {
+        g.lastDir = null;
+        g.lastReady = false;
+        setSwipePreview(null);
+      }
+    }
+  }
+
+  function onCanvasTouchEnd(event: React.TouchEvent<HTMLDivElement>) {
+    const g = canvasTouch.current;
+    canvasTouch.current = { mode: 'none', x: 0, y: 0, t: 0, pinchStart: 0, pinchScale: 1, lastDir: null, lastReady: false };
+    setSwipePreview(null);
+    if (locked) return;
+
+    if (g.mode === 'pinch') {
+      if (rafId.current) window.cancelAnimationFrame(rafId.current);
+      const frame = videoFrameRef.current;
+      if (frame) {
+        frame.classList.remove('is-pinching');
+        frame.style.transform = '';
+      }
+      if (g.pinchScale > 1.1) chooseFit('cover');
+      else if (g.pinchScale < 0.91) chooseFit('contain');
+      return;
+    }
+
+    const end = event.changedTouches[0];
+    if (g.mode !== 'swipe' || !end) return;
+    const dx = end.clientX - g.x;
+    const dy = end.clientY - g.y;
+    if (anySheetOpen) {
+      if (dx < -65 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        setDrawerOpen(false);
+        setLinesOpen(false);
+        setMoreOpen(false);
+      }
+      return;
+    }
+    if (Math.abs(dy) >= 68 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+      stepChannel(dy < 0 ? 1 : -1);
+    } else if (dx > 75 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+      openChannelDrawer();
+    }
   }
 
   function submitDrawerSearch(nextQuery: string) {
@@ -871,43 +1148,22 @@ export function LivePlayerView({
 
   const stageClass =
     'live-stage' +
-    (hudVisible && !anySheetOpen ? ' is-hud' : '') +
+    (hudVisible && !anySheetOpen && !locked ? ' is-hud' : '') +
     (drawerOpen ? ' is-drawer' : '') +
     (linesOpen ? ' is-lines' : '') +
-    (moreOpen ? ' is-more' : '');
+    (moreOpen ? ' is-more' : '') +
+    (loadingStream ? ' is-buffering' : '');
 
   return (
     <main ref={root} data-theme="gray" data-mode="dark" className={stageClass}>
       <div
         className="live-canvas"
         onClick={onStageClick}
-        onTouchStart={(event) => {
-          if (event.touches.length !== 1) return;
-          touch.current = { x: event.touches[0]!.clientX, y: event.touches[0]!.clientY };
-        }}
-        onTouchEnd={(event) => {
-          const start = touch.current;
-          const end = event.changedTouches[0];
-          touch.current = null;
-          if (!start || !end) return;
-          const dx = end.clientX - start.x;
-          const dy = end.clientY - start.y;
-          if (anySheetOpen) {
-            if (dx < -65 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-              setDrawerOpen(false);
-              setLinesOpen(false);
-              setMoreOpen(false);
-            }
-            return;
-          }
-          if (Math.abs(dy) > 75 && Math.abs(dy) > Math.abs(dx) * 1.6) {
-            stepChannel(dy < 0 ? 1 : -1);
-          } else if (dx > 75 && Math.abs(dx) > Math.abs(dy) * 1.6) {
-            openChannelDrawer();
-          }
-        }}
+        onTouchStart={onCanvasTouchStart}
+        onTouchMove={onCanvasTouchMove}
+        onTouchEnd={onCanvasTouchEnd}
       >
-        <div className={`live-video-frame ratio-${fit}`}>
+        <div ref={videoFrameRef} className={`live-video-frame ratio-${fit}`}>
           <video
             ref={media}
             className={`live-video fit-${fit}`}
@@ -917,6 +1173,37 @@ export function LivePlayerView({
             muted={muted}
           />
         </div>
+
+        {pulseIcon && (
+          <div className="live-pulse-badge" aria-hidden="true">
+            <Icon name={pulseIcon} size={24} filled />
+          </div>
+        )}
+
+        {swipePreview && (
+          <div className={'live-swipe-preview' + (swipePreview.ready ? ' is-ready' : '')} role="status">
+            <span>{swipePreview.dir === 'next' ? '↓ 下一台' : '↑ 上一台'}</span>
+            <strong>{swipePreview.title}</strong>
+          </div>
+        )}
+
+        {locked && lockHint && (
+          <button
+            type="button"
+            className="live-unlock-pill"
+            onClick={(e) => {
+              e.stopPropagation();
+              haptic();
+              setLocked(false);
+              setLockHint(false);
+              bumpHud(false);
+              flashNotice('已解锁屏幕');
+            }}
+          >
+            <Icon name="lock" size={16} />
+            <span>点击解锁</span>
+          </button>
+        )}
 
         {autoplayBlocked && !error && !anySheetOpen && (
           <div className="live-center-overlay" role="status">
@@ -964,12 +1251,12 @@ export function LivePlayerView({
         )}
       </div>
 
-      {/* Minimal Top HUD */}
+      {/* Minimal Floating Top Glass HUD */}
       <header className="live-hud-top" onClick={(e) => e.stopPropagation()}>
         <div className="live-hud-inner">
           <div className="live-hud-left">
             {back && (
-              <a className="live-icon-btn" href={back} aria-label="返回频道列表">
+              <a className="live-glass-circle" href={back} aria-label="返回频道列表">
                 <Icon name="chevron-left" size={20} />
               </a>
             )}
@@ -981,19 +1268,20 @@ export function LivePlayerView({
               {telemetryParts.length > 0 && <span className="live-telemetry">{telemetryParts.join(' · ')}</span>}
             </div>
           </div>
-          <div className="live-hud-right">
+          <div className="live-dock-island">
             <button
               type="button"
-              className={'live-icon-btn' + (isFav ? ' is-active' : '')}
+              className={'live-dock-icon' + (isFav ? ' is-active' : '')}
               aria-label={isFav ? '取消收藏' : '收藏频道'}
               aria-pressed={isFav}
               onClick={() => toggleFavorite(video.title)}
             >
               <Icon name="star" size={18} filled={isFav} />
             </button>
+            <span className="live-dock-sep" aria-hidden="true" />
             <button
               type="button"
-              className="live-icon-btn"
+              className="live-dock-icon"
               aria-label="更多选项"
               aria-expanded={moreOpen}
               onClick={openMoreSheet}
@@ -1004,86 +1292,118 @@ export function LivePlayerView({
         </div>
       </header>
 
-      {/* Clean Bottom HUD */}
+      {/* Suspended Floating Glass Dock */}
       <footer className="live-hud-bottom" onClick={(e) => e.stopPropagation()}>
         <div className="live-controls-bar">
-          <div className="live-controls-group">
-            <button type="button" className="live-pill-btn is-accent" onClick={openChannelDrawer}>
+          <div className="live-dock-island">
+            <button type="button" className="live-dock-btn is-lead" onClick={openChannelDrawer}>
               <Icon name="menu" size={16} />
               <span>频道</span>
             </button>
             {lines.length > 0 && (
-              <button type="button" className="live-pill-btn" onClick={openLinesSheet}>
-                <Icon name="versions" size={16} />
-                <span>
-                  线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
-                </span>
-              </button>
+              <>
+                <span className="live-dock-sep" aria-hidden="true" />
+                <button type="button" className="live-dock-btn" onClick={openLinesSheet}>
+                  <Icon name="versions" size={16} />
+                  <span>
+                    线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
+                  </span>
+                </button>
+              </>
             )}
-            <button type="button" className="live-pill-btn" aria-label="切换画面比例" onClick={cycleFit}>
+            <span className="live-dock-sep" aria-hidden="true" />
+            <button type="button" className="live-dock-btn" aria-label="切换画面比例" onClick={cycleFit}>
               <span>{FIT_SHORT[fit]}</span>
             </button>
           </div>
-          <div className="live-controls-group">
+          <div className="live-dock-island">
             <button
               type="button"
-              className="live-icon-btn"
+              className="live-dock-icon"
               aria-label={paused ? '播放' : '暂停'}
-              onClick={togglePlayPause}
+              onClick={() => togglePlayPause(false)}
             >
               <Icon name={paused ? 'play' : 'pause'} size={18} />
             </button>
             <button
               type="button"
-              className={'live-icon-btn' + (muted ? ' is-active' : '')}
+              className={'live-dock-icon' + (muted ? ' is-active' : '')}
               aria-label={muted ? '取消静音' : '静音'}
-              onClick={() => setMuted((m) => !m)}
+              onClick={() => {
+                haptic();
+                setMuted((m) => !m);
+              }}
             >
               <Icon name="speaker" size={18} />
             </button>
-            <button type="button" className="live-icon-btn" aria-label="全屏" onClick={enterFullscreen}>
+            <button
+              type="button"
+              className="live-dock-icon"
+              aria-label="锁定屏幕"
+              onClick={() => {
+                haptic();
+                setLocked(true);
+                showLockButtonBriefly();
+              }}
+            >
+              <Icon name="unlock" size={16} />
+            </button>
+            <button type="button" className="live-dock-icon" aria-label="全屏" onClick={enterFullscreen}>
               <Icon name="fullscreen" size={18} />
             </button>
           </div>
         </div>
       </footer>
 
-      {/* Adaptive Channel Drawer: bottom sheet on mobile portrait, classic left dual-column on landscape/desktop */}
+      {/* Adaptive Dark-Glass Channel Drawer with VSync Drag-to-Dismiss */}
       <aside
+        ref={drawerRef}
         className="live-drawer"
         aria-label="频道菜单"
         aria-hidden={!drawerOpen}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="live-sheet-grip" aria-hidden="true" />
-        <div className="live-drawer-top">
-          {sourceOptions.length > 0 ? (
-            <div className="live-drawer-source">
-              <Select
-                aria-label="直播来源"
-                value={activeSource}
-                onChange={(event) => {
-                  setOnlyFavorites(false);
-                  setQuery('');
-                  void runAction(
-                    { id: 'live', values: { source: event.target.value, saveSource: true, limit: 200, page: 1 } },
-                    { switchStream: false, label: '切换来源…' },
-                  );
-                }}
-              >
-                {sourceOptions.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </Select>
-            </div>
-          ) : (
-            <strong className="live-drawer-heading">频道列表</strong>
-          )}
-          <button type="button" className="live-icon-btn" aria-label="关闭频道菜单" onClick={() => setDrawerOpen(false)}>
-            <Icon name="close" size={18} />
-          </button>
+        <div
+          className="live-drag-zone"
+          onTouchStart={(e) => startSheetDrag(e, drawerRef, 'left', () => setDrawerOpen(false))}
+          onTouchMove={moveSheetDrag}
+          onTouchEnd={endSheetDrag}
+        >
+          <div className="live-sheet-grip" aria-hidden="true" />
+          <div className="live-drawer-top">
+            {sourceOptions.length > 0 ? (
+              <div className="live-drawer-source">
+                <Select
+                  aria-label="直播来源"
+                  value={activeSource}
+                  onChange={(event) => {
+                    setOnlyFavorites(false);
+                    setQuery('');
+                    void runAction(
+                      { id: 'live', values: { source: event.target.value, saveSource: true, limit: 200, page: 1 } },
+                      { switchStream: false, label: '切换来源…' },
+                    );
+                  }}
+                >
+                  {sourceOptions.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            ) : (
+              <strong className="live-drawer-heading">频道列表</strong>
+            )}
+            <button
+              type="button"
+              className="live-close-btn"
+              aria-label="关闭频道菜单"
+              onClick={() => setDrawerOpen(false)}
+            >
+              <Icon name="close" size={18} />
+            </button>
+          </div>
         </div>
 
         <div className="live-drawer-body">
@@ -1147,7 +1467,7 @@ export function LivePlayerView({
               />
             </form>
             <div ref={drawerListRef} className="live-drawer-list" role="list">
-              {filteredItems.map((item) => {
+              {filteredItems.map((item, idx) => {
                 const current = sameChannel(video, item);
                 const fav = favorites.includes(item.title);
                 const count = item.forms?.filter((f) => f.id === 'live-play').length ?? 0;
@@ -1159,13 +1479,23 @@ export function LivePlayerView({
                       aria-current={current ? 'true' : undefined}
                       onClick={() => {
                         if (item.forms?.[0]) {
+                          haptic();
                           void runAction(item.forms[0], { switchStream: true });
                           setDrawerOpen(false);
                         }
                       }}
                     >
+                      <span className="live-ch-num">{String(idx + 1).padStart(2, '0')}</span>
                       <strong>{item.title}</strong>
-                      <small>{current ? '播放中' : count > 1 ? `${count} 线` : ''}</small>
+                      {current ? (
+                        <span className="live-eq" aria-label="播放中">
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                      ) : (
+                        count > 1 && <small>{count} 线</small>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -1192,7 +1522,9 @@ export function LivePlayerView({
                     key={entry.submit + idx}
                     type="button"
                     disabled={Boolean(busy)}
-                    onClick={() => void runAction({ id: entry.id, values: { ...(entry.values ?? {}), limit: 200 } }, { switchStream: false })}
+                    onClick={() =>
+                      void runAction({ id: entry.id, values: { ...(entry.values ?? {}), limit: 200 } }, { switchStream: false })
+                    }
                   >
                     {entry.submit}
                   </button>
@@ -1203,29 +1535,42 @@ export function LivePlayerView({
         </div>
       </aside>
 
-      {/* Manual Line Selector Sheet with Live Latency Probing */}
+      {/* Manual Line Selector Sheet with Live Latency Probing & Drag-to-Dismiss */}
       <aside
+        ref={linesRef}
         className="live-lines-sheet"
         aria-label="切换线路"
         aria-hidden={!linesOpen}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="live-sheet-grip" aria-hidden="true" />
-        <div className="live-drawer-top">
-          <div className="live-lines-head-meta">
-            <strong>切换线路</strong>
-            <span>{video.title}</span>
-          </div>
-          <div className="live-sheet-head-actions">
-            {lines.length > 0 && (
-              <button type="button" className="live-probe-btn" onClick={probeAllLines}>
-                <Icon name="speed" size={14} />
-                <span>测速</span>
+        <div
+          className="live-drag-zone"
+          onTouchStart={(e) => startSheetDrag(e, linesRef, 'right', () => setLinesOpen(false))}
+          onTouchMove={moveSheetDrag}
+          onTouchEnd={endSheetDrag}
+        >
+          <div className="live-sheet-grip" aria-hidden="true" />
+          <div className="live-drawer-top">
+            <div className="live-lines-head-meta">
+              <strong>切换线路</strong>
+              <span>{video.title}</span>
+            </div>
+            <div className="live-sheet-head-actions">
+              {lines.length > 0 && (
+                <button type="button" className="live-probe-btn" onClick={probeAllLines}>
+                  <Icon name="speed" size={14} />
+                  <span>测速</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="live-close-btn"
+                aria-label="关闭线路菜单"
+                onClick={() => setLinesOpen(false)}
+              >
+                <Icon name="close" size={18} />
               </button>
-            )}
-            <button type="button" className="live-icon-btn" aria-label="关闭线路菜单" onClick={() => setLinesOpen(false)}>
-              <Icon name="close" size={18} />
-            </button>
+            </div>
           </div>
         </div>
         <div className="live-lines-list" role="list">
@@ -1276,19 +1621,27 @@ export function LivePlayerView({
         </div>
       </aside>
 
-      {/* Unified Dark Glass Settings / More Sheet */}
+      {/* Symmetrical Dark-Glass Settings Sheet with Drag-to-Dismiss */}
       <aside
+        ref={moreRef}
         className="live-more-sheet"
         aria-label="更多操作"
         aria-hidden={!moreOpen}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="live-sheet-grip" aria-hidden="true" />
-        <div className="live-drawer-top">
-          <strong className="live-drawer-heading">画面与播放</strong>
-          <button type="button" className="live-icon-btn" aria-label="关闭" onClick={() => setMoreOpen(false)}>
-            <Icon name="close" size={18} />
-          </button>
+        <div
+          className="live-drag-zone"
+          onTouchStart={(e) => startSheetDrag(e, moreRef, 'right', () => setMoreOpen(false))}
+          onTouchMove={moveSheetDrag}
+          onTouchEnd={endSheetDrag}
+        >
+          <div className="live-sheet-grip" aria-hidden="true" />
+          <div className="live-drawer-top">
+            <strong className="live-drawer-heading">画面与播放</strong>
+            <button type="button" className="live-close-btn" aria-label="关闭" onClick={() => setMoreOpen(false)}>
+              <Icon name="close" size={18} />
+            </button>
+          </div>
         </div>
         <div className="live-more-body">
           <div className="live-more-section">
@@ -1309,8 +1662,8 @@ export function LivePlayerView({
           </div>
 
           <div className="live-more-section">
-            <span className="live-more-label">快捷操作</span>
-            <div className="live-more-grid">
+            <span className="live-more-label">播放控制</span>
+            <div className="live-action-row">
               <button
                 type="button"
                 onClick={() => {
@@ -1319,7 +1672,8 @@ export function LivePlayerView({
                   setRetry((r) => r + 1);
                 }}
               >
-                重新加载
+                <Icon name="refresh" size={16} />
+                <span>重连</span>
               </button>
               {document.pictureInPictureEnabled && (
                 <button
@@ -1329,7 +1683,8 @@ export function LivePlayerView({
                     setMoreOpen(false);
                   }}
                 >
-                  画中画
+                  <Icon name="fit-whole" size={16} />
+                  <span>画中画</span>
                 </button>
               )}
               {videoEl && 'webkitShowPlaybackTargetPicker' in videoEl && !videoEl.disableRemotePlayback && (
@@ -1341,7 +1696,8 @@ export function LivePlayerView({
                     ).webkitShowPlaybackTargetPicker()
                   }
                 >
-                  AirPlay
+                  <Icon name="external" size={16} />
+                  <span>AirPlay</span>
                 </button>
               )}
               {onSwitchToVod && workspace?.tv && (
@@ -1352,14 +1708,21 @@ export function LivePlayerView({
                     onSwitchToVod();
                   }}
                 >
-                  去点播
+                  <Icon name="video" size={16} />
+                  <span>去点播</span>
                 </button>
               )}
+            </div>
+          </div>
+
+          <div className="live-more-section">
+            <span className="live-more-label">外部播放器</span>
+            <div className="live-ext-row">
+              <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
+              <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
               <a href={video.url} target="_blank" rel="noopener noreferrer">
-                打开源地址
+                源地址
               </a>
-              <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC 播放</a>
-              <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse 播放</a>
             </div>
           </div>
 
@@ -1367,10 +1730,6 @@ export function LivePlayerView({
             <span>{engine || '设备直连'}</span>
             {telemetryParts.length > 0 && <span>{telemetryParts.join(' · ')}</span>}
           </div>
-
-          {video && !media.current?.disableRemotePlayback && (
-            <SourceCastControls media={media} url={video.url} kind={video.kind} title={video.title} relaying={false} />
-          )}
         </div>
       </aside>
 

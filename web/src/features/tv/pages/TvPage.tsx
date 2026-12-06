@@ -28,6 +28,7 @@ interface CachedPage {
 
 const FAV_STORAGE_KEY = 'reader.tv.liveFavorites';
 const VOD_HISTORY_KEY = 'reader.tv.vodHistory';
+const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
 const BOOTSTRAP_CACHE_PREFIX = 'reader.tv.bootstrap:';
 const LIVE_CACHE_PREFIX = 'reader.tv.live:';
 const DEFAULT_LIVE_SOURCE_KEY = 'reader.tv.defaultLiveSource';
@@ -169,6 +170,7 @@ export function TvPage() {
   const [favorites, setFavorites] = useState<string[]>(readFavorites);
   const [m3uCopied, setM3uCopied] = useState(false);
   const [activeChannelTitle, setActiveChannelTitle] = useState('');
+  const [lastLiveTitle, setLastLiveTitle] = useState(() => readJson<{ title?: string }>(LAST_LIVE_KEY)?.title ?? '');
   const [playback, setPlayback] = useState<ExtensionPage['playback']>();
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('');
@@ -344,6 +346,7 @@ export function TvPage() {
     if (mode !== 'live' || !source || !enabled) return;
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
+        setLastLiveTitle(readJson<{ title?: string }>(LAST_LIVE_KEY)?.title ?? '');
         loadLive(liveSource, group, channelQuery, false);
       }
     };
@@ -435,6 +438,8 @@ export function TvPage() {
       const target = lines[0];
       if (!target) return;
       setActiveChannelTitle(item.title);
+      setLastLiveTitle(item.title);
+      writeJson(LAST_LIVE_KEY, { title: item.title, at: Date.now() });
       void run('live-play', target.values ?? {}, `正在打开 ${item.title}…`);
     },
     [run],
@@ -789,8 +794,33 @@ export function TvPage() {
               ))}
             </div>
           )}
+          {!active && busy && (
+            <div className="tv-live-skeleton" aria-hidden="true">
+              {Array.from({ length: 6 }, (_, i) => (
+                <div key={i} className="tv-skeleton-row" />
+              ))}
+            </div>
+          )}
           {active && (
             <section className="tv-list-section tv-live-list-wrap" aria-label="直播频道">
+              {lastLiveTitle &&
+                !playback &&
+                (() => {
+                  const resumeItem = rawItems.find((it) => it.title === lastLiveTitle);
+                  if (!resumeItem) return null;
+                  return (
+                    <button
+                      type="button"
+                      className="tv-resume-pill"
+                      disabled={!!busy}
+                      onClick={() => playLiveItem(resumeItem)}
+                    >
+                      <Icon name="play" size={14} filled />
+                      <span>继续观看 · {resumeItem.title}</span>
+                      <Icon name="chevron-right" size={16} />
+                    </button>
+                  );
+                })()}
               <header className="tv-live-section-head">
                 <h2>
                   {onlyFavorites ? '收藏频道' : group || '全部频道'}
@@ -835,13 +865,22 @@ export function TvPage() {
                           className="tv-live-main"
                           onClick={() => playLiveItem(item)}
                         >
+                          <span className="tv-live-num">{String(index + 1).padStart(2, '0')}</span>
                           <span className="tv-live-name-wrap">
                             <strong className="tv-live-title">{item.title}</strong>
                             {showSub && <small className="tv-live-group">{itemGroup}</small>}
                           </span>
-                          <span className="tv-live-meta-tag">
-                            {isPlaying ? '播放中' : liveForms.length > 1 ? `${liveForms.length} 线` : ''}
-                          </span>
+                          {isPlaying ? (
+                            <span className="tv-eq" aria-label="播放中">
+                              <i />
+                              <i />
+                              <i />
+                            </span>
+                          ) : (
+                            <span className="tv-live-meta-tag">
+                              {liveForms.length > 1 ? `${liveForms.length} 线` : ''}
+                            </span>
+                          )}
                         </button>
                         <button
                           type="button"
