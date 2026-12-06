@@ -450,6 +450,32 @@
 .live-dock-btn {
   padding: 0 var(--space-3);
 }
+@keyframes live-pulse-dot {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.live-line-dot {
+  flex: none;
+  width: var(--space-1);
+  height: var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--color-muted);
+}
+.live-line-dot.is-ok {
+  background: var(--color-success-text);
+}
+.live-line-dot.is-connecting {
+  background: var(--color-brand);
+  animation: live-pulse-dot 1.1s ease-in-out infinite;
+}
+.live-line-dot.is-err {
+  background: var(--color-danger);
+}
 .live-dock-btn.is-lead {
   background: var(--cinema-glass-active);
   font-weight: 600;
@@ -881,8 +907,37 @@
   min-width: 0;
 }
 .live-line-info strong {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   font-size: var(--text-ui);
   font-weight: 600;
+}
+.live-line-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  background: var(--cinema-glass-active);
+  color: var(--color-muted);
+  font-size: var(--text-meta);
+  font-weight: 500;
+}
+.live-line-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-meta);
+  font-weight: 600;
+  color: var(--color-muted);
+  white-space: nowrap;
+}
+.live-line-state.is-ok {
+  color: var(--color-success-text);
+}
+.live-line-state.is-err {
+  color: var(--color-danger);
 }
 .live-line-info small {
   font-size: var(--text-meta);
@@ -1052,6 +1107,14 @@
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
 }
+.live-toast.is-success {
+  border-color: var(--color-success-text);
+  color: var(--color-success-text);
+}
+.live-toast.is-error {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
 
 /* Narrow phones (<= 420px): compact floating dock so both glass islands breathe cleanly */
 @media (max-width: 420px) {
@@ -1191,7 +1254,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .live-eq i,
-  .live-pulse-badge {
+  .live-pulse-badge,
+  .live-line-dot.is-connecting {
     animation: none;
   }
 }

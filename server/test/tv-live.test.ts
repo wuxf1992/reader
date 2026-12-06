@@ -194,13 +194,14 @@ test('live TV demotes known bad CCTV1 line, persists preferred/demoted/favorites
   assert.equal(firstUrl, 'http://8.8.8.8:8080/live/cctv1_good.m3u8');
   assert.match(cctv1.forms![2]!.submit, /标错/);
 
-  // Prefer line 2 -> becomes line 1 on next list.
+  // Prefer line 2 -> persisted in prefs while keeping stable line numbering (still index 1).
   const altId = String(cctv1.forms![1]!.values!.channel);
   await live(userCtx, { op: 'prefer', title: 'CCTV1', channel: altId }, 'live-pref');
   await live(userCtx, { op: 'favorite', title: 'CCTV1' }, 'live-pref');
   const updated = extensionPage(await live(userCtx, {}, 'live'));
-  assert.equal(updated.sections![0]!.items[0]!.forms![0]!.values!.channel, altId);
+  assert.equal(updated.sections![0]!.items[0]!.forms![1]!.values!.channel, altId);
   const prefsOut = JSON.parse(updated.outputs!.find((o) => o.title === '直播偏好')!.text);
+  assert.equal(prefsOut.preferred.CCTV1, altId);
   assert.deepEqual(prefsOut.favorites, ['CCTV1']);
   assert.equal(typeof prefsOut.version, 'string');
   assert.equal(fetches, 1);

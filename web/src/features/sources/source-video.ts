@@ -9,6 +9,28 @@ export type SourceTracks = {
   audioTrack(value: number): void;
 };
 
+let hlsModule: Promise<typeof import('hls.js')> | undefined;
+let mpegtsModule: Promise<typeof import('mpegts.js')> | undefined;
+
+function loadHls() {
+  return (hlsModule ??= import('hls.js'));
+}
+
+function loadMpegts() {
+  return (mpegtsModule ??= import('mpegts.js'));
+}
+
+/** Preload HLS/MPEG-TS playback engine chunks ahead of time so live switches never wait on dynamic JS downloads. */
+export function preloadVideoEngines() {
+  if (typeof window === 'undefined') return;
+  void loadHls().catch(() => {
+    hlsModule = undefined;
+  });
+  void loadMpegts().catch(() => {
+    mpegtsModule = undefined;
+  });
+}
+
 export function sourceVideoFormat(head: Uint8Array, mime: string): VideoFormat | undefined {
   const text = new TextDecoder()
     .decode(head)
@@ -54,27 +76,33 @@ export function playSourceVideo(
     const abort = new AbortController();
     const cancel = () => abort.abort();
     controller.signal.addEventListener('abort', cancel, { once: true });
-    const timer = window.setTimeout(cancel, 5000);
+    const timer = window.setTimeout(cancel, 2500);
     try {
       const response = await fetch(url, { signal: abort.signal, credentials: 'omit' });
-      if (!response.ok || !response.body) return undefined;
+      if (!response.ok) return undefined;
+      const mime = response.headers.get('content-type') ?? '';
+      if (/mpegurl/i.test(mime)) return 'hls';
+      if (/mp2t/i.test(mime)) return 'mpegts';
+      if (/flv/i.test(mime)) return 'flv';
+      if (/video\/mp4/i.test(mime)) return 'file';
+      if (!response.body) return undefined;
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;
-      while (size < 512) {
+      while (size < 16) {
         const next = await reader.read();
         if (next.done) break;
         chunks.push(next.value);
         size += next.value.length;
       }
-      const head = new Uint8Array(Math.min(size, 1024));
+      const head = new Uint8Array(Math.min(size, 64));
       let offset = 0;
       for (const chunk of chunks) {
         const bytes = chunk.subarray(0, head.length - offset);
         head.set(bytes, offset);
         offset += bytes.length;
       }
-      return sourceVideoFormat(head, response.headers.get('content-type') ?? '');
+      return sourceVideoFormat(head, mime);
     } catch {
       return undefined;
     } finally {
@@ -97,7 +125,7 @@ export function playSourceVideo(
       return;
     }
     if (format === 'mpegts' || format === 'flv') {
-      const { default: mpegts } = await import('mpegts.js');
+      const { default: mpegts } = await loadMpegts();
       if (disposed) return;
       // iPhone ManagedMediaSource requires an AirPlay alternative or disabled remote playback.
       video.disableRemotePlayback = true;
@@ -135,7 +163,7 @@ export function playSourceVideo(
       mode('设备原生 HLS · 直连源站');
       return;
     }
-    const { default: Hls } = await import('hls.js');
+    const { default: Hls } = await loadHls();
     if (disposed) return;
     if (!Hls.isSupported()) {
       fail('当前浏览器不支持此视频格式，请使用本机播放器。');
@@ -204,6 +232,7 @@ export function playSourceVideo(
         : /\.m3u8$/i.test(pathname)
           ? 'hls'
           : undefined;
+  if (known !== 'file') preloadVideoEngines();
   void (known ? start(known) : probe().then((format) => start(format ?? (kind === 'file' ? 'file' : 'hls')))).catch(() => fail());
   return () => {
     disposed = true;

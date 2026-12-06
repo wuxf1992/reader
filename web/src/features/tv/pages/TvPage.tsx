@@ -6,6 +6,7 @@ import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useMediaEnabled } from '../../../shared/stores/features.ts';
 import { useAuthStore } from '../../../shared/stores/auth.store.ts';
 import { SourcePlaybackPlayer } from '../../sources/components/SourcePlaybackPlayer.tsx';
+import { preloadVideoEngines } from '../../sources/source-video.ts';
 import { parseLivePrefs } from '../../video/player-client.ts';
 import { Button } from '../../../ui/toolkit.tsx';
 import { Select } from '../../../ui/select.tsx';
@@ -123,6 +124,7 @@ function prewarmPlayerAssets(baseUrl: string) {
       ensure('preconnect', origin);
     } catch {}
   }
+  preloadVideoEngines();
 }
 
 export function TvPage() {
@@ -354,6 +356,43 @@ export function TvPage() {
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [mode, source, enabled, liveSource, group, channelQuery, loadLive]);
 
+  // Preload top live channel groups in the background so tapping group chips renders instantly.
+  useEffect(() => {
+    if (mode !== 'live' || !source || !enabled || !live) return;
+    const liveGroups =
+      live.tabs
+        ?.find((t) => t.id === 'live')
+        ?.forms[0]?.fields.find((f) => f.key === 'group')
+        ?.options?.filter((opt) => opt.value && opt.value !== group)
+        .slice(0, 4) ?? [];
+    if (!liveGroups.length) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const opt of liveGroups) {
+          if (cancelled) return;
+          const key = liveCacheKey(liveSource || 'default', opt.value, '');
+          if (liveMemoryCache.current.has(key) || readJson<CachedPage>(key)) continue;
+          try {
+            const page = await api.sourcePage(source.id, 'tv', 'live', {
+              limit: 200,
+              ...(liveSource ? { source: liveSource } : {}),
+              group: opt.value,
+            });
+            if (cancelled) return;
+            const entry = { version: pageSignature(page), page };
+            liveMemoryCache.current.set(key, entry);
+            writeJson(key, entry);
+          } catch {}
+        }
+      })();
+    }, 1200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, source, enabled, live, liveSource, group, api, liveCacheKey]);
+
   function tab(value: string) {
     setParams(value === 'vod' ? {} : { tab: value });
   }
@@ -435,14 +474,16 @@ export function TvPage() {
   const playLiveItem = useCallback(
     (item: PageItem) => {
       const lines = (item.forms ?? []).filter((f) => f.id === 'live-play');
-      const target = lines[0];
+      const preferredId = parseLivePrefs(live)?.preferred?.[item.title];
+      const target =
+        (preferredId ? lines.find((f) => String(f.values?.channel ?? '') === preferredId) : undefined) ?? lines[0];
       if (!target) return;
       setActiveChannelTitle(item.title);
       setLastLiveTitle(item.title);
       writeJson(LAST_LIVE_KEY, { title: item.title, at: Date.now() });
       void run('live-play', target.values ?? {}, `正在打开 ${item.title}…`);
     },
-    [run],
+    [live, run],
   );
 
   const playVodEpisode = useCallback(

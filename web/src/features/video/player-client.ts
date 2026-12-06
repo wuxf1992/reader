@@ -129,6 +129,16 @@ export class SourcePlayerClient {
     );
     return this.state!;
   }
+  async prefetch(form: Pick<ExtensionForm, 'id' | 'values'>, signal?: AbortSignal) {
+    if (!this.initial.workspace) return undefined;
+    return playerJson<Workspace>(
+      this.initial.workspace,
+      { action: form.id, values: form.values ?? {} },
+      {},
+      'POST',
+      signal,
+    );
+  }
   async video(state: Workspace, _signal?: AbortSignal) {
     // Play directly from the resolved source URL; skip blocking 8s HEAD /info probe.
     return videoFromWorkspace(state);

@@ -5,8 +5,11 @@ import { render } from '../src/shared/ui/render-root.ts';
 import { LivePlayerView } from '../src/features/video/LivePlayerView.tsx';
 import type { SourcePlayerClient, Workspace } from '../src/features/video/player-client.ts';
 
+import { playSourceVideo, preloadVideoEngines } from '../src/features/sources/source-video.ts';
+
 vi.mock('../src/features/sources/source-video.ts', () => ({
   playSourceVideo: vi.fn(() => () => {}),
+  preloadVideoEngines: vi.fn(),
 }));
 
 let root: HTMLDivElement;
@@ -129,4 +132,100 @@ it('shows tap-to-play prompt, opens manual line sheet, sends one atomic demote r
     { id: 'live', values: { source: 'xc-live', favoritesOnly: true, limit: 200, page: 1 } },
     expect.any(AbortSignal),
   );
+});
+
+it('matches exact channel by line id across duplicate titles, switches instantly via probe URL, and confirms line switch status', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  let failStream: ((msg?: string) => void) | undefined;
+  vi.mocked(playSourceVideo).mockImplementation((_video, _url, _kind, _live, failed) => {
+    failStream = failed;
+    return () => {};
+  });
+  let resolveSync: ((ws: Workspace) => void) | undefined;
+  const multiGroupWorkspace: Workspace = {
+    playback: { title: 'CCTV1', url: 'http://cdn.test/cctv1-3.m3u8', kind: 'hls', mode: 'live', path: '/p' },
+    tv: true,
+    values: { source: 'xc-live', group: '', channel: 'c-3' },
+    queue: {
+      values: { source: 'xc-live', group: '', channel: 'c-3' },
+      page: {
+        title: 'TV 直播',
+        forms: [],
+        sections: [
+          {
+            title: '频道列表',
+            items: [
+              {
+                title: 'CCTV1',
+                description: '范明明V6 · HTTP · 2 条线路',
+                forms: [
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTP)', fields: [], values: { channel: 'v6-1', probe: 'http://v6.test/1.m3u8' } },
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP)', fields: [], values: { channel: 'v6-2', probe: 'http://v6.test/2.m3u8' } },
+                ],
+              },
+              {
+                title: 'CCTV1',
+                description: '央视 · HTTP · 4 条线路',
+                forms: [
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTP)', fields: [], values: { channel: 'c-1', probe: 'http://cdn.test/cctv1-1.m3u8' } },
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP)', fields: [], values: { channel: 'c-2', probe: 'http://cdn.test/cctv1-2.m3u8' } },
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 3 (HTTP)', fields: [], values: { channel: 'c-3', probe: 'http://cdn.test/cctv1-3.m3u8' } },
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 4 (HTTP)', fields: [], values: { channel: 'c-4', probe: 'http://cdn.test/cctv1-4.m3u8' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    page: { title: 'TV 直播', forms: [], sections: [] },
+  };
+  const action = vi.fn(
+    () =>
+      new Promise<Workspace>((resolve) => {
+        resolveSync = resolve;
+      }),
+  );
+  const client = {
+    base: 'https://reader.test/reader',
+    initial: multiGroupWorkspace.playback,
+    initialVideo: () => ({
+      title: 'CCTV1',
+      url: 'http://cdn.test/cctv1-3.m3u8',
+      kind: 'hls' as const,
+      mode: 'live' as const,
+      key: 's:CCTV1',
+    }),
+    load: vi.fn(async () => multiGroupWorkspace),
+    action,
+  } as unknown as SourcePlayerClient;
+
+  act(() => render(<LivePlayerView client={client} />, root));
+  expect(preloadVideoEngines).toHaveBeenCalled();
+  // Exact channel match by activeChannelId shows 线路 3/4 (NOT 1/2 from the earlier duplicate CCTV1).
+  await vi.waitFor(() => expect(root.textContent).toContain('线路 3/4'));
+
+  // Open line sheet and pick 线路 2 -> switches immediately (0ms) before server sync resolves!
+  const linesBtn = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('线路 3/4'))!;
+  await act(async () => linesBtn.click());
+  const line2Btn = [...root.querySelectorAll<HTMLButtonElement>('.live-line-pick')][1]!;
+  await act(async () => line2Btn.click());
+  expect(root.textContent).toContain('线路 2/4');
+  expect(window.location.hash).toContain('cctv1-2.m3u8');
+  expect(root.querySelector('.live-loading-pill')?.textContent).toContain('线路 2 连接中');
+
+  // Video fires playing -> unmistakable green success confirmation toast!
+  const video = root.querySelector('video')!;
+  await act(async () => {
+    video.dispatchEvent(new Event('playing'));
+  });
+  expect(root.querySelector('.live-toast.is-success')?.textContent).toContain('线路 2 切换成功');
+
+  // Stream failure names exact line and offers 1-tap next line (线路 3).
+  await act(async () => {
+    failStream?.('连接超时');
+  });
+  expect(root.querySelector('.live-error-card')?.textContent).toContain('线路 2/4 失败');
+  expect(root.querySelector('.live-error-card')?.textContent).toContain('换下一条 (线路 3)');
+  resolveSync?.(multiGroupWorkspace);
 });

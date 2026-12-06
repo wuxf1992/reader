@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { ExtensionForm } from '../../api/sources.ts';
+import type { ExtensionForm, ExtensionPage } from '../../api/sources.ts';
 import { Icon } from '../../ui/icon.tsx';
 import { Select } from '../../ui/select.tsx';
-import { playSourceVideo } from '../sources/source-video.ts';
+import { playSourceVideo, preloadVideoEngines } from '../sources/source-video.ts';
 import { playerEndpoint } from '../sources/device-playback.ts';
 import {
   parseLivePrefs,
@@ -14,11 +14,13 @@ import {
 } from './player-client.ts';
 
 type VideoFit = 'contain' | '16x9' | '4x3' | 'cover' | 'fill';
+type LineStatus = 'connecting' | 'playing' | 'error';
+type NoticeTone = 'neutral' | 'success' | 'error';
 type LineProbe =
   | { state: 'testing' }
-  | { state: 'ok'; ms: number }
-  | { state: 'timeout' }
-  | { state: 'mixed' };
+  | { state: 'ok'; ms: number; at: number }
+  | { state: 'timeout'; at: number }
+  | { state: 'mixed'; at: number };
 
 const FIT_KEY = 'reader.live.videoFit';
 const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
@@ -112,7 +114,7 @@ function formatLatency(probe?: LineProbe): { text: string; tone: string } | null
 
 async function measureLineLatency(url: string, signal: AbortSignal): Promise<LineProbe> {
   if (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.startsWith('http:')) {
-    return { state: 'mixed' };
+    return { state: 'mixed', at: Date.now() };
   }
   const abort = new AbortController();
   const onAbort = () => abort.abort();
@@ -122,13 +124,69 @@ async function measureLineLatency(url: string, signal: AbortSignal): Promise<Lin
   try {
     await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: abort.signal });
     const ms = Math.max(1, Math.round(performance.now() - started));
-    return { state: 'ok', ms };
+    return { state: 'ok', ms, at: Date.now() };
   } catch {
-    return { state: 'timeout' };
+    return { state: 'timeout', at: Date.now() };
   } finally {
     window.clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
   }
+}
+
+function preconnectOrigins(urls: string[]) {
+  if (typeof document === 'undefined' || !document.head) return;
+  const seen = new Set<string>();
+  for (const raw of urls) {
+    if (seen.size >= 6) break;
+    try {
+      const origin = new URL(raw).origin;
+      if (seen.has(origin)) continue;
+      seen.add(origin);
+      if (document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) continue;
+      const link = document.createElement('link');
+      link.rel = 'preconnect';
+      link.href = origin;
+      document.head.append(link);
+    } catch {}
+  }
+}
+
+function findChannelItem(
+  lists: VideoItem[][],
+  video: Video | undefined,
+  activeChannelId: string,
+): VideoItem | undefined {
+  if (!video) return undefined;
+  if (activeChannelId) {
+    for (const list of lists) {
+      const exact = list.find((item) =>
+        item.forms?.some((f) => f.id === 'live-play' && String(f.values?.channel ?? '') === activeChannelId),
+      );
+      if (exact) return exact;
+    }
+  }
+  if (video.url) {
+    for (const list of lists) {
+      const byProbe = list.find((item) =>
+        item.forms?.some((f) => f.id === 'live-play' && String(f.values?.probe ?? '') === video.url),
+      );
+      if (byProbe) return byProbe;
+    }
+  }
+  // Fallback by title: if duplicate channel titles exist across groups, prefer the bucket with the most lines.
+  let best: VideoItem | undefined;
+  let bestCount = -1;
+  for (const list of lists) {
+    for (const item of list) {
+      if (item.title !== video.title) continue;
+      const count = item.forms?.filter((f) => f.id === 'live-play').length ?? 0;
+      if (count > bestCount) {
+        best = item;
+        bestCount = count;
+      }
+    }
+  }
+  return best;
 }
 
 const sameChannel = (video: Video | undefined, item: VideoItem) => Boolean(video && video.title === item.title);
@@ -151,6 +209,8 @@ export function LivePlayerView({
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [noticeTone, setNoticeTone] = useState<NoticeTone>('neutral');
+  const [lineStatus, setLineStatus] = useState<LineStatus>('connecting');
   const [engine, setEngine] = useState('');
   const [resolution, setResolution] = useState('');
   const [speedBps, setSpeedBps] = useState<number | null>(null);
@@ -174,6 +234,7 @@ export function LivePlayerView({
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [demoted, setDemoted] = useState<string[]>([]);
+  const [preferredMap, setPreferredMap] = useState<Record<string, string>>({});
   const [activeChannelId, setActiveChannelId] = useState('');
 
   const root = useRef<HTMLElement>(null);
@@ -185,7 +246,12 @@ export function LivePlayerView({
   const drawerListRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   const operation = useRef<AbortController | null>(null);
+  const prefetchAbort = useRef<AbortController | null>(null);
   const probeAbort = useRef<AbortController | null>(null);
+  const groupCacheRef = useRef(new Map<string, { page: ExtensionPage; items: VideoItem[]; at: number }>());
+  const pendingSwitchRef = useRef<{ kind: 'line' | 'channel'; label: string; startedAt: number } | null>(null);
+  const currentLineRef = useRef<{ num: number; total: number }>({ num: 1, total: 0 });
+  const lineLatenciesRef = useRef<Record<string, LineProbe>>({});
   const hudTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
   const lockTimer = useRef<number | undefined>(undefined);
@@ -225,10 +291,11 @@ export function LivePlayerView({
   const favKey = 'reader.video.favorites:' + scope;
   const anySheetOpen = drawerOpen || linesOpen || moreOpen;
 
-  const flashNotice = useCallback((msg: string) => {
+  const flashNotice = useCallback((msg: string, tone: NoticeTone = 'neutral') => {
     setNotice(msg);
+    setNoticeTone(tone);
     window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => setNotice(''), 2400);
+    noticeTimer.current = window.setTimeout(() => setNotice(''), tone === 'success' ? 2800 : 2400);
   }, []);
 
   const triggerPulse = useCallback((icon: 'play' | 'pause') => {
@@ -267,6 +334,7 @@ export function LivePlayerView({
       window.clearTimeout(tapTimer.current);
       if (rafId.current) window.cancelAnimationFrame(rafId.current);
       probeAbort.current?.abort();
+      prefetchAbort.current?.abort();
     },
     [],
   );
@@ -325,8 +393,8 @@ export function LivePlayerView({
     [workspace, items],
   );
   const currentChannel = useMemo(
-    () => queueItems.find((item) => sameChannel(video, item)) ?? items.find((item) => sameChannel(video, item)),
-    [queueItems, items, video],
+    () => findChannelItem([queueItems, items], video, activeChannelId),
+    [queueItems, items, video, activeChannelId],
   );
   const lines = useMemo(
     () => currentChannel?.forms?.filter((f) => f.id === 'live-play') ?? [],
@@ -334,9 +402,18 @@ export function LivePlayerView({
   );
   const currentLineIdx = useMemo(() => {
     if (!lines.length) return -1;
-    const byId = activeChannelId ? lines.findIndex((l) => String(l.values?.channel ?? '') === activeChannelId) : -1;
-    return byId >= 0 ? byId : 0;
-  }, [lines, activeChannelId]);
+    if (activeChannelId) {
+      const byId = lines.findIndex((l) => String(l.values?.channel ?? '') === activeChannelId);
+      if (byId >= 0) return byId;
+    }
+    if (video.url) {
+      const byUrl = lines.findIndex((l) => String(l.values?.probe ?? '') === video.url);
+      if (byUrl >= 0) return byUrl;
+    }
+    return 0;
+  }, [lines, activeChannelId, video.url]);
+  currentLineRef.current = { num: Math.max(1, currentLineIdx + 1), total: lines.length };
+
   const filteredItems = useMemo(
     () =>
       items.filter(
@@ -349,55 +426,90 @@ export function LivePlayerView({
 
   const adjacentChannel = useCallback(
     (delta: number) => {
-      const list = queueItems.length ? queueItems : items;
+      const list =
+        currentChannel && queueItems.some((item) => item.id === currentChannel.id)
+          ? queueItems
+          : items.length
+            ? items
+            : queueItems;
       if (!list.length) return undefined;
-      const idx = list.findIndex((item) => sameChannel(video, item));
-      return list[(idx + delta + list.length) % list.length];
+      const idx = currentChannel
+        ? list.findIndex((item) => item.id === currentChannel.id)
+        : list.findIndex((item) => sameChannel(video, item));
+      return list[(Math.max(0, idx) + delta + list.length) % list.length];
     },
-    [queueItems, items, video],
+    [queueItems, items, currentChannel, video],
   );
 
-  const probeAllLines = useCallback(() => {
-    probeAbort.current?.abort();
-    if (!lines.length) return;
-    const abort = new AbortController();
-    probeAbort.current = abort;
-    const targets = lines
-      .map((entry, idx) => ({
-        id: String(entry.values?.channel ?? idx),
-        url: typeof entry.values?.probe === 'string' ? entry.values.probe : idx === currentLineIdx ? video.url : '',
-      }))
-      .filter((t) => Boolean(t.url));
-    if (!targets.length) return;
-    setLineLatencies((prev) => {
-      const next = { ...prev };
-      for (const t of targets) next[t.id] = { state: 'testing' };
-      return next;
-    });
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < targets.length && !abort.signal.aborted) {
-        const current = targets[cursor++]!;
-        const result = await measureLineLatency(current.url, abort.signal);
-        if (abort.signal.aborted || !alive.current) return;
-        setLineLatencies((prev) => ({ ...prev, [current.id]: result }));
-      }
-    };
-    const concurrency = Math.min(4, targets.length);
-    for (let i = 0; i < concurrency; i++) void worker();
-  }, [lines, currentLineIdx, video.url]);
+  // Preconnect to all line origins of the current channel so manual line switches skip DNS/TLS setup.
+  useEffect(() => {
+    const urls = lines.map((l) => (typeof l.values?.probe === 'string' ? l.values.probe : '')).filter(Boolean);
+    if (urls.length) preconnectOrigins(urls);
+  }, [lines]);
 
-  // Auto-probe line latency whenever the line selector opens.
+  const probeAllLines = useCallback(
+    (force = false) => {
+      probeAbort.current?.abort();
+      if (!lines.length) return;
+      const now = Date.now();
+      const targets = lines
+        .map((entry, idx) => ({
+          id: String(entry.values?.channel ?? idx),
+          url: typeof entry.values?.probe === 'string' ? entry.values.probe : idx === currentLineIdx ? video.url : '',
+        }))
+        .filter((t) => {
+          if (!t.url) return false;
+          if (force) return true;
+          const cached = lineLatenciesRef.current[t.id];
+          return !cached || cached.state === 'testing' || now - cached.at > 45_000;
+        });
+      if (!targets.length) return;
+      const abort = new AbortController();
+      probeAbort.current = abort;
+      setLineLatencies((prev) => {
+        const next = { ...prev };
+        for (const t of targets) next[t.id] = { state: 'testing' };
+        lineLatenciesRef.current = next;
+        return next;
+      });
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < targets.length && !abort.signal.aborted) {
+          const current = targets[cursor++]!;
+          const result = await measureLineLatency(current.url, abort.signal);
+          if (abort.signal.aborted || !alive.current) return;
+          setLineLatencies((prev) => {
+            const next = { ...prev, [current.id]: result };
+            lineLatenciesRef.current = next;
+            return next;
+          });
+        }
+      };
+      const concurrency = Math.min(4, targets.length);
+      for (let i = 0; i < concurrency; i++) void worker();
+    },
+    [lines, currentLineIdx, video.url],
+  );
+
+  // Auto-probe line latency when the line selector opens (reusing fresh pre-probed results unless forced).
   useEffect(() => {
     if (!linesOpen) {
       probeAbort.current?.abort();
       return;
     }
-    probeAllLines();
+    probeAllLines(false);
     return () => {
       probeAbort.current?.abort();
     };
   }, [linesOpen, probeAllLines]);
+
+  // Background pre-probe latencies after playback stabilizes so opening the line sheet shows instant ms numbers.
+  useEffect(() => {
+    if (lineStatus !== 'playing' || lines.length < 2) return;
+    if (!lines.some((l) => typeof l.values?.probe === 'string')) return;
+    const timer = window.setTimeout(() => probeAllLines(false), 900);
+    return () => window.clearTimeout(timer);
+  }, [lineStatus, lines, probeAllLines]);
 
   const applyWorkspace = useCallback(
     (state: Workspace, switchStream: boolean) => {
@@ -408,14 +520,29 @@ export function LivePlayerView({
       if (prefs) {
         setFavorites(prefs.favorites);
         setDemoted(prefs.demoted);
+        setPreferredMap(prefs.preferred);
         try {
           localStorage.setItem(favKey, JSON.stringify(prefs.favorites));
         } catch {}
       } else {
         setFavorites((prev) => (prev.length ? prev : readLocalFavs(favKey)));
       }
+      // Cache non-search group listings for instant 0ms drawer group switching.
+      const src = String(state.values?.source ?? prefs?.source ?? '');
+      const grp = String(state.values?.group ?? '');
+      const favOnly = state.values?.favoritesOnly === true;
+      const q = String(state.values?.query ?? '');
+      if (src && !q && nextItems.length > 0) {
+        groupCacheRef.current.set(`${src}|${favOnly ? 'fav' : grp}`, {
+          page: state.page,
+          items: nextItems,
+          at: Date.now(),
+        });
+      }
       const chId = String(state.queue?.values?.channel ?? state.values?.channel ?? '');
-      if (chId) setActiveChannelId(chId);
+      if (chId) {
+        setActiveChannelId((prev) => (switchStream || !prev ? chId : prev));
+      }
       if (switchStream && state.playback?.url) {
         const nextUrl = state.playback.url;
         const nextKind: 'hls' | 'file' = state.playback.kind === 'file' ? 'file' : 'hls';
@@ -446,31 +573,33 @@ export function LivePlayerView({
   const runAction = useCallback(
     async (
       form: Pick<ExtensionForm, 'id' | 'values'>,
-      options?: { switchStream?: boolean; label?: string },
+      options?: { switchStream?: boolean; label?: string; silent?: boolean },
     ) => {
+      prefetchAbort.current?.abort();
       operation.current?.abort();
       const abort = new AbortController();
       operation.current = abort;
-      if (options?.label) setBusy(options.label);
-      setError('');
+      if (options?.label && !options.silent) setBusy(options.label);
+      if (!options?.silent) setError('');
       try {
         const state = await client.action(form, abort.signal);
         if (abort.signal.aborted || !alive.current) return;
         applyWorkspace(state, options?.switchStream ?? form.id === 'live-play');
       } catch (e) {
-        if (!abort.signal.aborted && alive.current) {
+        if (!abort.signal.aborted && alive.current && !options?.silent) {
           setError(e instanceof Error ? e.message : '操作失败，请重试');
         }
       } finally {
-        if (alive.current && operation.current === abort) setBusy('');
+        if (alive.current && operation.current === abort && !options?.silent) setBusy('');
       }
     },
     [client, applyWorkspace],
   );
 
-  // Load channel list in background immediately while initial video is already starting.
+  // Preload video engines & channel list in parallel while initial stream starts.
   useEffect(() => {
     alive.current = true;
+    preloadVideoEngines();
     const abort = new AbortController();
     void client
       .load(abort.signal)
@@ -482,32 +611,178 @@ export function LivePlayerView({
       alive.current = false;
       abort.abort();
       operation.current?.abort();
+      prefetchAbort.current?.abort();
     };
   }, [client, applyWorkspace]);
+
+  // Sequentially preload top channel groups into memory once workspace loads so drawer tab switches are instant.
+  useEffect(() => {
+    if (!workspace || typeof client.prefetch !== 'function') return;
+    const targets = groupOptions
+      .filter((opt) => opt.value !== activeGroup)
+      .slice(0, 5)
+      .map((opt) => ({ key: `${activeSource}|${opt.value}`, values: { source: activeSource, group: opt.value, limit: 200, page: 1 } }));
+    if (!targets.length) return;
+    const abort = new AbortController();
+    prefetchAbort.current?.abort();
+    prefetchAbort.current = abort;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const target of targets) {
+          if (abort.signal.aborted || !alive.current) return;
+          if (groupCacheRef.current.has(target.key)) continue;
+          try {
+            const state = await client.prefetch({ id: 'live', values: target.values }, abort.signal);
+            if (!state || abort.signal.aborted || !alive.current) return;
+            groupCacheRef.current.set(target.key, {
+              page: state.page,
+              items: workspaceItems(state.page),
+              at: Date.now(),
+            });
+          } catch {
+            // Stop quietly if superseded by a user action or aborted.
+            return;
+          }
+        }
+      })();
+    }, 1500);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [workspace?.scope, activeSource, groupOptions.length]);
+
+  const switchToForm = useCallback(
+    (
+      entry: ExtensionForm,
+      opts: {
+        title: string;
+        switchKind: 'line' | 'channel';
+        lineNum?: number;
+        prefer?: boolean;
+        demote?: string;
+        demoteTitle?: string;
+      },
+    ) => {
+      const baseValues = entry.values ?? {};
+      const actionValues: Record<string, unknown> = {
+        ...baseValues,
+        ...(opts.prefer ? { prefer: true } : {}),
+        ...(opts.demote ? { demote: opts.demote, demoteTitle: opts.demoteTitle ?? opts.title } : {}),
+      };
+      const targetChannelId = String(baseValues.channel ?? '');
+      const probeUrl = typeof baseValues.probe === 'string' && /^https?:\/\//i.test(baseValues.probe) ? baseValues.probe : '';
+      const label = opts.switchKind === 'line' && opts.lineNum ? `线路 ${opts.lineNum}` : opts.title;
+
+      pendingSwitchRef.current = { kind: opts.switchKind, label, startedAt: Date.now() };
+      setLineStatus('connecting');
+      setError('');
+      if (opts.prefer && targetChannelId) {
+        setPreferredMap((prev) => ({ ...prev, [opts.title]: targetChannelId }));
+      }
+
+      const needsHttpHandoff = probeUrl.startsWith('http:') && location.protocol === 'https:';
+      if (probeUrl && !needsHttpHandoff) {
+        // 0ms instant switch: jump directly to the already-known stream URL, then persist state in background.
+        if (targetChannelId) setActiveChannelId(targetChannelId);
+        const nextKind: 'hls' | 'file' = /\.mp4(?:[?#]|$)/i.test(probeUrl) ? 'file' : 'hls';
+        const nextHash = buildLiveHash(opts.title, probeUrl, nextKind);
+        try {
+          if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+        } catch {}
+        setVideo({
+          title: opts.title,
+          url: probeUrl,
+          kind: nextKind,
+          mode: 'live',
+          key: `${scope}:${opts.title}`,
+        });
+        void runAction({ id: 'live-play', values: actionValues }, { switchStream: false, silent: true });
+        return;
+      }
+      void runAction({ id: 'live-play', values: actionValues }, { switchStream: true });
+    },
+    [scope, runAction],
+  );
+
+  const pickChannelForm = useCallback(
+    (item: VideoItem): ExtensionForm | undefined => {
+      const channelLines = item.forms?.filter((f) => f.id === 'live-play') ?? [];
+      const prefId = preferredMap[item.title];
+      return (prefId ? channelLines.find((f) => String(f.values?.channel ?? '') === prefId) : undefined) ?? channelLines[0];
+    },
+    [preferredMap],
+  );
+
+  const selectGroup = useCallback(
+    (nextGroup: string, favoritesOnlyMode = false) => {
+      setOnlyFavorites(favoritesOnlyMode);
+      setQuery('');
+      const cacheKey = `${activeSource}|${favoritesOnlyMode ? 'fav' : nextGroup}`;
+      const cached = groupCacheRef.current.get(cacheKey);
+      if (cached && !favoritesOnlyMode) {
+        setItems(cached.items);
+        setWorkspace((prev) =>
+          prev
+            ? {
+                ...prev,
+                page: cached.page,
+                values: { ...prev.values, source: activeSource, group: nextGroup, favoritesOnly: false },
+              }
+            : prev,
+        );
+        if (Date.now() - cached.at > 60_000) {
+          void runAction(
+            { id: 'live', values: { source: activeSource, group: nextGroup, limit: 200, page: 1 } },
+            { switchStream: false, silent: true },
+          );
+        }
+        return;
+      }
+      void runAction(
+        {
+          id: 'live',
+          values: favoritesOnlyMode
+            ? { source: activeSource, favoritesOnly: true, limit: 200, page: 1 }
+            : { source: activeSource, group: nextGroup, limit: 200, page: 1 },
+        },
+        { switchStream: false },
+      );
+    },
+    [activeSource, runAction],
+  );
 
   const stepChannel = useCallback(
     (delta: number) => {
       const next = adjacentChannel(delta);
-      if (next?.forms?.[0]) {
+      const target = next ? pickChannelForm(next) : undefined;
+      if (next && target) {
         haptic();
-        flashNotice(next.title);
-        void runAction(next.forms[0], { switchStream: true });
+        flashNotice(`切换到 ${next.title}`);
+        switchToForm(target, { title: next.title, switchKind: 'channel' });
       }
     },
-    [adjacentChannel, runAction, flashNotice],
+    [adjacentChannel, pickChannelForm, switchToForm, flashNotice],
   );
 
   const selectLine = useCallback(
     (entry: ExtensionForm, idx: number) => {
       haptic();
-      flashNotice(`切换到线路 ${idx + 1}`);
       setLinesOpen(false);
-      void runAction(
-        { id: 'live-play', values: { ...(entry.values ?? {}), prefer: true } },
-        { switchStream: true },
-      );
+      if (idx === currentLineIdx && lineStatus === 'playing') {
+        flashNotice(`当前已在播放线路 ${idx + 1}`);
+        return;
+      }
+      if (idx === currentLineIdx && lineStatus === 'error') {
+        pendingSwitchRef.current = { kind: 'line', label: `线路 ${idx + 1}`, startedAt: Date.now() };
+        setError('');
+        setLineStatus('connecting');
+        setRetry((r) => r + 1);
+        return;
+      }
+      switchToForm(entry, { title: video.title, switchKind: 'line', lineNum: idx + 1, prefer: true });
     },
-    [runAction, flashNotice],
+    [currentLineIdx, lineStatus, video.title, switchToForm, flashNotice],
   );
 
   const stepLine = useCallback(
@@ -537,19 +812,21 @@ export function LivePlayerView({
       const nextDemoted = [...new Set([...demoted, lineId])];
       setDemoted(nextDemoted);
       if (lineId === activeChannelId) {
-        const fallback = lines.find((l) => {
+        const fallbackIdx = lines.findIndex((l) => {
           const id = String(l.values?.channel ?? '');
           return id && id !== lineId && !nextDemoted.includes(id);
         });
+        const fallback = fallbackIdx >= 0 ? lines[fallbackIdx] : undefined;
         if (fallback) {
-          flashNotice('已标错沉底，切换到下一条线路');
-          void runAction(
-            {
-              id: 'live-play',
-              values: { ...(fallback.values ?? {}), prefer: true, demote: lineId, demoteTitle: video.title },
-            },
-            { switchStream: true },
-          );
+          flashNotice(`已标错沉底，切换到线路 ${fallbackIdx + 1}`);
+          switchToForm(fallback, {
+            title: video.title,
+            switchKind: 'line',
+            lineNum: fallbackIdx + 1,
+            prefer: true,
+            demote: lineId,
+            demoteTitle: video.title,
+          });
           return;
         }
       }
@@ -559,7 +836,7 @@ export function LivePlayerView({
         { switchStream: false },
       );
     },
-    [activeChannelId, demoted, lines, video.title, activeSource, activeGroup, runAction, flashNotice],
+    [activeChannelId, demoted, lines, video.title, activeSource, activeGroup, switchToForm, runAction, flashNotice],
   );
 
   const toggleFavorite = useCallback(
@@ -701,6 +978,7 @@ export function LivePlayerView({
     setError('');
     setAutoplayBlocked(false);
     setLoadingStream(true);
+    setLineStatus('connecting');
     setStalled(false);
     setWaitSec(0);
     setSpeedBps(null);
@@ -720,7 +998,16 @@ export function LivePlayerView({
       setLoadingStream(false);
       setStalled(false);
       setAutoplayBlocked(false);
-      setError(msg || '当前线路暂时无法播放，可重试或手动切换其他线路');
+      setLineStatus('error');
+      const sw = pendingSwitchRef.current;
+      pendingSwitchRef.current = null;
+      const { num, total } = currentLineRef.current;
+      const lineLabel = sw?.kind === 'line' ? sw.label : total > 1 ? `线路 ${num}/${total}` : '';
+      const detail = msg || '暂时无法播放，可重试或手动切换其他线路';
+      setError(lineLabel ? `${lineLabel} 失败：${detail}` : detail);
+      if (sw?.kind === 'line') {
+        flashNotice(`✕ ${sw.label} 连接失败`, 'error');
+      }
     };
     const armStall = (msg: string) => {
       window.clearTimeout(stallTimer);
@@ -740,8 +1027,21 @@ export function LivePlayerView({
       setWaitSec(0);
       setAutoplayBlocked(false);
       setPaused(false);
+      setLineStatus('playing');
       updateResolution();
       window.clearTimeout(stallTimer);
+      const sw = pendingSwitchRef.current;
+      if (sw) {
+        pendingSwitchRef.current = null;
+        const res = formatResolution(element.videoWidth, element.videoHeight);
+        const secs = Math.max(0.1, (Date.now() - sw.startedAt) / 1000).toFixed(1);
+        flashNotice(
+          sw.kind === 'line'
+            ? `✓ ${sw.label} 切换成功${res ? ' · ' + res : ` (${secs}s)`}`
+            : `✓ 已切至 ${sw.label}${res ? ' · ' + res : ''}`,
+          'success',
+        );
+      }
     };
     const onPause = () => {
       setPaused(true);
@@ -1132,14 +1432,21 @@ export function LivePlayerView({
   const isFav = favorites.includes(video.title);
   const videoEl = media.current;
   const speedText = formatSpeed(speedBps);
+  const nextLineNum = lines.length > 1 ? ((Math.max(0, currentLineIdx) + 1) % lines.length) + 1 : 1;
   const telemetryParts = [
     resolution,
     speedText || (bufferSec !== null ? `缓冲 ${bufferSec.toFixed(1)}s` : ''),
   ].filter(Boolean);
+  const connectingLabel =
+    lines.length > 1 && lineStatus === 'connecting'
+      ? `线路 ${Math.max(1, currentLineIdx + 1)} 连接中`
+      : stalled
+        ? '卡顿缓冲'
+        : '正在缓冲';
   const loadingText = busy
     ? busy
     : [
-        stalled ? '卡顿缓冲' : '正在缓冲',
+        connectingLabel,
         speedText || (waitSec > 0 ? `${waitSec}s` : ''),
         bufferSec !== null && stalled ? `剩余 ${bufferSec.toFixed(1)}s` : '',
       ]
@@ -1227,11 +1534,17 @@ export function LivePlayerView({
               <Icon name="warning" size={24} />
               <p>{error}</p>
               <div className="live-feedback-actions">
+                {lines.length > 1 && (
+                  <button type="button" className="is-primary" onClick={() => stepLine(1)}>
+                    换下一条 (线路 {nextLineNum})
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="is-primary"
+                  className={lines.length > 1 ? undefined : 'is-primary'}
                   onClick={() => {
                     setError('');
+                    setLineStatus('connecting');
                     setRetry((r) => r + 1);
                   }}
                 >
@@ -1239,7 +1552,7 @@ export function LivePlayerView({
                 </button>
                 {lines.length > 1 && (
                   <button type="button" onClick={openLinesSheet}>
-                    切换线路 ({lines.length})
+                    全部线路 ({lines.length})
                   </button>
                 )}
                 <button type="button" onClick={openChannelDrawer}>
@@ -1304,7 +1617,13 @@ export function LivePlayerView({
               <>
                 <span className="live-dock-sep" aria-hidden="true" />
                 <button type="button" className="live-dock-btn" onClick={openLinesSheet}>
-                  <Icon name="versions" size={16} />
+                  <span
+                    className={
+                      'live-line-dot' +
+                      (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : ' is-connecting')
+                    }
+                    aria-hidden="true"
+                  />
                   <span>
                     线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
                   </span>
@@ -1377,6 +1696,7 @@ export function LivePlayerView({
                   aria-label="直播来源"
                   value={activeSource}
                   onChange={(event) => {
+                    groupCacheRef.current.clear();
                     setOnlyFavorites(false);
                     setQuery('');
                     void runAction(
@@ -1411,14 +1731,7 @@ export function LivePlayerView({
             <button
               type="button"
               className={'live-drawer-tab' + (onlyFavorites ? ' is-active' : '')}
-              onClick={() => {
-                setOnlyFavorites(true);
-                setQuery('');
-                void runAction(
-                  { id: 'live', values: { source: activeSource, favoritesOnly: true, limit: 200, page: 1 } },
-                  { switchStream: false },
-                );
-              }}
+              onClick={() => selectGroup('', true)}
             >
               ★ 收藏{favorites.length ? ` (${favorites.length})` : ''}
             </button>
@@ -1427,17 +1740,7 @@ export function LivePlayerView({
                 key={opt.value || 'all'}
                 type="button"
                 className={'live-drawer-tab' + (!onlyFavorites && activeGroup === opt.value ? ' is-active' : '')}
-                onClick={() => {
-                  setOnlyFavorites(false);
-                  setQuery('');
-                  void runAction(
-                    {
-                      id: 'live',
-                      values: { source: activeSource, group: opt.value, limit: 200, page: 1 },
-                    },
-                    { switchStream: false },
-                  );
-                }}
+                onClick={() => selectGroup(opt.value, false)}
               >
                 {opt.label}
               </button>
@@ -1478,9 +1781,10 @@ export function LivePlayerView({
                       className="live-channel-btn"
                       aria-current={current ? 'true' : undefined}
                       onClick={() => {
-                        if (item.forms?.[0]) {
+                        const target = pickChannelForm(item);
+                        if (target) {
                           haptic();
-                          void runAction(item.forms[0], { switchStream: true });
+                          switchToForm(target, { title: item.title, switchKind: 'channel' });
                           setDrawerOpen(false);
                         }
                       }}
@@ -1557,7 +1861,7 @@ export function LivePlayerView({
             </div>
             <div className="live-sheet-head-actions">
               {lines.length > 0 && (
-                <button type="button" className="live-probe-btn" onClick={probeAllLines}>
+                <button type="button" className="live-probe-btn" onClick={() => probeAllLines(true)}>
                   <Icon name="speed" size={14} />
                   <span>测速</span>
                 </button>
@@ -1579,6 +1883,7 @@ export function LivePlayerView({
             const isCurrent = idx === currentLineIdx;
             const parsed = parseLineLabel(entry.submit, idx);
             const isBad = demoted.includes(id) || parsed.bad;
+            const isPref = preferredMap[video.title] === id;
             const latency = formatLatency(lineLatencies[id]);
             return (
               <div
@@ -1590,19 +1895,41 @@ export function LivePlayerView({
                   type="button"
                   className="live-line-pick"
                   aria-pressed={isCurrent}
-                  disabled={Boolean(busy)}
                   onClick={() => selectLine(entry, idx)}
                 >
                   <span className="live-line-info">
                     <strong>
                       {parsed.name}
+                      {isPref && !isCurrent && <span className="live-line-badge">默认</span>}
                       {isBad ? ' · 已标错' : ''}
                     </strong>
                     {parsed.meta && <small>{parsed.meta}</small>}
                   </span>
                   <span className="live-line-right">
                     {latency && <span className={'live-latency ' + latency.tone}>{latency.text}</span>}
-                    {isCurrent && <Icon name="check" size={16} />}
+                    {isCurrent && (
+                      <span
+                        className={
+                          'live-line-state' +
+                          (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : '')
+                        }
+                      >
+                        {lineStatus === 'playing' ? (
+                          <>
+                            <span className="live-eq" aria-hidden="true">
+                              <i />
+                              <i />
+                              <i />
+                            </span>
+                            <span>播放中</span>
+                          </>
+                        ) : lineStatus === 'error' ? (
+                          '失败'
+                        ) : (
+                          '连接中'
+                        )}
+                      </span>
+                    )}
                   </span>
                 </button>
                 <button
@@ -1734,7 +2061,13 @@ export function LivePlayerView({
       </aside>
 
       {notice && (
-        <p className="live-toast" role="status">
+        <p
+          className={
+            'live-toast' +
+            (noticeTone === 'success' ? ' is-success' : noticeTone === 'error' ? ' is-error' : '')
+          }
+          role="status"
+        >
           {notice}
         </p>
       )}

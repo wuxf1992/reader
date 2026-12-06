@@ -365,18 +365,18 @@ export function createLiveTv(
       }
       bucket.lines.push(channel);
     }
-    const lineScore = (channel: LiveChannel, preferredId?: string) => {
-      if (preferredId && channel.id === preferredId) return 3;
+    // Keep line numbering stable (HTTPS -> HTTP -> demoted); preferred line is persisted
+    // in prefs.preferred for default selection instead of jumping to index 0.
+    const lineScore = (channel: LiveChannel) => {
       if (demotedSet.has(channel.id) || KNOWN_BAD_LIVE_URLS.has(channel.url)) return -1;
       return channel.url.startsWith('https:') ? 2 : 1;
     };
     for (const bucket of grouped) {
-      const preferredId = prefs.preferred[bucket.title];
-      bucket.lines.sort((a, b) => lineScore(b, preferredId) - lineScore(a, preferredId));
+      bucket.lines.sort((a, b) => lineScore(b) - lineScore(a));
     }
     const pageSize = values.limit === 200 ? 200 : 50;
     const selected = grouped.slice((page - 1) * pageSize, page * pageSize);
-    const formValues = { source: source.id, group, query };
+    const formValues = { source: source.id, group, query, ...(pageSize === 200 ? { limit: 200 } : {}) };
     const prefsHash = createHash('sha256')
       .update([entry.hash, source.id, group, query, page, favoritesOnly ? '1' : '0', JSON.stringify(prefs)].join('\0'))
       .digest('hex')
