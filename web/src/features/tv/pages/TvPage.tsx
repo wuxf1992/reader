@@ -7,7 +7,7 @@ import { useMediaEnabled } from '../../../shared/stores/features.ts';
 import { useAuthStore } from '../../../shared/stores/auth.store.ts';
 import { SourcePlaybackPlayer } from '../../sources/components/SourcePlaybackPlayer.tsx';
 import { preloadVideoEngines } from '../../sources/source-video.ts';
-import { parseLivePrefs } from '../../video/player-client.ts';
+import { parseLivePrefs, type CustomLiveSourceItem } from '../../video/player-client.ts';
 import { Button } from '../../../ui/toolkit.tsx';
 import { Select } from '../../../ui/select.tsx';
 import { Icon } from '../../../ui/icon.tsx';
@@ -169,6 +169,12 @@ export function TvPage() {
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [onlyHttps, setOnlyHttps] = useState(false);
   const [liveMenuOpen, setLiveMenuOpen] = useState(false);
+  const [sourceMgrOpen, setSourceMgrOpen] = useState(false);
+  const [customSources, setCustomSources] = useState<CustomLiveSourceItem[]>([]);
+  const [srcEditId, setSrcEditId] = useState('');
+  const [srcName, setSrcName] = useState('');
+  const [srcUrl, setSrcUrl] = useState('');
+  const [sourceNotice, setSourceNotice] = useState('');
   const [favorites, setFavorites] = useState<string[]>(readFavorites);
   const [m3uCopied, setM3uCopied] = useState(false);
   const [activeChannelTitle, setActiveChannelTitle] = useState('');
@@ -223,6 +229,9 @@ export function TvPage() {
     if (prefs?.source) {
       setLiveSource(prefs.source);
       writeJson(DEFAULT_LIVE_SOURCE_KEY, prefs.source);
+    }
+    if (prefs?.customSources) {
+      setCustomSources(prefs.customSources);
     }
     if (cacheKey) {
       const prev = liveMemoryCache.current.get(cacheKey);
@@ -306,6 +315,7 @@ export function TvPage() {
         setLive(cached.page);
         const prefs = parseLivePrefs(cached.page);
         if (prefs?.favorites) setFavorites(prefs.favorites);
+        if (prefs?.customSources) setCustomSources(prefs.customSources);
         // Revalidate silently in the background; UI updates only when version/content changed.
         void run('live', payload, '', {
           silent: true,
@@ -466,10 +476,109 @@ export function TvPage() {
   } catch {}
 
   let liveSubUrl = '';
+  let liveUpdatedAt = 0;
   try {
     const sub = JSON.parse(live?.outputs?.find((o) => o.title === '直播源订阅')?.text ?? '{}');
     if (typeof sub.url === 'string') liveSubUrl = sub.url;
+    if (typeof sub.updatedAt === 'number' && Number.isFinite(sub.updatedAt)) liveUpdatedAt = sub.updatedAt;
   } catch {}
+
+  const updatedLabel = liveUpdatedAt
+    ? new Date(liveUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : '';
+
+  function clearLiveCaches() {
+    liveMemoryCache.current.clear();
+    try {
+      for (let i = window.localStorage.length - 1; i >= 0; i--) {
+        const k = window.localStorage.key(i);
+        if (k && k.startsWith(LIVE_CACHE_PREFIX)) window.localStorage.removeItem(k);
+      }
+    } catch {}
+  }
+
+  async function saveCustomLiveSource(event: FormEvent) {
+    event.preventDefault();
+    const name = srcName.trim();
+    const url = srcUrl.trim();
+    if (!name || !url) {
+      setError('请填写直播源名称和 M3U / TXT 订阅地址');
+      return;
+    }
+    setSourceNotice('');
+    const editing = Boolean(srcEditId);
+    const next = await run(
+      'live-pref',
+      {
+        op: 'save-source',
+        ...(srcEditId ? { sourceId: srcEditId } : {}),
+        name,
+        url,
+        makeDefault: true,
+        limit: 200,
+      },
+      editing ? '正在验证并保存直播源…' : '正在验证并添加直播源…',
+    );
+    if (next) {
+      clearLiveCaches();
+      setGroup('');
+      setOnlyFavorites(false);
+      setSrcEditId('');
+      setSrcName('');
+      setSrcUrl('');
+      setSourceNotice(editing ? `已更新「${name}」并加载最新频道` : `已创建「${name}」并切换为当前直播源`);
+    }
+  }
+
+  async function deleteCustomLiveSource(item: CustomLiveSourceItem) {
+    setSourceNotice('');
+    const next = await run(
+      'live-pref',
+      { op: 'delete-source', sourceId: item.id, source: liveSource, limit: 200 },
+      `正在删除「${item.name}」…`,
+    );
+    if (next) {
+      clearLiveCaches();
+      if (srcEditId === item.id) {
+        setSrcEditId('');
+        setSrcName('');
+        setSrcUrl('');
+      }
+      setSourceNotice(`已删除自定义源「${item.name}」`);
+    }
+  }
+
+  function refreshLiveSource(targetSource = liveSource, targetLabel?: string) {
+    setSourceNotice('');
+    const src = targetSource || 'iptv';
+    const sameSource = src === (liveSource || 'iptv');
+    const activeGrp = sameSource ? group : '';
+    const activeQ = sameSource ? channelQuery : '';
+    if (!sameSource) {
+      setGroup('');
+      setChannelQuery('');
+      setOnlyFavorites(false);
+    }
+    const key = liveCacheKey(src, activeGrp, activeQ);
+    liveMemoryCache.current.delete(key);
+    void run(
+      'live',
+      {
+        source: src,
+        ...(activeGrp ? { group: activeGrp } : {}),
+        ...(activeQ ? { query: activeQ } : {}),
+        refresh: true,
+        limit: 200,
+      },
+      targetLabel ? `正在更新「${targetLabel}」…` : '正在更新当前直播源…',
+      { cacheKey: key },
+    ).then((next) => {
+      if (next) {
+        const count = next.sections?.[0]?.items?.length ?? 0;
+        setSourceNotice(`已更新${targetLabel ? `「${targetLabel}」` : '当前直播源'}（当前页 ${count} 个频道）`);
+      }
+    });
+  }
 
   function copyLiveSubscription() {
     if (!liveSubUrl || !navigator.clipboard?.writeText) return;
@@ -586,13 +695,23 @@ export function TvPage() {
                   <button
                     type="button"
                     role="menuitem"
+                    onClick={() => {
+                      setSourceMgrOpen((v) => !v);
+                      setLiveMenuOpen(false);
+                    }}
+                  >
+                    <span>{sourceMgrOpen ? '收起直播源管理' : '新建 / 管理直播源'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
                     disabled={!!busy}
                     onClick={() => {
                       setLiveMenuOpen(false);
-                      loadLive(liveSource, group, channelQuery, true);
+                      refreshLiveSource(liveSource);
                     }}
                   >
-                    <span>强制刷新频道列表</span>
+                    <span>立即更新当前源</span>
                   </button>
                 </div>
               )}
@@ -819,7 +938,7 @@ export function TvPage() {
                   loadLive(nextSource, '', '', false, true);
                 }}
               >
-                {(liveSources.length ? liveSources : [{ value: 'iptv', label: '央视与卫视（IPv4 优选）' }]).map((o) => (
+                {(liveSources.length ? liveSources : [{ value: 'iptv', label: '国内央视与卫视（咪咕/电信）' }]).map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}
                   </option>
@@ -827,6 +946,120 @@ export function TvPage() {
               </Select>
             </div>
           </form>
+          {sourceMgrOpen && (
+            <section className="tv-custom-sources" aria-label="直播源管理">
+              <div className="tv-custom-head">
+                <div>
+                  <strong>直播源管理</strong>
+                  {updatedLabel && <small>上次更新 {updatedLabel}</small>}
+                </div>
+                <div className="tv-custom-head-actions">
+                  <Button type="button" disabled={!!busy} onClick={() => refreshLiveSource(liveSource)}>
+                    更新当前源
+                  </Button>
+                  <Button type="button" onClick={() => setSourceMgrOpen(false)}>
+                    收起
+                  </Button>
+                </div>
+              </div>
+              <form className="tv-custom-form" onSubmit={(e) => void saveCustomLiveSource(e)}>
+                <input
+                  type="text"
+                  aria-label="直播源名称"
+                  placeholder="源名称（如：自用电信源）"
+                  maxLength={60}
+                  value={srcName}
+                  onChange={(e) => setSrcName(e.currentTarget.value)}
+                />
+                <input
+                  type="url"
+                  aria-label="直播源地址"
+                  placeholder="M3U / TXT 订阅地址（http/https）"
+                  maxLength={2048}
+                  value={srcUrl}
+                  onChange={(e) => setSrcUrl(e.currentTarget.value)}
+                />
+                <div className="tv-custom-form-actions">
+                  <Button type="submit" className="primary" disabled={!!busy || !srcName.trim() || !srcUrl.trim()}>
+                    {srcEditId ? '保存修改' : '添加并使用'}
+                  </Button>
+                  {srcEditId && (
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setSrcEditId('');
+                        setSrcName('');
+                        setSrcUrl('');
+                      }}
+                    >
+                      取消编辑
+                    </Button>
+                  )}
+                </div>
+              </form>
+              {sourceNotice && (
+                <p className="tv-custom-notice" role="status">
+                  {sourceNotice}
+                </p>
+              )}
+              {customSources.length > 0 && (
+                <ul className="tv-custom-list">
+                  {customSources.map((item) => (
+                    <li key={item.id} className="tv-custom-item">
+                      <div className="tv-custom-item-info">
+                        <strong>{item.name}</strong>
+                        <small>{item.url}</small>
+                      </div>
+                      <div className="tv-custom-item-actions">
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => {
+                            setGroup('');
+                            setOnlyFavorites(false);
+                            loadLive(item.id, '', '', false, true);
+                          }}
+                        >
+                          使用
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => refreshLiveSource(item.id, item.name)}
+                        >
+                          更新
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!!busy}
+                          onClick={() => {
+                            setSrcEditId(item.id);
+                            setSrcName(item.name);
+                            setSrcUrl(item.url);
+                          }}
+                        >
+                          编辑
+                        </button>
+                        <button
+                          type="button"
+                          className="is-danger"
+                          disabled={!!busy}
+                          onClick={() => void deleteCustomLiveSource(item)}
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+          {!sourceMgrOpen && sourceNotice && (
+            <p className="tv-custom-notice" role="status">
+              {sourceNotice}
+            </p>
+          )}
           {groups.length > 0 && (
             <div className="tv-group-chips" role="tablist" aria-label="频道分组">
               {favorites.length > 0 && (
@@ -893,11 +1126,29 @@ export function TvPage() {
                   {onlyFavorites ? '收藏频道' : group || '全部频道'}
                   <span className="tv-live-count">{items.length}</span>
                 </h2>
-                {onlyHttps && (
-                  <button type="button" className="tv-filter-pill" onClick={() => setOnlyHttps(false)}>
-                    仅 HTTPS ×
+                <div className="tv-live-head-tools">
+                  {onlyHttps && (
+                    <button type="button" className="tv-filter-pill" onClick={() => setOnlyHttps(false)}>
+                      仅 HTTPS ×
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="tv-filter-pill"
+                    disabled={!!busy}
+                    onClick={() => refreshLiveSource(liveSource)}
+                  >
+                    更新源
                   </button>
-                )}
+                  <button
+                    type="button"
+                    className="tv-filter-pill"
+                    aria-expanded={sourceMgrOpen}
+                    onClick={() => setSourceMgrOpen((v) => !v)}
+                  >
+                    {sourceMgrOpen ? '收起管理' : '+ 自定义源'}
+                  </button>
+                </div>
               </header>
               {active.notice && active.noticeKind === 'error' && (
                 <p role="alert" className="tv-error">

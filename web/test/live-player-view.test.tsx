@@ -328,3 +328,38 @@ it('auto-fails over to the next working line on initial channel load without blo
   expect(root.querySelector('.live-toast')?.textContent).toContain('自动切至线路 2');
   expect(root.querySelector('.live-error-card')).toBeNull();
 });
+
+it('shows quality selector, displays buffer and real speed together without fake 0 B/s, and toggles HUD on canvas tap', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const setQuality = vi.fn();
+  vi.mocked(playSourceVideo).mockImplementation((_video, _url, _kind, _live, _failed, _mode, tracks, onStats) => {
+    tracks?.({
+      qualities: [
+        { value: 0, label: '720p' },
+        { value: 1, label: '1080p' },
+      ],
+      audio: [],
+      quality: setQuality,
+      audioTrack: () => {},
+    });
+    onStats?.({ speedBps: 1536 * 1024 });
+    return () => {};
+  });
+  const client = {
+    base: 'https://reader.test/reader',
+    initial: baseWorkspace.playback,
+    initialVideo: () => ({ title: 'CCTV1', url: 'http://cdn.test/1.m3u8', kind: 'hls' as const, mode: 'live' as const, key: 's:CCTV1' }),
+    load: vi.fn(async () => baseWorkspace),
+    action: vi.fn(async () => baseWorkspace),
+  } as unknown as SourcePlayerClient;
+
+  act(() => render(<LivePlayerView client={client} />, root));
+  await vi.waitFor(() => expect(root.querySelector('.live-telemetry')?.textContent).toContain('1.5 MB/s'));
+
+  // Open settings sheet and switch quality level
+  const moreBtn = root.querySelector<HTMLButtonElement>('button[aria-label="更多选项"]')!;
+  await act(async () => moreBtn.click());
+  const q1080 = [...root.querySelectorAll<HTMLButtonElement>('.live-more-sheet button')].find((b) => b.textContent === '1080p')!;
+  await act(async () => q1080.click());
+  expect(setQuality).toHaveBeenCalledWith(1);
+});

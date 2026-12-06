@@ -79,14 +79,21 @@ export interface LiveChannel {
   headers: Record<string, string>;
 }
 
+export interface CustomLiveSource {
+  id: string;
+  name: string;
+  url: string;
+}
+
 export interface LivePrefs {
   favorites: string[];
   preferred: Record<string, string>;
   demoted: string[];
   defaultSource?: string;
+  customSources: CustomLiveSource[];
 }
 
-const emptyPrefs = (): LivePrefs => ({ favorites: [], preferred: {}, demoted: [] });
+const emptyPrefs = (): LivePrefs => ({ favorites: [], preferred: {}, demoted: [], customSources: [] });
 
 async function readPrefs(ctx: SourceContext): Promise<LivePrefs> {
   try {
@@ -107,7 +114,23 @@ async function readPrefs(ctx: SourceContext): Promise<LivePrefs> {
     }
     const defaultSource =
       typeof parsed.defaultSource === 'string' && parsed.defaultSource.length <= 80 ? parsed.defaultSource : undefined;
-    return { favorites, preferred, demoted, ...(defaultSource ? { defaultSource } : {}) };
+    const customSources: CustomLiveSource[] = [];
+    if (Array.isArray(parsed.customSources)) {
+      const seenIds = new Set<string>();
+      for (const entry of parsed.customSources) {
+        if (customSources.length >= 20 || !entry || typeof entry !== 'object') continue;
+        const id = typeof entry.id === 'string' && /^custom-[a-z0-9_-]{1,32}$/.test(entry.id) ? entry.id : '';
+        const name = typeof entry.name === 'string' ? entry.name.trim().slice(0, 60) : '';
+        const url = typeof entry.url === 'string' ? entry.url.trim().slice(0, 2048) : '';
+        if (!id || !name || !url || seenIds.has(id)) continue;
+        try {
+          publicHttpUrl(url);
+          seenIds.add(id);
+          customSources.push({ id, name, url });
+        } catch {}
+      }
+    }
+    return { favorites, preferred, demoted, customSources, ...(defaultSource ? { defaultSource } : {}) };
   } catch {
     return emptyPrefs();
   }
@@ -202,6 +225,7 @@ interface LiveCacheEntry {
   value: ReturnType<typeof parseLiveList>;
   hash: string;
   etag?: string;
+  updatedAt: number;
   expires: number;
   refreshing?: Promise<void>;
 }
@@ -222,11 +246,13 @@ function readDiskCache(dir: string | undefined, url: string): LiveCacheEntry | u
     if (typeof saved.body !== 'string' || typeof saved.finalUrl !== 'string') return undefined;
     const value = parseLiveList(saved.body, new URL(saved.finalUrl));
     if (!value.channels.length) return undefined;
+    const savedAt = typeof saved.savedAt === 'number' && Number.isFinite(saved.savedAt) ? saved.savedAt : 0;
     return {
       value,
       hash: saved.hash || createHash('sha256').update(saved.body).digest('hex').slice(0, 12),
       ...(saved.etag ? { etag: saved.etag } : {}),
-      expires: (saved.savedAt || 0) + LIVE_CACHE_TTL_MS,
+      updatedAt: savedAt,
+      expires: savedAt + LIVE_CACHE_TTL_MS,
     };
   } catch {
     return undefined;
@@ -255,16 +281,18 @@ export function createLiveTv(
     source: { url: string; ua?: string },
     previous: LiveCacheEntry | undefined,
     signal: AbortSignal,
+    force = false,
   ): Promise<LiveCacheEntry> {
     const reqHeaders: Record<string, string> = {
       'User-Agent': 'ua' in source && typeof source.ua === 'string' ? source.ua : 'okhttp/4.12.0',
       'accept-encoding': 'gzip, deflate',
-      ...(previous?.etag ? { 'if-none-match': previous.etag } : {}),
+      ...(!force && previous?.etag ? { 'if-none-match': previous.etag } : {}),
     };
     const { response, url } = await open(publicHttpUrl(source.url), reqHeaders, signal);
+    const now = Date.now();
     if (response.statusCode === 304 && previous) {
       response.destroy();
-      const renewed: LiveCacheEntry = { ...previous, expires: Date.now() + LIVE_CACHE_TTL_MS };
+      const renewed: LiveCacheEntry = { ...previous, updatedAt: now, expires: now + LIVE_CACHE_TTL_MS };
       delete renewed.refreshing;
       cache.set(source.url, renewed);
       return renewed;
@@ -276,15 +304,16 @@ export function createLiveTv(
     const body = await readPublicText(response);
     const hash = createHash('sha256').update(body).digest('hex').slice(0, 12);
     const etag = typeof response.headers.etag === 'string' ? response.headers.etag : undefined;
-    if (previous && previous.hash === hash) {
+    if (previous && previous.hash === hash && !force) {
       const renewed: LiveCacheEntry = {
         ...previous,
         ...(etag ? { etag } : {}),
-        expires: Date.now() + LIVE_CACHE_TTL_MS,
+        updatedAt: now,
+        expires: now + LIVE_CACHE_TTL_MS,
       };
       delete renewed.refreshing;
       cache.set(source.url, renewed);
-      writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: Date.now() });
+      writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: now });
       return renewed;
     }
     const value = parseLiveList(body, url);
@@ -293,11 +322,12 @@ export function createLiveTv(
       value,
       hash,
       ...(etag ? { etag } : {}),
-      expires: Date.now() + LIVE_CACHE_TTL_MS,
+      updatedAt: now,
+      expires: now + LIVE_CACHE_TTL_MS,
     };
     if (cache.size >= 16) cache.delete(cache.keys().next().value!);
     cache.set(source.url, entry);
-    writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: Date.now() });
+    writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: now });
     return entry;
   }
 
@@ -309,11 +339,9 @@ export function createLiveTv(
     const action = typeof mode === 'boolean' ? (mode ? 'live-play' : 'live') : mode;
     const config = ctx.instance.config as { liveUrl?: string } | null;
     const defaults = [...lists, ...((await imported?.(ctx)) ?? [])];
-    const sources = config?.liveUrl
-      ? [...defaults, { id: 'custom', name: '自定义直播', url: config.liveUrl }]
-      : defaults;
     const prefs = await readPrefs(ctx);
     let prefsDirty = false;
+    let overrideSourceId: string | undefined;
 
     if (action === 'live-pref') {
       const op = String(values.op ?? '');
@@ -335,11 +363,51 @@ export function createLiveTv(
       } else if (op === 'undemote' && channelId) {
         prefs.demoted = prefs.demoted.filter((id) => id !== channelId);
         prefsDirty = true;
+      } else if (op === 'save-source') {
+        const name = typeof values.name === 'string' ? values.name.trim().slice(0, 60) : '';
+        const rawUrl = typeof values.url === 'string' ? values.url.trim().slice(0, 2048) : '';
+        if (!name || !rawUrl) throw badRequest('请填写直播源名称和 M3U/TXT 地址');
+        const validated = publicHttpUrl(rawUrl).href;
+        // Validate the remote list up front so broken/non-M3U URLs never pollute saved sources.
+        await fetchLiveSource({ url: validated }, undefined, ctx.signal, true);
+        const editId =
+          typeof values.sourceId === 'string' && /^custom-[a-z0-9_-]{1,32}$/.test(values.sourceId)
+            ? values.sourceId
+            : '';
+        const existingIdx = editId ? prefs.customSources.findIndex((s) => s.id === editId) : -1;
+        let savedId: string;
+        if (existingIdx >= 0) {
+          savedId = editId;
+          prefs.customSources[existingIdx] = { id: savedId, name, url: validated };
+        } else {
+          if (prefs.customSources.length >= 20) throw badRequest('最多创建 20 个自定义直播源');
+          savedId = 'custom-' + createHash('sha256').update(validated + '\0' + Date.now()).digest('hex').slice(0, 8);
+          prefs.customSources.push({ id: savedId, name, url: validated });
+        }
+        if (values.makeDefault === true) prefs.defaultSource = savedId;
+        overrideSourceId = savedId;
+        prefsDirty = true;
+      } else if (op === 'delete-source') {
+        const targetId = typeof values.sourceId === 'string' ? values.sourceId.trim() : '';
+        const before = prefs.customSources.length;
+        prefs.customSources = prefs.customSources.filter((s) => s.id !== targetId);
+        if (prefs.customSources.length !== before) {
+          if (prefs.defaultSource === targetId) delete prefs.defaultSource;
+          prefsDirty = true;
+        }
       }
       if (prefsDirty) await writePrefs(ctx, prefs);
     }
 
-    const requestedSource = typeof values.source === 'string' && values.source ? values.source : undefined;
+    const sources = [
+      ...defaults,
+      ...prefs.customSources,
+      ...(config?.liveUrl ? [{ id: 'custom', name: '自定义直播', url: config.liveUrl }] : []),
+    ];
+
+    const rawRequested = typeof values.source === 'string' && values.source ? values.source : undefined;
+    const isDeleteFallback = action === 'live-pref' && values.op === 'delete-source' && rawRequested && !sources.some((s) => s.id === rawRequested);
+    const requestedSource = overrideSourceId ?? (isDeleteFallback ? undefined : rawRequested);
     const sourceId = requestedSource ?? (prefs.defaultSource && sources.some((s) => s.id === prefs.defaultSource) ? prefs.defaultSource : DEFAULT_LIVE_SOURCE);
     const source = sources.find((s) => s.id === sourceId);
     if (!source) throw badRequest('未知直播来源');
@@ -352,7 +420,7 @@ export function createLiveTv(
     if (entry && !cache.has(source.url)) cache.set(source.url, entry);
     const forceRefresh = values.refresh === true;
     if (!entry || forceRefresh) {
-      entry = await fetchLiveSource(source, entry, ctx.signal);
+      entry = await fetchLiveSource(source, entry, ctx.signal, forceRefresh);
     } else if (entry.expires <= Date.now() && !entry.refreshing) {
       // Serve stale cache immediately and refresh silently in the background.
       const current = entry;
@@ -516,7 +584,7 @@ export function createLiveTv(
         {
           title: '直播源订阅',
           format: 'json',
-          text: JSON.stringify({ name: source.name, url: source.url }),
+          text: JSON.stringify({ name: source.name, url: source.url, updatedAt: entry.updatedAt }),
         },
         {
           title: '直播偏好',
@@ -527,6 +595,7 @@ export function createLiveTv(
             favorites: prefs.favorites,
             demoted: prefs.demoted,
             preferred: prefs.preferred,
+            customSources: prefs.customSources,
           }),
         },
       ],

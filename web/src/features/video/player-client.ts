@@ -24,24 +24,37 @@ export type Workspace = {
 };
 export type VideoItem = { id: string; title: string; description?: string; forms?: ExtensionForm[] };
 export type Subtitle = { id: string; label: string; language: string };
+export type CustomLiveSourceItem = {
+  id: string;
+  name: string;
+  url: string;
+};
 export type LivePrefsPayload = {
   version?: string;
   source?: string;
   favorites: string[];
   demoted: string[];
   preferred: Record<string, string>;
+  customSources?: CustomLiveSourceItem[];
 };
 export function parseLivePrefs(page?: ExtensionPage): LivePrefsPayload | undefined {
   const raw = page?.outputs?.find((entry) => entry.title === '直播偏好')?.text;
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw) as Partial<LivePrefsPayload>;
+    const customSources = Array.isArray(parsed.customSources)
+      ? parsed.customSources.filter(
+          (x): x is CustomLiveSourceItem =>
+            Boolean(x) && typeof x === 'object' && typeof x.id === 'string' && typeof x.name === 'string' && typeof x.url === 'string',
+        )
+      : undefined;
     return {
       ...(typeof parsed.version === 'string' ? { version: parsed.version } : {}),
       ...(typeof parsed.source === 'string' ? { source: parsed.source } : {}),
       favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter((x): x is string => typeof x === 'string') : [],
       demoted: Array.isArray(parsed.demoted) ? parsed.demoted.filter((x): x is string => typeof x === 'string') : [],
       preferred: parsed.preferred && typeof parsed.preferred === 'object' ? parsed.preferred : {},
+      ...(customSources ? { customSources } : {}),
     };
   } catch {
     return undefined;

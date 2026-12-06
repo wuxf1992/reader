@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ExtensionForm, ExtensionPage } from '../../api/sources.ts';
 import { Icon } from '../../ui/icon.tsx';
 import { Select } from '../../ui/select.tsx';
-import { playSourceVideo, preloadVideoEngines } from '../sources/source-video.ts';
+import { playSourceVideo, preloadVideoEngines, type SourceTracks } from '../sources/source-video.ts';
 import { playerEndpoint } from '../sources/device-playback.ts';
 import {
   parseLivePrefs,
@@ -25,6 +25,7 @@ type LineProbe =
   | { state: 'mixed'; at: number };
 
 const FIT_KEY = 'reader.live.videoFit';
+const STATS_PIN_KEY = 'reader.live.alwaysShowStats';
 const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
 const FIT_ORDER: VideoFit[] = ['contain', '16x9', '4x3', 'cover', 'fill'];
 const FIT_SHORT: Record<VideoFit, string> = {
@@ -54,6 +55,25 @@ function readFit(): VideoFit {
     if (v === 'contain' || v === '16x9' || v === '4x3' || v === 'cover' || v === 'fill') return v;
   } catch {}
   return 'contain';
+}
+
+function readStatsPin(): boolean {
+  try {
+    return localStorage.getItem(STATS_PIN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function extractResolutionHint(url: string): string {
+  if (!url) return '';
+  if (/(?:^|[^0-9])(?:4k|2160p?)(?:[^0-9]|$)/i.test(url)) return '4K';
+  if (/(?:^|[^0-9])1080p?(?:[^0-9]|$)/i.test(url)) return '1080p';
+  if (/(?:^|[^0-9])720p?(?:[^0-9]|$)/i.test(url)) return '720p';
+  if (/(?:^|[^0-9])576p?(?:[^0-9]|$)/i.test(url)) return '576p';
+  if (/(?:^|[^0-9])480p?(?:[^0-9]|$)/i.test(url)) return '480p';
+  if (/(?:hd|hq|fhd|uhd)(?:[^a-z]|$)/i.test(url)) return '高清';
+  return '';
 }
 
 function readLocalFavs(key: string): string[] {
@@ -224,6 +244,10 @@ export function LivePlayerView({
   const [lineStatus, setLineStatus] = useState<LineStatus>('connecting');
   const [engine, setEngine] = useState('');
   const [resolution, setResolution] = useState('');
+  const [lineResolutions, setLineResolutions] = useState<Record<string, string>>({});
+  const [mediaTracks, setMediaTracks] = useState<SourceTracks | null>(null);
+  const [selectedQuality, setSelectedQuality] = useState(-1);
+  const [alwaysShowStats, setAlwaysShowStats] = useState(readStatsPin);
   const [speedBps, setSpeedBps] = useState<number | null>(null);
   const [bufferSec, setBufferSec] = useState<number | null>(null);
   const [waitSec, setWaitSec] = useState(0);
@@ -236,7 +260,6 @@ export function LivePlayerView({
   const [locked, setLocked] = useState(false);
   const [lockHint, setLockHint] = useState(false);
   const [pulseIcon, setPulseIcon] = useState<'play' | 'pause' | null>(null);
-  const [swipePreview, setSwipePreview] = useState<{ dir: 'prev' | 'next'; title: string; ready: boolean } | null>(null);
   const [paused, setPaused] = useState(false);
   const [muted, setMuted] = useState(false);
   const [fit, setFit] = useState<VideoFit>(readFit);
@@ -296,18 +319,15 @@ export function LivePlayerView({
   const rafId = useRef<number | undefined>(undefined);
   const lastStatAt = useRef(0);
   const lastPerfIdx = useRef(0);
+  const speedEmaRef = useRef<number | null>(null);
+  const hasRealSpeedRef = useRef(false);
 
-  // VSync gesture state kept strictly in refs to avoid React re-renders during 60/120Hz touchmove.
+  // VSync pinch-to-zoom state kept strictly in refs to avoid React re-renders during 60/120Hz touchmove.
   const canvasTouch = useRef<{
-    mode: 'none' | 'swipe' | 'pinch';
-    x: number;
-    y: number;
-    t: number;
+    mode: 'none' | 'pinch';
     pinchStart: number;
     pinchScale: number;
-    lastDir: 'prev' | 'next' | null;
-    lastReady: boolean;
-  }>({ mode: 'none', x: 0, y: 0, t: 0, pinchStart: 0, pinchScale: 1, lastDir: null, lastReady: false });
+  }>({ mode: 'none', pinchStart: 0, pinchScale: 1 });
 
   const sheetDrag = useRef<{
     el: HTMLElement | null;
@@ -1020,8 +1040,12 @@ export function LivePlayerView({
     setStalled(false);
     setWaitSec(0);
     setSpeedBps(null);
+    speedEmaRef.current = null;
+    hasRealSpeedRef.current = false;
     setBufferSec(null);
     setResolution('');
+    setMediaTracks(null);
+    setSelectedQuality(-1);
     setEngine('');
     lastStatAt.current = 0;
     try {
@@ -1133,7 +1157,24 @@ export function LivePlayerView({
       if (force || !element.paused) stallTimer = window.setTimeout(() => failure(msg), 12_000);
     };
     const updateResolution = () => {
-      if (!disposed) setResolution(formatResolution(element.videoWidth, element.videoHeight));
+      if (disposed) return;
+      const next = formatResolution(element.videoWidth, element.videoHeight);
+      setResolution(next);
+      const lineId =
+        activeChannelIdRef.current ||
+        String(linesRefLatest.current[Math.max(0, currentLineRef.current.num - 1)]?.values?.channel ?? '');
+      if (next && lineId) {
+        setLineResolutions((prev) => (prev[lineId] === next ? prev : { ...prev, [lineId]: next }));
+      }
+    };
+    const pushSpeedSample = (bps: number) => {
+      if (disposed || !Number.isFinite(bps) || bps <= 0) return;
+      hasRealSpeedRef.current = true;
+      lastStatAt.current = Date.now();
+      const prev = speedEmaRef.current;
+      const smoothed = prev !== null && prev > 0 ? prev * 0.65 + bps * 0.35 : bps;
+      speedEmaRef.current = smoothed;
+      setSpeedBps(smoothed);
     };
     const onWaiting = () => {
       loadingSince = Date.now();
@@ -1183,7 +1224,7 @@ export function LivePlayerView({
     const telemetry = window.setInterval(() => {
       if (disposed) return;
       if (element.videoWidth && element.videoHeight) {
-        setResolution(formatResolution(element.videoWidth, element.videoHeight));
+        updateResolution();
       }
       let ahead: number | null = null;
       const t = element.currentTime;
@@ -1228,12 +1269,13 @@ export function LivePlayerView({
               }
             }
             if (bytes > 0 && durationMs > 0) {
-              lastStatAt.current = Date.now();
-              setSpeedBps((bytes / durationMs) * 1000);
+              pushSpeedSample((bytes / durationMs) * 1000);
             }
           }
         } catch {}
-        if (Date.now() - lastStatAt.current > 8000 && frozenTicks >= 2) {
+        // Only show 0 B/s when a measurable JS engine (hls.js/mpegts.js) actually stalled; never fake 0 B/s on Safari native HLS.
+        if (hasRealSpeedRef.current && Date.now() - lastStatAt.current > 8000 && frozenTicks >= 2) {
+          speedEmaRef.current = 0;
           setSpeedBps(0);
         }
       }
@@ -1255,11 +1297,12 @@ export function LivePlayerView({
       (text) => {
         if (!disposed) setEngine(text);
       },
-      undefined,
+      (value) => {
+        if (!disposed) setMediaTracks(value);
+      },
       (stats) => {
-        if (!disposed && typeof stats.speedBps === 'number') {
-          lastStatAt.current = Date.now();
-          setSpeedBps(stats.speedBps);
+        if (!disposed && typeof stats.speedBps === 'number' && stats.speedBps > 0) {
+          pushSpeedSample(stats.speedBps);
         }
       },
       onBlocked,
@@ -1389,7 +1432,7 @@ export function LivePlayerView({
     lockTimer.current = window.setTimeout(() => setLockHint(false), 2600);
   }
 
-  function onStageClick(event: React.MouseEvent<HTMLDivElement>) {
+  function onStageClick() {
     if (locked) {
       showLockButtonBriefly();
       return;
@@ -1406,8 +1449,6 @@ export function LivePlayerView({
       setDrawerOpen(false);
       return;
     }
-    const rect = event.currentTarget.getBoundingClientRect();
-    const relX = (event.clientX - rect.left) / Math.max(1, rect.width);
     if (tapTimer.current) {
       window.clearTimeout(tapTimer.current);
       tapTimer.current = undefined;
@@ -1416,124 +1457,60 @@ export function LivePlayerView({
     }
     tapTimer.current = window.setTimeout(() => {
       tapTimer.current = undefined;
-      if (relX < 0.72) {
-        openChannelDrawer();
+      if (hudVisible) {
+        window.clearTimeout(hudTimer.current);
+        setHudVisible(false);
       } else {
-        setHudVisible((v) => !v);
-        if (!hudVisible) bumpHud(false);
+        bumpHud(false);
       }
     }, 200);
   }
 
   function onCanvasTouchStart(event: React.TouchEvent<HTMLDivElement>) {
-    if (locked) return;
-    if (event.touches.length === 2 && !anySheetOpen) {
+    if (locked || anySheetOpen) return;
+    if (event.touches.length === 2) {
       const a = event.touches[0]!;
       const b = event.touches[1]!;
       const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
       canvasTouch.current = {
         mode: 'pinch',
-        x: 0,
-        y: 0,
-        t: performance.now(),
         pinchStart: Math.max(1, dist),
         pinchScale: 1,
-        lastDir: null,
-        lastReady: false,
-      };
-      return;
-    }
-    if (event.touches.length === 1) {
-      const t = event.touches[0]!;
-      canvasTouch.current = {
-        mode: 'swipe',
-        x: t.clientX,
-        y: t.clientY,
-        t: performance.now(),
-        pinchStart: 0,
-        pinchScale: 1,
-        lastDir: null,
-        lastReady: false,
       };
     }
   }
 
   function onCanvasTouchMove(event: React.TouchEvent<HTMLDivElement>) {
     const g = canvasTouch.current;
-    if (locked || g.mode === 'none') return;
-    if (g.mode === 'pinch' && event.touches.length === 2) {
-      const a = event.touches[0]!;
-      const b = event.touches[1]!;
-      const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
-      const raw = dist / g.pinchStart;
-      // Gentle damped preview scale strictly via rAF GPU transform
-      g.pinchScale = Math.max(0.82, Math.min(1.28, 1 + (raw - 1) * 0.55));
-      if (rafId.current) window.cancelAnimationFrame(rafId.current);
-      rafId.current = window.requestAnimationFrame(() => {
-        const frame = videoFrameRef.current;
-        if (frame) {
-          frame.classList.add('is-pinching');
-          frame.style.transform = `scale3d(${g.pinchScale}, ${g.pinchScale}, 1)`;
-        }
-      });
-      return;
-    }
-    if (g.mode === 'swipe' && !anySheetOpen && event.touches.length === 1) {
-      const t = event.touches[0]!;
-      const dx = t.clientX - g.x;
-      const dy = t.clientY - g.y;
-      if (Math.abs(dy) > 22 && Math.abs(dy) > Math.abs(dx) * 1.4) {
-        const dir: 'prev' | 'next' = dy < 0 ? 'next' : 'prev';
-        const ready = Math.abs(dy) >= 68;
-        if (dir !== g.lastDir || ready !== g.lastReady) {
-          g.lastDir = dir;
-          g.lastReady = ready;
-          const target = adjacentChannel(dir === 'next' ? 1 : -1);
-          if (target) setSwipePreview({ dir, title: target.title, ready });
-        }
-      } else if (g.lastDir !== null) {
-        g.lastDir = null;
-        g.lastReady = false;
-        setSwipePreview(null);
-      }
-    }
-  }
-
-  function onCanvasTouchEnd(event: React.TouchEvent<HTMLDivElement>) {
-    const g = canvasTouch.current;
-    canvasTouch.current = { mode: 'none', x: 0, y: 0, t: 0, pinchStart: 0, pinchScale: 1, lastDir: null, lastReady: false };
-    setSwipePreview(null);
-    if (locked) return;
-
-    if (g.mode === 'pinch') {
-      if (rafId.current) window.cancelAnimationFrame(rafId.current);
+    if (locked || anySheetOpen || g.mode !== 'pinch' || event.touches.length !== 2) return;
+    const a = event.touches[0]!;
+    const b = event.touches[1]!;
+    const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const raw = dist / g.pinchStart;
+    // Gentle damped preview scale strictly via rAF GPU transform
+    g.pinchScale = Math.max(0.82, Math.min(1.28, 1 + (raw - 1) * 0.55));
+    if (rafId.current) window.cancelAnimationFrame(rafId.current);
+    rafId.current = window.requestAnimationFrame(() => {
       const frame = videoFrameRef.current;
       if (frame) {
-        frame.classList.remove('is-pinching');
-        frame.style.transform = '';
+        frame.classList.add('is-pinching');
+        frame.style.transform = `scale3d(${g.pinchScale}, ${g.pinchScale}, 1)`;
       }
-      if (g.pinchScale > 1.1) chooseFit('cover');
-      else if (g.pinchScale < 0.91) chooseFit('contain');
-      return;
-    }
+    });
+  }
 
-    const end = event.changedTouches[0];
-    if (g.mode !== 'swipe' || !end) return;
-    const dx = end.clientX - g.x;
-    const dy = end.clientY - g.y;
-    if (anySheetOpen) {
-      if (dx < -65 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-        setDrawerOpen(false);
-        setLinesOpen(false);
-        setMoreOpen(false);
-      }
-      return;
+  function onCanvasTouchEnd() {
+    const g = canvasTouch.current;
+    canvasTouch.current = { mode: 'none', pinchStart: 0, pinchScale: 1 };
+    if (locked || g.mode !== 'pinch') return;
+    if (rafId.current) window.cancelAnimationFrame(rafId.current);
+    const frame = videoFrameRef.current;
+    if (frame) {
+      frame.classList.remove('is-pinching');
+      frame.style.transform = '';
     }
-    if (Math.abs(dy) >= 68 && Math.abs(dy) > Math.abs(dx) * 1.5) {
-      stepChannel(dy < 0 ? 1 : -1);
-    } else if (dx > 75 && Math.abs(dx) > Math.abs(dy) * 1.6) {
-      openChannelDrawer();
-    }
+    if (g.pinchScale > 1.1) chooseFit('cover');
+    else if (g.pinchScale < 0.91) chooseFit('contain');
   }
 
   function submitDrawerSearch(nextQuery: string) {
@@ -1557,11 +1534,9 @@ export function LivePlayerView({
   const isFav = favorites.includes(video.title);
   const videoEl = media.current;
   const speedText = formatSpeed(speedBps);
+  const bufferText = bufferSec !== null ? `缓冲 ${bufferSec.toFixed(1)}s` : '';
   const nextLineNum = lines.length > 1 ? ((Math.max(0, currentLineIdx) + 1) % lines.length) + 1 : 1;
-  const telemetryParts = [
-    resolution,
-    speedText || (bufferSec !== null ? `缓冲 ${bufferSec.toFixed(1)}s` : ''),
-  ].filter(Boolean);
+  const telemetryParts = [resolution, bufferText, speedText].filter(Boolean);
   const connectingLabel =
     lines.length > 1 && lineStatus === 'connecting'
       ? `线路 ${Math.max(1, currentLineIdx + 1)} 连接中`
@@ -1572,8 +1547,9 @@ export function LivePlayerView({
     ? busy
     : [
         connectingLabel,
-        speedText || (waitSec > 0 ? `${waitSec}s` : ''),
-        bufferSec !== null && stalled ? `剩余 ${bufferSec.toFixed(1)}s` : '',
+        bufferText,
+        speedText,
+        !bufferText && !speedText && waitSec > 0 ? `${waitSec}s` : '',
       ]
         .filter(Boolean)
         .join(' · ');
@@ -1612,10 +1588,9 @@ export function LivePlayerView({
           </div>
         )}
 
-        {swipePreview && (
-          <div className={'live-swipe-preview' + (swipePreview.ready ? ' is-ready' : '')} role="status">
-            <span>{swipePreview.dir === 'next' ? '↓ 下一台' : '↑ 上一台'}</span>
-            <strong>{swipePreview.title}</strong>
+        {alwaysShowStats && !hudVisible && !anySheetOpen && !error && !autoplayBlocked && telemetryParts.length > 0 && (
+          <div className="live-stats-pin" role="status">
+            {telemetryParts.join(' · ')}
           </div>
         )}
 
@@ -1699,7 +1674,11 @@ export function LivePlayerView({
       </div>
 
       {/* Minimal Floating Top Glass HUD */}
-      <header className="live-hud-top" onClick={(e) => e.stopPropagation()}>
+      <header
+        className="live-hud-top"
+        onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+      >
         <div className="live-hud-inner">
           <div className="live-hud-left">
             {back && (
@@ -1740,13 +1719,28 @@ export function LivePlayerView({
       </header>
 
       {/* Suspended Floating Glass Dock */}
-      <footer className="live-hud-bottom" onClick={(e) => e.stopPropagation()}>
+      <footer
+        className="live-hud-bottom"
+        onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
+      >
         <div className="live-controls-bar">
           <div className="live-dock-island">
             <button type="button" className="live-dock-btn is-lead" onClick={openChannelDrawer}>
               <Icon name="menu" size={16} />
               <span>频道</span>
             </button>
+            {queueItems.length > 1 && (
+              <>
+                <span className="live-dock-sep" aria-hidden="true" />
+                <button type="button" className="live-dock-icon" aria-label="上一台" onClick={() => stepChannel(-1)}>
+                  <Icon name="chevron-left" size={16} />
+                </button>
+                <button type="button" className="live-dock-icon" aria-label="下一台" onClick={() => stepChannel(1)}>
+                  <Icon name="chevron-right" size={16} />
+                </button>
+              </>
+            )}
             {lines.length > 0 && (
               <>
                 <span className="live-dock-sep" aria-hidden="true" />
@@ -1815,6 +1809,7 @@ export function LivePlayerView({
         aria-label="频道菜单"
         aria-hidden={!drawerOpen}
         onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
       >
         <div
           className="live-drag-zone"
@@ -1980,6 +1975,7 @@ export function LivePlayerView({
         aria-label="切换线路"
         aria-hidden={!linesOpen}
         onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
       >
         <div
           className="live-drag-zone"
@@ -2019,6 +2015,9 @@ export function LivePlayerView({
             const isBad = demoted.includes(id) || parsed.bad;
             const isPref = preferredMap[video.title] === id;
             const latency = formatLatency(lineLatencies[id]);
+            const probeUrl = typeof entry.values?.probe === 'string' ? entry.values.probe : '';
+            const lineRes =
+              (isCurrent && resolution) || lineResolutions[id] || extractResolutionHint(probeUrl || entry.submit);
             return (
               <div
                 key={id}
@@ -2034,6 +2033,7 @@ export function LivePlayerView({
                   <span className="live-line-info">
                     <strong>
                       {parsed.name}
+                      {lineRes && <span className="live-line-badge">{lineRes}</span>}
                       {isPref && !isCurrent && <span className="live-line-badge">默认</span>}
                       {isBad ? ' · 已标错' : ''}
                     </strong>
@@ -2089,6 +2089,7 @@ export function LivePlayerView({
         aria-label="更多操作"
         aria-hidden={!moreOpen}
         onClick={(e) => e.stopPropagation()}
+        onTouchStart={(e) => e.stopPropagation()}
       >
         <div
           className="live-drag-zone"
@@ -2105,6 +2106,51 @@ export function LivePlayerView({
           </div>
         </div>
         <div className="live-more-body">
+          <div className="live-more-section">
+            <span className="live-more-label">
+              清晰度{resolution ? `（当前 ${resolution}）` : ''}
+            </span>
+            {mediaTracks && mediaTracks.qualities.length > 0 ? (
+              <div className="live-action-row" role="group" aria-label="清晰度选择">
+                <button
+                  type="button"
+                  className={selectedQuality === -1 ? 'is-active' : undefined}
+                  aria-pressed={selectedQuality === -1}
+                  onClick={() => {
+                    haptic();
+                    setSelectedQuality(-1);
+                    mediaTracks.quality(-1);
+                    flashNotice('清晰度：自动');
+                  }}
+                >
+                  自动
+                </button>
+                {mediaTracks.qualities.map((q) => (
+                  <button
+                    key={q.value}
+                    type="button"
+                    className={selectedQuality === q.value ? 'is-active' : undefined}
+                    aria-pressed={selectedQuality === q.value}
+                    onClick={() => {
+                      haptic();
+                      setSelectedQuality(q.value);
+                      mediaTracks.quality(q.value);
+                      flashNotice(`清晰度：${q.label}`);
+                    }}
+                  >
+                    {q.label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="live-action-row">
+                <button type="button" onClick={openLinesSheet}>
+                  <span>{resolution ? `当前 ${resolution} · 切换线路调整` : '切换线路调整清晰度'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="live-more-section">
             <span className="live-more-label">画面比例</span>
             <div className="live-ratio-bar" role="group" aria-label="画面比例">
@@ -2125,6 +2171,25 @@ export function LivePlayerView({
           <div className="live-more-section">
             <span className="live-more-label">播放控制</span>
             <div className="live-action-row">
+              <button
+                type="button"
+                className={alwaysShowStats ? 'is-active' : undefined}
+                aria-pressed={alwaysShowStats}
+                onClick={() => {
+                  haptic();
+                  setAlwaysShowStats((prev) => {
+                    const next = !prev;
+                    try {
+                      localStorage.setItem(STATS_PIN_KEY, next ? '1' : '0');
+                    } catch {}
+                    flashNotice(next ? '已开启常显缓冲与网速' : '状态信息将随菜单隐藏');
+                    return next;
+                  });
+                }}
+              >
+                <Icon name="speed" size={16} />
+                <span>{alwaysShowStats ? '常显状态：开' : '常显状态：关'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {

@@ -313,3 +313,54 @@ test('TVBox catalog preserves live UA, searchable flag, and type:1 JSON parses f
     0,
   );
 });
+
+test('custom live sources can be created, edited, force-refreshed, and deleted via live-pref', async () => {
+  const store = new Map<string, string>();
+  const userCtx: SourceContext = {
+    ...ctx,
+    storage: {
+      get: async (k) => store.get(k),
+      set: async (k, v) => void store.set(k, v),
+      delete: async (k) => void store.delete(k),
+    },
+  };
+  let version = 1;
+  let fetchCount = 0;
+  const live = createLiveTv(async (url) => {
+    fetchCount++;
+    return {
+      url,
+      response: message(`央视,#genre#\nCCTV${version},https://cdn.example.test/cctv${version}.m3u8\n`),
+    };
+  });
+
+  // Create custom source
+  const created = extensionPage(
+    await live(userCtx, { op: 'save-source', name: '我的源', url: 'https://my.example.test/live.txt', makeDefault: true }, 'live-pref'),
+  );
+  const prefs1 = JSON.parse(created.outputs!.find((o) => o.title === '直播偏好')!.text);
+  assert.equal(prefs1.customSources.length, 1);
+  const customId = prefs1.customSources[0].id as string;
+  assert.match(customId, /^custom-/);
+  assert.equal(prefs1.source, customId);
+  assert.equal(created.sections![0]!.items[0]!.title, 'CCTV1');
+
+  // Force refresh fetches fresh content bypassing cache
+  version = 2;
+  const refreshed = extensionPage(await live(userCtx, { source: customId, refresh: true }, 'live'));
+  assert.equal(refreshed.sections![0]!.items[0]!.title, 'CCTV2');
+  assert.ok(fetchCount >= 2);
+
+  // Edit custom source name
+  const edited = extensionPage(
+    await live(userCtx, { op: 'save-source', sourceId: customId, name: '新名称', url: 'https://my.example.test/live.txt' }, 'live-pref'),
+  );
+  const prefs2 = JSON.parse(edited.outputs!.find((o) => o.title === '直播偏好')!.text);
+  assert.equal(prefs2.customSources[0].name, '新名称');
+
+  // Delete custom source falls back cleanly to default
+  const deleted = extensionPage(await live(userCtx, { op: 'delete-source', sourceId: customId, source: customId }, 'live-pref'));
+  const prefs3 = JSON.parse(deleted.outputs!.find((o) => o.title === '直播偏好')!.text);
+  assert.equal(prefs3.customSources.length, 0);
+  assert.equal(prefs3.source, 'iptv');
+});
