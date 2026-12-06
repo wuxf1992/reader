@@ -51,6 +51,7 @@ export interface PluginExtensions {
   tasks?: Array<{ id: string; intervalMinutes: number }>;
 }
 const identifier = /^[a-z][a-z0-9._-]{0,63}$/;
+const valueKey = /^[a-z][a-zA-Z0-9._-]{0,63}$/;
 function check(ok: unknown): asserts ok {
   if (!ok) throw badRequest('Invalid plugin extension payload', 'INVALID_EXTENSION');
 }
@@ -64,7 +65,7 @@ export function extensionValues(input: unknown): Record<string, unknown> {
   record(input);
   check(Object.keys(input).length <= 32);
   for (const [key, value] of Object.entries(input)) {
-    check(identifier.test(key));
+    check(valueKey.test(key));
     const data =
       value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>).data : undefined;
     check(

@@ -37,6 +37,7 @@ test('extension protocol rejects malformed declarations, unbounded options and s
   );
   assert.throws(() => extensionFields([{ key: 'x', label: 'X', type: 'html' }]));
   assert.doesNotThrow(() => extensionValues({ items: ['unvalidated'] }));
+  assert.doesNotThrow(() => extensionValues({ source: 'iptv', saveSource: true, favoritesOnly: true, demoteTitle: 'CCTV-1' }));
   assert.throws(() => extensionValues({ items: { value: 'unvalidated' } }));
   assert.throws(() => extensionValues(JSON.parse('{"__proto__":"injected"}')));
   assert.throws(() =>
