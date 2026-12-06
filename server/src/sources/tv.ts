@@ -271,7 +271,8 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       ),
     );
     const urls = list(object(doc.data).quality_urls),
-      url = text(urls.at(-1)?.url);
+      playableUrls = urls.filter((u) => !u.isvip && !u.locked && text(u.url)),
+      url = text((playableUrls.length ? playableUrls : urls).at(-1)?.url);
     if (!url) throw upstreamError();
     return { url: publicHttpUrl(url, new URL(sites.bttwoo.origin)).href };
   }
@@ -527,7 +528,12 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
         const index = Number(values.episode);
         if (!Number.isInteger(index) || index < 0 || !d.episodes[index]) throw badRequest('无效剧集');
         const ep = d.episodes[index]!;
-        page.playback = { title: page.title + ' · ' + ep.title, ...(await play(ctx, site, id, ep)) };
+        const played = await play(ctx, site, id, ep);
+        page.playback = {
+          title: page.title + ' · ' + ep.title,
+          ...played,
+          kind: /\.mp4$/i.test(new URL(played.url).pathname) ? 'file' : 'hls',
+        };
       }
       return page;
     },

@@ -291,17 +291,17 @@ export function TvPage() {
   );
 
   const loadLive = useCallback(
-    (src: string, grp: string, q: string, force = false, saveSource = false) => {
-      const key = liveCacheKey(src || 'default', grp, q);
+    (src: string, grp: string, q: string, force = false, saveSource = false, favoritesOnlyMode = false) => {
+      const key = liveCacheKey(src || 'default', favoritesOnlyMode ? '__fav__' : grp, q);
       const cached = liveMemoryCache.current.get(key) ?? readJson<CachedPage>(key);
       const payload: Record<string, unknown> = {
         limit: 200,
         ...(src ? { source: src } : {}),
-        ...(grp ? { group: grp } : {}),
+        ...(favoritesOnlyMode ? { favoritesOnly: true } : grp ? { group: grp } : {}),
         ...(q ? { query: q } : {}),
         ...(saveSource ? { saveSource: true } : {}),
       };
-      if (cached && !force) {
+      if (cached && !force && !favoritesOnlyMode) {
         liveMemoryCache.current.set(key, cached);
         setLive(cached.page);
         const prefs = parseLivePrefs(cached.page);
@@ -317,7 +317,7 @@ export function TvPage() {
         'live',
         { ...payload, ...(force ? { refresh: true } : {}) },
         force ? '正在刷新频道…' : '正在加载直播频道…',
-        { cacheKey: key },
+        favoritesOnlyMode ? undefined : { cacheKey: key },
       );
     },
     [liveCacheKey, run],
@@ -343,18 +343,30 @@ export function TvPage() {
     };
   }, [mode, source?.id, enabled]);
 
+  // Clear stale handoff bar when returning via browser Back (bfcache).
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        setPlayback(undefined);
+        setActiveChannelTitle('');
+      }
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
+
   // Silently sync favorites and preferred lines when returning from the standalone live player.
   useEffect(() => {
     if (mode !== 'live' || !source || !enabled) return;
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
         setLastLiveTitle(readJson<{ title?: string }>(LAST_LIVE_KEY)?.title ?? '');
-        loadLive(liveSource, group, channelQuery, false);
+        loadLive(liveSource, group, channelQuery, false, false, onlyFavorites);
       }
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [mode, source, enabled, liveSource, group, channelQuery, loadLive]);
+  }, [mode, source, enabled, liveSource, group, channelQuery, onlyFavorites, loadLive]);
 
   // Preload top live channel groups in the background so tapping group chips renders instantly.
   useEffect(() => {
@@ -401,7 +413,7 @@ export function TvPage() {
   }
   function toggleFavorite(title: string) {
     setFavorites((prev) => {
-      const next = prev.includes(title) ? prev.filter((item) => item !== title) : [title, ...prev].slice(0, 100);
+      const next = prev.includes(title) ? prev.filter((item) => item !== title) : [title, ...prev].slice(0, 500);
       writeJson(FAV_STORAGE_KEY, next);
       return next;
     });
@@ -619,7 +631,17 @@ export function TvPage() {
         >
           <label>
             点播来源
-            <Select value={site} onChange={(e) => setSite(e.currentTarget.value)}>
+            <Select
+              value={site}
+              onChange={(e) => {
+                const nextSite = e.currentTarget.value;
+                setSite(nextSite);
+                if (!episodes && !query.trim() && nextSite) {
+                  setPlayback(undefined);
+                  void run('discover', { site: nextSite, category }, '正在加载点播…');
+                }
+              }}
+            >
               {(choices.length
                 ? choices
                 : [
@@ -812,7 +834,11 @@ export function TvPage() {
                   type="button"
                   className="tv-chip"
                   aria-pressed={onlyFavorites}
-                  onClick={() => setOnlyFavorites((prev) => !prev)}
+                  onClick={() => {
+                    const nextFav = !onlyFavorites;
+                    setOnlyFavorites(nextFav);
+                    loadLive(liveSource, nextFav ? '' : group, nextFav ? '' : channelQuery, false, false, nextFav);
+                  }}
                 >
                   <Icon name="star" size={14} filled={onlyFavorites} />
                   <span>收藏 {favorites.length}</span>

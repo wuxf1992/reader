@@ -56,6 +56,7 @@ export function playSourceVideo(
   mode: (text: string) => void = () => {},
   tracks: (value: SourceTracks) => void = () => {},
   onStats: (stats: SourceVideoStats) => void = () => {},
+  onAutoplayBlocked: () => void = () => {},
 ) {
   let disposed = false;
   let destroyEngine = () => {};
@@ -70,13 +71,25 @@ export function playSourceVideo(
     destroyEngine();
     destroyEngine = () => {};
   };
+  const tryPlay = (attempt?: Promise<void> | void) => {
+    if (disposed) return;
+    const promise = attempt ?? video.play();
+    if (promise && typeof promise.then === 'function') {
+      void promise.catch((err: unknown) => {
+        if (disposed) return;
+        const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+        if (name === 'NotAllowedError') onAutoplayBlocked();
+      });
+    }
+  };
 
   async function probe(): Promise<VideoFormat | undefined> {
     if (disposed) return undefined;
     const abort = new AbortController();
     const cancel = () => abort.abort();
     controller.signal.addEventListener('abort', cancel, { once: true });
-    const timer = window.setTimeout(cancel, 2500);
+    const timer = window.setTimeout(cancel, 2000);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const response = await fetch(url, { signal: abort.signal, credentials: 'omit' });
       if (!response.ok) return undefined;
@@ -86,7 +99,7 @@ export function playSourceVideo(
       if (/flv/i.test(mime)) return 'flv';
       if (/video\/mp4/i.test(mime)) return 'file';
       if (!response.body) return undefined;
-      const reader = response.body.getReader();
+      reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;
       while (size < 16) {
@@ -106,6 +119,7 @@ export function playSourceVideo(
     } catch {
       return undefined;
     } finally {
+      void reader?.cancel().catch(() => {});
       abort.abort();
       clearTimeout(timer);
       controller.signal.removeEventListener('abort', cancel);
@@ -122,6 +136,7 @@ export function playSourceVideo(
       video.addEventListener('error', nativeError);
       video.src = url;
       mode('设备原生播放 · 直连源站');
+      tryPlay();
       return;
     }
     if (format === 'mpegts' || format === 'flv') {
@@ -133,7 +148,19 @@ export function playSourceVideo(
         fail('当前浏览器不支持设备端转封装，请使用 iOS 17.1 以上版本或本机播放器。');
         return;
       }
-      const player = mpegts.createPlayer({ type: format, isLive: live, url }, { enableStashBuffer: false });
+      const player = mpegts.createPlayer(
+        { type: format, isLive: live, url },
+        {
+          enableStashBuffer: true,
+          stashInitialSize: 128,
+          autoCleanupSourceBuffer: true,
+          autoCleanupMaxBackwardDuration: 30,
+          autoCleanupMinBackwardDuration: 15,
+          liveBufferLatencyChasing: live,
+          liveBufferLatencyMaxLatency: 4,
+          liveBufferLatencyMinRemain: 1.5,
+        },
+      );
       const decodeError = () => fail('此线路的音视频编码无法在当前设备解码，请换线路或使用本机播放器。');
       video.addEventListener('error', decodeError);
       destroyEngine = () => {
@@ -153,7 +180,7 @@ export function playSourceVideo(
       });
       player.attachMediaElement(video);
       player.load();
-      void player.play()?.catch(() => {});
+      tryPlay(player.play());
       mode('设备端转封装 · 直连源站');
       return;
     }
@@ -161,6 +188,7 @@ export function playSourceVideo(
       video.addEventListener('error', nativeError);
       video.src = url;
       mode('设备原生 HLS · 直连源站');
+      tryPlay();
       return;
     }
     const { default: Hls } = await loadHls();
@@ -169,10 +197,47 @@ export function playSourceVideo(
       fail('当前浏览器不支持此视频格式，请使用本机播放器。');
       return;
     }
-    const player = new Hls({ manifestLoadingTimeOut: 8000 });
+    const player = new Hls({
+      lowLatencyMode: live,
+      startFragPrefetch: true,
+      manifestLoadingTimeOut: 6000,
+      manifestLoadingMaxRetry: 1,
+      manifestLoadingRetryDelay: 300,
+      levelLoadingTimeOut: 6000,
+      levelLoadingMaxRetry: 1,
+      fragLoadingTimeOut: 10000,
+      maxBufferLength: live ? 12 : 24,
+      maxMaxBufferLength: live ? 24 : 45,
+      backBufferLength: live ? 15 : 60,
+      ...(live ? { liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6 } : {}),
+    });
     destroyEngine = () => player.destroy();
+    let mediaRecoveries = 0;
     player.on(Hls.Events.ERROR, (_event, data) => {
-      if (!disposed && data.fatal) fail();
+      if (disposed || !data.fatal) return;
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+        mediaRecoveries++;
+        player.recoverMediaError();
+        return;
+      }
+      const code = data.response?.code;
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        if (typeof code === 'number' && code >= 400) {
+          fail(`源站返回 ${code}，请切换其他线路`);
+        } else if (String(data.details ?? '').includes('TimeOut')) {
+          fail('源站响应超时，请重试或切换线路');
+        } else if (code === 0) {
+          fail('源站拒绝跨域或无法直连，请切换线路或使用本机播放器');
+        } else {
+          fail('网络连接失败，请重试或切换线路');
+        }
+        return;
+      }
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        fail('此线路音视频编码不兼容，请切换线路或使用本机播放器');
+        return;
+      }
+      fail();
     });
     const updateTracks = () => {
       if (disposed) return;
@@ -193,7 +258,10 @@ export function playSourceVideo(
         },
       });
     };
-    player.on(Hls.Events.MANIFEST_PARSED, updateTracks);
+    player.on(Hls.Events.MANIFEST_PARSED, () => {
+      updateTracks();
+      tryPlay();
+    });
     player.on(Hls.Events.AUDIO_TRACKS_UPDATED, updateTracks);
     player.on(Hls.Events.FRAG_LOADED, (_event, data) => {
       if (disposed) return;
@@ -222,18 +290,31 @@ export function playSourceVideo(
       .then((format) => start(format ?? 'hls'))
       .catch(() => fail());
   }
-  const pathname = new URL(url).pathname;
-  const known: VideoFormat | undefined = /\.flv$/i.test(pathname)
+  const parsed = new URL(url);
+  const pathname = parsed.pathname;
+  const search = parsed.search;
+  const known: VideoFormat | undefined = /\.flv$/i.test(pathname) || /[=&]flv(?:&|$)/i.test(search)
     ? 'flv'
     : /\.ts$/i.test(pathname)
       ? 'mpegts'
       : /\.(?:mp4|m4v|webm|mkv|mov|avi)$/i.test(pathname)
         ? 'file'
-        : /\.m3u8$/i.test(pathname)
+        : /\.m3u8$/i.test(pathname) || /m3u8/i.test(search)
           ? 'hls'
           : undefined;
   if (known !== 'file') preloadVideoEngines();
-  void (known ? start(known) : probe().then((format) => start(format ?? (kind === 'file' ? 'file' : 'hls')))).catch(() => fail());
+  // On Safari/WebKit native HLS, skip CORS-sensitive probe on extensionless live URLs unless likely FLV;
+  // nativeError falls back to probe + MSE if the stream is actually FLV/TS.
+  const likelyFlvRedirect = /\/(?:huya|douyu|yy)\//i.test(pathname);
+  const skipProbeForNativeHls =
+    !known && kind === 'hls' && !likelyFlvRedirect && Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+  void (
+    known
+      ? start(known)
+      : skipProbeForNativeHls
+        ? start('hls')
+        : probe().then((format) => start(format ?? (kind === 'file' ? 'file' : 'hls')))
+  ).catch(() => fail());
   return () => {
     disposed = true;
     controller.abort();

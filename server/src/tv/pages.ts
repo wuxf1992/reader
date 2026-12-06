@@ -76,7 +76,7 @@ export async function tvRulePage(
       };
     }
   }
-  const page: ExtensionPage = { title: rule.name, forms: [], activeTab: 'search' };
+  const page: ExtensionPage = { title: rule.name, forms: [], activeTab: action === 'discover' ? 'discover' : 'search' };
   if (action === 'search' || action === 'discover') {
     const query = typeof values.query === 'string' ? values.query.trim() : '';
     if (action === 'search' && (!query || query.length > 200)) throw badRequest('请输入片名');

@@ -159,6 +159,19 @@ export class SourcePlayback {
     };
   }
 
+  prefetchAction(
+    id: string,
+    asset: string,
+    mayPlay: (owner: Session['owner']) => boolean,
+    action: string,
+  ) {
+    this.redirect(id, asset, mayPlay);
+    const session = this.sessions.get(id)!;
+    if (!session.context?.tv || action !== 'live')
+      throw badRequest('此播放授权不支持该预加载操作', 'SOURCE_PLAYBACK_SCOPE');
+    return { owner: session.owner, context: session.context };
+  }
+
   action(
     id: string,
     asset: string,

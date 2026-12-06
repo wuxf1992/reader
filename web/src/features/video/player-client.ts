@@ -131,13 +131,22 @@ export class SourcePlayerClient {
   }
   async prefetch(form: Pick<ExtensionForm, 'id' | 'values'>, signal?: AbortSignal) {
     if (!this.initial.workspace) return undefined;
-    return playerJson<Workspace>(
+    return playerJson<{ page: ExtensionPage }>(
       this.initial.workspace,
-      { action: form.id, values: form.values ?? {} },
+      { action: form.id, values: form.values ?? {}, prefetch: true },
       {},
       'POST',
       signal,
     );
+  }
+  async resolveInfo(signal?: AbortSignal): Promise<string | undefined> {
+    if (!this.initial.info) return undefined;
+    try {
+      const info = await playerJson<{ url?: string }>(this.initial.info, undefined, {}, 'GET', signal, 5000);
+      return safeHttpUrl(info?.url, 8192) ?? undefined;
+    } catch {
+      return undefined;
+    }
   }
   async video(state: Workspace, _signal?: AbortSignal) {
     // Play directly from the resolved source URL; skip blocking 8s HEAD /info probe.

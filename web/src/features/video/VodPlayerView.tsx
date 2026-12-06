@@ -39,6 +39,14 @@ const readRate = () => {
   return playbackRates.includes(value) ? value : 1;
 };
 const resumeKey = (key: string) => 'reader.video.resume:' + key;
+function buildVodHash(title: string, url: string, kind: 'hls' | 'file'): string {
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  params.set('url', url);
+  params.set('title', title.slice(0, 300));
+  params.set('kind', kind);
+  params.set('mode', 'vod');
+  return '#' + params.toString();
+}
 const sameItem = (video: Video | undefined, item: VideoItem) =>
   Boolean(
     video &&
@@ -77,10 +85,15 @@ export function VodPlayerView({
   const [subtitles, setSubtitles] = useState<Subtitle[]>([]);
   const [subtitle, setSubtitle] = useState('');
   const [rate, setRate] = useState(readRate);
+  const [vodFit, setVodFit] = useState<'contain' | 'cover' | 'fill'>('contain');
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [trackNames, setTrackNames] = useState<string[]>([]);
 
   const fullState = useRef(full);
   fullState.current = full;
+  const vodFitRef = useRef(vodFit);
+  vodFitRef.current = vodFit;
+  const resolvedRedirectRef = useRef('');
   const root = useRef<HTMLElement>(null),
     stage = useRef<HTMLDivElement>(null),
     media = useRef<HTMLVideoElement | null>(null);
@@ -145,12 +158,16 @@ export function VodPlayerView({
     if (changed || !active.current) {
       const next = await sourceClient!.video(state, signal);
       if (signal.aborted) return;
+      const nextHash = buildVodHash(next.title, next.url, next.kind);
       if (next.url.startsWith('http:') && location.protocol === 'https:') {
         const target = playerEndpoint(next.url, sourceClient!.base);
         if (!target) throw new Error('尚未配置 HTTP 播放入口，请从 Reader 更新后重试。');
-        location.replace(target + location.hash);
+        location.replace(target + nextHash);
         return;
       }
+      try {
+        if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+      } catch {}
       const preserve =
         active.current?.title === next.title ? media.current?.currentTime : undefined;
       const queuePage = state.queue?.page ?? state.page;
@@ -322,6 +339,7 @@ export function VodPlayerView({
       started = false,
       failed = false;
     setError('');
+    setAutoplayBlocked(false);
     setEngine('');
     setSourceTracks(undefined);
 
@@ -329,6 +347,7 @@ export function VodPlayerView({
     media.current = element;
     element.playsInline = true;
     element.autoplay = true;
+    element.style.objectFit = vodFitRef.current;
     const preferredRate = readRate();
     element.defaultPlaybackRate = preferredRate;
     element.playbackRate = preferredRate;
@@ -382,26 +401,87 @@ export function VodPlayerView({
       }
     };
     let timeout: ReturnType<typeof setTimeout> | undefined;
-    const failure = (message?: string) => {
+    const infoAbort = new AbortController();
+    const commitFailure = (message?: string) => {
       if (disposed || failed) return;
       failed = true;
+      setAutoplayBlocked(false);
       setError(message || '此线路无法播放，请换线路或使用本机播放器。');
     };
-    const wait = () => {
+    const failure = (message?: string) => {
+      if (disposed || failed) return;
+      if (
+        sourceClient &&
+        location.protocol === 'https:' &&
+        video.url.startsWith('https:') &&
+        typeof sourceClient.resolveInfo === 'function' &&
+        resolvedRedirectRef.current !== video.url
+      ) {
+        resolvedRedirectRef.current = video.url;
+        void sourceClient.resolveInfo(infoAbort.signal).then((resolved) => {
+          if (disposed || failed) return;
+          if (resolved && resolved !== video.url) {
+            const nextKind: 'hls' | 'file' = /\.mp4(?:[?#]|$)/i.test(resolved) ? 'file' : 'hls';
+            const nextHash = buildVodHash(video.title, resolved, nextKind);
+            if (resolved.startsWith('http:')) {
+              const target = playerEndpoint(resolved, sourceClient.base);
+              if (target) {
+                location.replace(target + nextHash);
+                return;
+              }
+            }
+            try {
+              history.replaceState(null, '', nextHash);
+            } catch {}
+            setVideo((prev) => (prev ? { ...prev, url: resolved, kind: nextKind } : prev));
+            return;
+          }
+          const pathname = (() => {
+            try {
+              return new URL(video.url).pathname;
+            } catch {
+              return '';
+            }
+          })();
+          if (!/\.(?:m3u8|mp4|flv|ts)$/i.test(pathname)) {
+            const httpPlayer = playerEndpoint('http://compat.invalid/', sourceClient.base);
+            if (httpPlayer) {
+              location.replace(httpPlayer + buildVodHash(video.title, video.url, video.kind));
+              return;
+            }
+          }
+          commitFailure(message);
+        });
+        return;
+      }
+      commitFailure(message);
+    };
+    const wait = (force = false) => {
       clearTimeout(timeout);
-      if (!element.paused) timeout = setTimeout(() => failure('缓冲超时，请重试或切换线路。'), 15_000);
+      if (force || !element.paused) timeout = setTimeout(() => failure('缓冲超时，请重试或切换线路。'), 15_000);
     };
     const playing = () => {
       started = true;
+      setAutoplayBlocked(false);
       clearTimeout(timeout);
     };
+    const onBlocked = () => {
+      if (disposed || failed) return;
+      clearTimeout(timeout);
+      setAutoplayBlocked(true);
+    };
+    const onPlayEvent = () => wait(false);
+    const onCanPlay = () => {
+      restore();
+      if (!element.paused) clearTimeout(timeout);
+    };
     element.addEventListener('loadedmetadata', restore);
-    element.addEventListener('canplay', restore);
+    element.addEventListener('canplay', onCanPlay);
     element.addEventListener('loadedmetadata', tracks);
     element.addEventListener('timeupdate', boundary);
     element.addEventListener('ended', ended);
-    element.addEventListener('play', wait);
-    element.addEventListener('waiting', wait);
+    element.addEventListener('play', onPlayEvent);
+    element.addEventListener('waiting', onPlayEvent);
     element.addEventListener('playing', playing);
 
     void import('artplayer')
@@ -445,6 +525,7 @@ export function VodPlayerView({
         element.controls = false;
         element.playbackRate = preferredRate;
         destroy = () => art.destroy();
+        wait(true);
         close = playSourceVideo(
           element,
           video.url,
@@ -457,6 +538,8 @@ export function VodPlayerView({
           (value) => {
             if (!disposed) setSourceTracks(value);
           },
+          undefined,
+          onBlocked,
         );
       })
       .catch(() => failure('播放器加载失败，请刷新页面重试。'));
@@ -471,17 +554,18 @@ export function VodPlayerView({
     return () => {
       if (active.current === video) void persist();
       disposed = true;
+      infoAbort.abort();
       clearTimeout(timeout);
       clearInterval(timer);
       window.removeEventListener('pagehide', leave);
       element.removeEventListener('pause', leave);
       element.removeEventListener('ended', ended);
       element.removeEventListener('timeupdate', boundary);
-      element.removeEventListener('play', wait);
-      element.removeEventListener('waiting', wait);
+      element.removeEventListener('play', onPlayEvent);
+      element.removeEventListener('waiting', onPlayEvent);
       element.removeEventListener('playing', playing);
       element.removeEventListener('loadedmetadata', restore);
-      element.removeEventListener('canplay', restore);
+      element.removeEventListener('canplay', onCanPlay);
       element.removeEventListener('loadedmetadata', tracks);
       close();
       element.pause();
@@ -587,10 +671,23 @@ export function VodPlayerView({
         <div className="vod-main">
           <section className="vod-screen" aria-label="视频播放器">
             <div ref={stage} className="vod-art-stage" />
-            {(busy || error || !video) && (
+            {(busy || error || autoplayBlocked || !video) && (
               <div className={'vod-feedback' + (error ? ' is-error' : '')} role={error ? 'alert' : 'status'}>
                 {busy && <Icon name="refresh" size={24} className="is-spinning" />}
-                <p>{error || busy || '选择剧集开始播放'}</p>
+                <p>{error || busy || (autoplayBlocked ? '浏览器限制自动播放，请点击开始' : '选择剧集开始播放')}</p>
+                {autoplayBlocked && !error && video && (
+                  <div className="vod-feedback-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoplayBlocked(false);
+                        void media.current?.play().catch(() => setAutoplayBlocked(true));
+                      }}
+                    >
+                      点击播放
+                    </button>
+                  </div>
+                )}
                 {error && video && (
                   <div className="vod-feedback-actions">
                     <button
@@ -642,7 +739,10 @@ export function VodPlayerView({
               className="vod-seek-btn"
               onClick={() => {
                 const el = media.current;
-                if (el) el.currentTime = Math.min(video?.end ?? el.duration ?? Infinity, el.currentTime + 10);
+                if (el) {
+                  const cap = video?.end ?? (Number.isFinite(el.duration) ? el.duration : Infinity);
+                  el.currentTime = Math.min(cap, el.currentTime + 10);
+                }
               }}
             >
               +10s
@@ -795,9 +895,11 @@ export function VodPlayerView({
               画面比例
               <Select
                 aria-label="画面比例"
-                defaultValue="contain"
+                value={vodFit}
                 onChange={(e) => {
-                  if (media.current) media.current.style.objectFit = e.target.value as 'contain' | 'cover' | 'fill';
+                  const nextFit = e.target.value as 'contain' | 'cover' | 'fill';
+                  setVodFit(nextFit);
+                  if (media.current) media.current.style.objectFit = nextFit;
                 }}
               >
                 <option value="contain">适应</option>

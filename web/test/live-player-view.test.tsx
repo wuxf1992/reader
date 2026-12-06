@@ -229,3 +229,54 @@ it('matches exact channel by line id across duplicate titles, switches instantly
   expect(root.querySelector('.live-error-card')?.textContent).toContain('换下一条 (线路 3)');
   resolveSync?.(multiGroupWorkspace);
 });
+
+it('ignores NotSupportedError from premature play() before MSE attaches and flags 403 lines as unavailable during probe', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(
+    Object.assign(new Error('no supported source yet'), { name: 'NotSupportedError' }),
+  );
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response('', { status: 403 })),
+  );
+  const wsWithProbe: Workspace = {
+    ...baseWorkspace,
+    queue: {
+      ...baseWorkspace.queue!,
+      page: {
+        ...baseWorkspace.queue!.page,
+        sections: [
+          {
+            title: '频道列表',
+            items: [
+              {
+                title: 'CCTV1',
+                forms: [
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTP)', fields: [], values: { channel: 'line-1', probe: 'http://cdn.test/1.m3u8' } },
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP)', fields: [], values: { channel: 'line-2', probe: 'http://cdn.test/2.m3u8' } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  const client = {
+    base: 'https://reader.test/reader',
+    initial: wsWithProbe.playback,
+    initialVideo: () => ({ title: 'CCTV1', url: 'http://cdn.test/1.m3u8', kind: 'hls' as const, mode: 'live' as const, key: 's:CCTV1' }),
+    load: vi.fn(async () => wsWithProbe),
+    action: vi.fn(async () => wsWithProbe),
+  } as unknown as SourcePlayerClient;
+
+  act(() => render(<LivePlayerView client={client} />, root));
+  await vi.waitFor(() => expect(root.textContent).toContain('线路 1/2'));
+  // Must NOT show false tap-to-play prompt on NotSupportedError!
+  expect(root.querySelector('.live-play-prompt')).toBeNull();
+
+  // Open lines sheet -> probe runs with CORS mode and marks 403 as unavailable instead of green ms.
+  const linesBtn = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('线路 1/2'))!;
+  await act(async () => linesBtn.click());
+  await vi.waitFor(() => expect(root.textContent).toContain('403 不可用'));
+  vi.unstubAllGlobals();
+});

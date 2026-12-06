@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { badRequest } from '../lib/errors.ts';
 import type { ExtensionPage } from './extensions.ts';
@@ -21,10 +22,43 @@ const lists: Array<{ id: string; name: string; url: string; ua?: string }> = [
   { id: 'yy', name: 'YY 轮播', url: 'https://sub.ottiptv.cc/yylunbo.m3u' },
 ];
 
-// Upstream live.txt mislabels this bfgd program ID as CCTV1; demote it below working lines.
+// Upstream lists contain mislabeled, LAN-only, 403, or text/html-broken hosts; demote them below working lines.
 const KNOWN_BAD_LIVE_URLS = new Set(['http://120.76.248.139/live/bfgd/4200000489.m3u8']);
+const KNOWN_BAD_LIVE_HOSTS = new Set([
+  '120.76.248.139',
+  '58.57.40.22:9901',
+  'iptv.huuc.edu.cn',
+  'hlsal-ldvt.qing.mgtv.com',
+  '139.227.221.147:9901',
+  '182.150.23.74:808',
+]);
 const LIVE_CACHE_TTL_MS = 30 * 60_000;
 const PREFS_KEY = 'tv-live-prefs';
+
+function isKnownBadUrl(raw: string): boolean {
+  if (KNOWN_BAD_LIVE_URLS.has(raw)) return true;
+  try {
+    const parsed = new URL(raw);
+    return KNOWN_BAD_LIVE_HOSTS.has(parsed.host.toLowerCase()) || KNOWN_BAD_LIVE_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function canonicalLiveUrl(url: URL): string {
+  const copy = new URL(url.href);
+  if (copy.search === '?') copy.search = '';
+  return copy.href;
+}
+
+function dedupeKeyForLine(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    return parsed.host.toLowerCase() + parsed.pathname + (parsed.search === '?' ? '' : parsed.search);
+  } catch {
+    return raw;
+  }
+}
 
 export interface LiveChannel {
   id: string;
@@ -86,7 +120,8 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
     if (!name || !raw || name.length > 300 || channels.length >= 5000) return;
     if (group === '列表更新时间' || group === '历年春晚' || /测试$/.test(name)) return;
     try {
-      const [address, suffix] = raw.split('|', 2);
+      const [addressWithLabel, suffix] = raw.split('|', 2);
+      const address = addressWithLabel!.split('$', 1)[0]!;
       const requestHeaders = { ...headers };
       if (suffix)
         for (const [key, value] of new URLSearchParams(suffix)) {
@@ -100,13 +135,15 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
       const url = publicHttpUrl(address!.trim(), base);
       if (/\.(?:mpd|mkv|mp3|aac)$/i.test(url.pathname)) throw Error();
       if (/(?:^|\/)audio\/|_audio\//i.test(url.pathname)) throw Error();
+      if (/\/feiyang666999\/testvideo\//i.test(url.pathname)) return;
+      const normalizedHref = canonicalLiveUrl(url);
       const id = createHash('sha256')
-        .update(group + '\0' + name + '\0' + url.href)
+        .update(group + '\0' + name + '\0' + normalizedHref)
         .digest('hex')
         .slice(0, 24);
       if (seen.has(id)) return;
       seen.add(id);
-      channels.push({ id, title: name.trim(), group: group.slice(0, 120), url: url.href, headers: requestHeaders });
+      channels.push({ id, title: name.trim(), group: group.slice(0, 120), url: normalizedHref, headers: requestHeaders });
     } catch {
       unsupported++;
     }
@@ -142,7 +179,7 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
         if (address === '#genre#') group = name;
         else {
           headers = {};
-          add(name, address);
+          for (const part of address.split(/#(?=https?:\/\/)/i)) add(name, part);
         }
       }
     }
@@ -365,14 +402,26 @@ export function createLiveTv(
       }
       bucket.lines.push(channel);
     }
-    // Keep line numbering stable (HTTPS -> HTTP -> demoted); preferred line is persisted
-    // in prefs.preferred for default selection instead of jumping to index 0.
+    // Keep line numbering stable (HTTPS domain -> HTTPS IP -> HTTP domain -> HTTP IP -> demoted);
+    // domain CDNs generally send CORS headers while bare-IP ISP relays rarely do.
     const lineScore = (channel: LiveChannel) => {
-      if (demotedSet.has(channel.id) || KNOWN_BAD_LIVE_URLS.has(channel.url)) return -1;
-      return channel.url.startsWith('https:') ? 2 : 1;
+      if (demotedSet.has(channel.id) || isKnownBadUrl(channel.url)) return -1;
+      let domain = false;
+      try {
+        domain = !isIP(new URL(channel.url).hostname.replace(/^\[|\]$/g, ''));
+      } catch {}
+      if (channel.url.startsWith('https:')) return domain ? 4 : 3;
+      return domain ? 2 : 1;
     };
     for (const bucket of grouped) {
       bucket.lines.sort((a, b) => lineScore(b) - lineScore(a));
+      const seenLine = new Set<string>();
+      bucket.lines = bucket.lines.filter((line) => {
+        const key = dedupeKeyForLine(line.url);
+        if (seenLine.has(key)) return false;
+        seenLine.add(key);
+        return true;
+      });
     }
     const pageSize = values.limit === 200 ? 200 : 50;
     const selected = grouped.slice((page - 1) * pageSize, page * pageSize);
@@ -427,7 +476,7 @@ export function createLiveTv(
                 try {
                   host = new URL(line.url).hostname.replace(/^www\./, '').slice(0, 24);
                 } catch {}
-                const bad = demotedSet.has(line.id) || KNOWN_BAD_LIVE_URLS.has(line.url);
+                const bad = demotedSet.has(line.id) || isKnownBadUrl(line.url);
                 const meta = [proto, host, bad ? '标错' : ''].filter(Boolean).join(' · ');
                 return {
                   id: 'live-play',

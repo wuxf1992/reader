@@ -19,6 +19,8 @@ type NoticeTone = 'neutral' | 'success' | 'error';
 type LineProbe =
   | { state: 'testing' }
   | { state: 'ok'; ms: number; at: number }
+  | { state: 'dead'; status: number; at: number }
+  | { state: 'cors'; at: number }
   | { state: 'timeout'; at: number }
   | { state: 'mixed'; at: number };
 
@@ -107,6 +109,8 @@ function formatLatency(probe?: LineProbe): { text: string; tone: string } | null
   if (!probe) return null;
   if (probe.state === 'testing') return { text: '测速中', tone: '' };
   if (probe.state === 'mixed') return { text: 'HTTP 源', tone: '' };
+  if (probe.state === 'dead') return { text: `${probe.status} 不可用`, tone: 'is-slow' };
+  if (probe.state === 'cors') return { text: '跨域受限', tone: 'is-slow' };
   if (probe.state === 'timeout') return { text: '超时', tone: 'is-slow' };
   if (probe.ms >= 1000) return { text: `${(probe.ms / 1000).toFixed(1)}s`, tone: 'is-slow' };
   return { text: `${probe.ms}ms`, tone: probe.ms < 320 ? 'is-fast' : 'is-mid' };
@@ -117,16 +121,23 @@ async function measureLineLatency(url: string, signal: AbortSignal): Promise<Lin
     return { state: 'mixed', at: Date.now() };
   }
   const abort = new AbortController();
+  let timedOut = false;
   const onAbort = () => abort.abort();
   signal.addEventListener('abort', onAbort, { once: true });
-  const timer = window.setTimeout(() => abort.abort(), 3500);
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    abort.abort();
+  }, 3000);
   const started = performance.now();
   try {
-    await fetch(url, { mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: abort.signal });
+    const res = await fetch(url, { mode: 'cors', cache: 'no-store', credentials: 'omit', signal: abort.signal });
     const ms = Math.max(1, Math.round(performance.now() - started));
+    void res.body?.cancel().catch(() => {});
+    abort.abort();
+    if (!res.ok) return { state: 'dead', status: res.status, at: Date.now() };
     return { state: 'ok', ms, at: Date.now() };
   } catch {
-    return { state: 'timeout', at: Date.now() };
+    return { state: timedOut ? 'timeout' : 'cors', at: Date.now() };
   } finally {
     window.clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
@@ -252,6 +263,7 @@ export function LivePlayerView({
   const pendingSwitchRef = useRef<{ kind: 'line' | 'channel'; label: string; startedAt: number } | null>(null);
   const currentLineRef = useRef<{ num: number; total: number }>({ num: 1, total: 0 });
   const lineLatenciesRef = useRef<Record<string, LineProbe>>({});
+  const resolvedRedirectRef = useRef('');
   const hudTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
   const lockTimer = useRef<number | undefined>(undefined);
@@ -491,7 +503,7 @@ export function LivePlayerView({
     [lines, currentLineIdx, video.url],
   );
 
-  // Auto-probe line latency when the line selector opens (reusing fresh pre-probed results unless forced).
+  // Probe line latency only when the user opens the line selector (never compete with active live playback).
   useEffect(() => {
     if (!linesOpen) {
       probeAbort.current?.abort();
@@ -502,14 +514,6 @@ export function LivePlayerView({
       probeAbort.current?.abort();
     };
   }, [linesOpen, probeAllLines]);
-
-  // Background pre-probe latencies after playback stabilizes so opening the line sheet shows instant ms numbers.
-  useEffect(() => {
-    if (lineStatus !== 'playing' || lines.length < 2) return;
-    if (!lines.some((l) => typeof l.values?.probe === 'string')) return;
-    const timer = window.setTimeout(() => probeAllLines(false), 900);
-    return () => window.clearTimeout(timer);
-  }, [lineStatus, lines, probeAllLines]);
 
   const applyWorkspace = useCallback(
     (state: Workspace, switchStream: boolean) => {
@@ -992,7 +996,7 @@ export function LivePlayerView({
       lastPerfIdx.current = 0;
     }
 
-    const failure = (msg?: string) => {
+    const commitFailure = (msg?: string) => {
       if (disposed || failed) return;
       failed = true;
       setLoadingStream(false);
@@ -1009,9 +1013,61 @@ export function LivePlayerView({
         flashNotice(`✕ ${sw.label} 连接失败`, 'error');
       }
     };
-    const armStall = (msg: string) => {
+    const infoAbort = new AbortController();
+    const failure = (msg?: string) => {
+      if (disposed || failed) return;
+      // If an HTTPS stream failed on an HTTPS page, check whether it 302-redirects to plain HTTP
+      // (mixed content, e.g. Huya/Ottiptv) or to an explicit CDN stream URL.
+      if (
+        location.protocol === 'https:' &&
+        video.url.startsWith('https:') &&
+        typeof client.resolveInfo === 'function' &&
+        resolvedRedirectRef.current !== video.url
+      ) {
+        resolvedRedirectRef.current = video.url;
+        void client.resolveInfo(infoAbort.signal).then((resolved) => {
+          if (disposed || failed) return;
+          if (resolved && resolved !== video.url) {
+            const nextKind: 'hls' | 'file' = /\.mp4(?:[?#]|$)/i.test(resolved) ? 'file' : 'hls';
+            const nextHash = buildLiveHash(video.title, resolved, nextKind);
+            if (resolved.startsWith('http:')) {
+              const target = playerEndpoint(resolved, client.base);
+              if (target) {
+                location.replace(target + nextHash);
+                return;
+              }
+            }
+            try {
+              history.replaceState(null, '', nextHash);
+            } catch {}
+            setVideo((prev) => ({ ...prev, url: resolved, kind: nextKind }));
+            return;
+          }
+          // Extensionless HTTPS redirectors (e.g. Huya/Ottiptv) often reject HEAD and 302 to HTTP,
+          // which HTTPS pages block as mixed content; hand off once to the HTTP player if configured.
+          const pathname = (() => {
+            try {
+              return new URL(video.url).pathname;
+            } catch {
+              return '';
+            }
+          })();
+          if (!/\.(?:m3u8|mp4|flv|ts)$/i.test(pathname)) {
+            const httpPlayer = playerEndpoint('http://compat.invalid/', client.base);
+            if (httpPlayer) {
+              location.replace(httpPlayer + buildLiveHash(video.title, video.url, video.kind));
+              return;
+            }
+          }
+          commitFailure(msg);
+        });
+        return;
+      }
+      commitFailure(msg);
+    };
+    const armStall = (msg: string, force = false) => {
       window.clearTimeout(stallTimer);
-      if (!element.paused) stallTimer = window.setTimeout(() => failure(msg), 15_000);
+      if (force || !element.paused) stallTimer = window.setTimeout(() => failure(msg), 12_000);
     };
     const updateResolution = () => {
       if (!disposed) setResolution(formatResolution(element.videoWidth, element.videoHeight));
@@ -1120,6 +1176,13 @@ export function LivePlayerView({
       }
     }, 1000);
 
+    const onBlocked = () => {
+      if (disposed || failed) return;
+      window.clearTimeout(stallTimer);
+      setLoadingStream(false);
+      setPaused(true);
+      setAutoplayBlocked(true);
+    };
     const stop = playSourceVideo(
       element,
       video.url,
@@ -1136,27 +1199,26 @@ export function LivePlayerView({
           setSpeedBps(stats.speedBps);
         }
       },
+      onBlocked,
     );
+    armStall('当前线路连接超时，可重试或手动切换线路', true);
     const playAttempt = element.play();
     if (playAttempt && typeof playAttempt.then === 'function') {
       void playAttempt.then(
         () => {
           if (!disposed) armStall('当前线路连接超时，可重试或手动切换线路');
         },
-        () => {
-          if (disposed) return;
-          window.clearTimeout(stallTimer);
-          setLoadingStream(false);
-          setPaused(true);
-          setAutoplayBlocked(true);
+        (err: unknown) => {
+          const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
+          // Only prompt tap-to-play on actual browser autoplay policy blocks; ignore NotSupportedError/AbortError while MSE attaches.
+          if (name === 'NotAllowedError') onBlocked();
         },
       );
-    } else {
-      armStall('当前线路连接超时，可重试或手动切换线路');
     }
 
     return () => {
       disposed = true;
+      infoAbort.abort();
       window.clearTimeout(stallTimer);
       window.clearInterval(telemetry);
       element.removeEventListener('waiting', onWaiting);

@@ -134,3 +134,28 @@ test('plugin playback capabilities cannot invoke forms outside the supplied epis
   assert.throws(() => playback.action(...args, () => true, 'play', { episode: 99 }), { code: 'SOURCE_PLAYBACK_SCOPE' });
   assert.ok(playback.action(...args, () => true, 'play', { episode: 2 }));
 });
+
+test('live prefetch does not bump session generation or supersede concurrent user actions', () => {
+  const playback = new SourcePlayback();
+  const page = { title: 'TV 直播', forms: [] };
+  const plan = playback.create(
+    owner,
+    { title: 'CCTV1', url: 'https://cdn.example/1.m3u8', kind: 'hls' },
+    { pageId: 'tv', tv: true, page, action: 'live-play', values: { channel: 'a' } },
+  );
+  const args = parts(plan.path);
+  const userAction = playback.action(...args, () => true, 'live-play', { channel: 'b' });
+  // Prefetch runs while userAction is in flight — must not supersede userAction.
+  const prefetched = playback.prefetchAction(...args, () => true, 'live');
+  assert.equal(prefetched.owner.userId, owner.userId);
+  assert.throws(() => playback.prefetchAction(...args, () => true, 'live-play'), { code: 'SOURCE_PLAYBACK_SCOPE' });
+  const updated = playback.update(
+    ...args,
+    () => true,
+    { title: 'TV 直播', forms: [], playback: { title: 'CCTV2', url: 'https://cdn.example/2.m3u8', kind: 'hls' } },
+    'live-play',
+    { channel: 'b' },
+    userAction.generation,
+  );
+  assert.equal(updated.playback.title, 'CCTV2');
+});

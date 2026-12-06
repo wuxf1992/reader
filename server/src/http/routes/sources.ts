@@ -10,7 +10,7 @@ import { searchResponse } from '../search-stream.ts';
 import { createWriteStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { PluginInstaller, PLUGIN_UPLOAD_LIMIT } from '../../sources/plugin-installer.ts';
-import { SourcePlayback } from '../../sources/source-playback.ts';
+import { SourcePlayback, playbackPage } from '../../sources/source-playback.ts';
 
 function textBody(body: unknown, name: string): string {
   const value = (body as Record<string, unknown> | null)?.[name];
@@ -389,8 +389,17 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
     { logLevel: 'silent', onRequest: isolateBookResource, bodyLimit: 32_768 },
     async (request, reply) => {
       const { ticket, asset } = request.params as { ticket: string; asset: string };
-      const action = textBody(request.body, 'action');
-      const values = extensionValues((request.body as Record<string, unknown>).values ?? {});
+      const body = request.body as Record<string, unknown>;
+      const action = textBody(body, 'action');
+      const values = extensionValues(body.values ?? {});
+      if (body.prefetch === true && action === 'live') {
+        const { owner, context } = playback.prefetchAction(ticket, asset, mayPlay, action);
+        const page = await withSignal(request, reply, (signal) =>
+          host.tvPage(owner.userId, owner.sourceId, context.pageId, action, values, signal),
+        );
+        reply.header('cache-control', 'private, no-store');
+        return { page: playbackPage(page, true) };
+      }
       const { owner, context, generation } = playback.action(ticket, asset, mayPlay, action, values);
       const page = await withSignal(request, reply, (signal) =>
         context.tv
