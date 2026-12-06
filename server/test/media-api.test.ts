@@ -542,6 +542,28 @@ for (const isolated of [false, true])
     });
     assert.equal(backgroundPlay.statusCode, 201);
     const bg = backgroundPlay.json();
+    const playlist = await app.inject({ url: '/api/v1/media/background/playlist', headers: grantHeaders });
+    assert.equal(playlist.statusCode, 200, playlist.body);
+    assert.deepEqual(
+      playlist.json().items.map((item: { id: string }) => item.id),
+      [partId],
+    );
+    assert.equal((await app.inject({ url: '/api/v1/media/background/playlist' })).statusCode, 401);
+    const sourceUrl = `/api/v1/media/background/playback/${bg.id}/source`;
+    const sourceTicket = new URL(bg.streamUrl, 'https://reader.example').searchParams.get('ticket');
+    assert.equal(
+      (await app.inject({ method: 'POST', url: sourceUrl, payload: { ticket: sourceTicket } })).statusCode,
+      401,
+    );
+    const directSource = await app.inject({
+      method: 'POST',
+      url: sourceUrl,
+      headers: grantHeaders,
+      payload: { ticket: sourceTicket },
+    });
+    assert.equal(directSource.statusCode, 200, directSource.body);
+    assert.equal(directSource.json().local, true);
+    assert.equal(directSource.json().url, bg.streamUrl);
     const bgSubtitleUrl = `/api/v1/media/background/playback/${bg.id}/subtitles`;
     assert.equal((await app.inject({ url: bgSubtitleUrl })).statusCode, 401);
     assert.equal((await app.inject({ url: bgSubtitleUrl, headers: admin })).statusCode, 401);

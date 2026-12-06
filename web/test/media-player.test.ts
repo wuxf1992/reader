@@ -2,6 +2,11 @@ import { savePlaybackPreferences } from '../src/features/media/services/playback
 // @vitest-environment jsdom
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { MediaPlayer } from '../src/features/media/services/player.ts';
+import { navigateToVideo } from '../src/features/sources/device-playback.ts';
+vi.mock('../src/features/sources/device-playback.ts', async (original) => ({
+  ...(await original<object>()),
+  navigateToVideo: vi.fn(),
+}));
 import type { MediaApi, Playback } from '../src/features/media/api/media-api.ts';
 
 vi.mock('../src/features/media/components/web-video.ts', () => ({ enhanceVideo: vi.fn(() => ({})) }));
@@ -31,6 +36,7 @@ function setup() {
   const api = {
     preferenceScope: () => 'player-test',
     playback,
+    videoPlayer: vi.fn().mockResolvedValue('https://reader.example/reader/device-player.html#grant=scoped'),
     request: (path: string, ...args: unknown[]) =>
       path.startsWith('assets/') ? Promise.resolve({}) : request(path, ...args),
     streamUrl: (s: Playback) => s.streamUrl,
@@ -74,87 +80,34 @@ describe('media playback lifecycle', () => {
     expect(player.loadingStatus).toBe('');
     await player.stop();
   });
-  it('opens video controls and releases the action while playback is still buffering', async () => {
-    const { player } = setup();
-    let started = false;
-    vi.mocked(HTMLMediaElement.prototype.play).mockImplementation(() => {
-      started = true;
-      return new Promise(() => {});
-    });
-    const opened = vi.fn();
-    player.addEventListener('open-controls', opened);
-    let returned = false;
-    void player.play([{ ...part('film'), video: true }]).then(() => {
-      returned = true;
-    });
-    await vi.waitFor(() => expect(started).toBe(true));
-    expect(opened).toHaveBeenCalledTimes(1);
-    expect(returned).toBe(true);
-    await player.stop();
-  });
-  it('falls back once in auto mode without creating a second playback session', async () => {
+  it('hands video to the unified page without opening a legacy stream or proxy', async () => {
+    vi.mocked(navigateToVideo).mockClear();
     const { player, playback } = setup();
-    playback.mockResolvedValue({ ...session('film'), playbackMode: 'auto' });
-    vi.mocked(HTMLMediaElement.prototype.play)
-      .mockRejectedValueOnce(new DOMException('source failed', 'NotSupportedError'))
-      .mockRejectedValueOnce(new DOMException('CORS failed', 'NotSupportedError'))
-      .mockResolvedValueOnce();
     await player.play([{ ...part('film'), video: true }]);
-    await vi.waitFor(() => expect(player.video.src).toContain('proxy=1'));
-    expect(playback).toHaveBeenCalledTimes(1);
-    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(3);
-    expect(player.video.hasAttribute('crossorigin')).toBe(false);
-    player.video.dispatchEvent(new Event('error'));
-    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(3);
-    expect(player.error).not.toBe('');
-    await player.stop();
-  });
-  it('does not proxy on autoplay rejection, explicit direct mode or a paused restore', async () => {
-    for (const mode of ['autoplay', 'direct', 'restore'] as const) {
-      const { player, playback } = setup();
-      playback.mockResolvedValue({ ...session('film'), playbackMode: mode === 'direct' ? 'direct' : 'auto' });
-      vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(
-        new DOMException('failed', mode === 'autoplay' ? 'NotAllowedError' : 'NotSupportedError'),
-      );
-      await player.play([{ ...part('film'), video: true }], 0, false, { autoplay: mode !== 'restore' });
-      if (mode === 'restore') player.video.dispatchEvent(new Event('error'));
-      await Promise.resolve();
-      expect(player.video.src).not.toContain('proxy=1');
-      await player.stop();
-    }
-  });
-  it('re-enables automatic recovery after a paused restore is resumed by the user', async () => {
-    const { player, playback } = setup();
-    playback.mockResolvedValue({ ...session('film'), playbackMode: 'auto' });
-    await player.play([{ ...part('film'), video: true }], 0, false, { autoplay: false });
-    vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(
-      new DOMException('source blocked', 'NotSupportedError'),
-    );
-    player.toggle();
-    await vi.waitFor(() => expect(player.video.src).toContain('proxy=1'));
-    await player.stop();
-  });
-  it('tries anonymous CORS after opaque direct playback fails before using proxy', async () => {
-    const { player, playback } = setup();
-    playback.mockResolvedValue({ ...session('film'), playbackMode: 'auto' });
-    vi.mocked(HTMLMediaElement.prototype.play)
-      .mockRejectedValueOnce(new DOMException('opaque source blocked', 'NotSupportedError'))
-      .mockResolvedValueOnce();
-    await player.play([{ ...part('film'), video: true }]);
-    await vi.waitFor(() => expect(player.video.crossOrigin).toBe('anonymous'));
+    expect(navigateToVideo).toHaveBeenCalledWith('https://reader.example/reader/device-player.html#grant=scoped');
+    expect(playback).not.toHaveBeenCalled();
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
     expect(player.video.src).not.toContain('proxy=1');
-    expect(playback).toHaveBeenCalledTimes(1);
     await player.stop();
   });
-  it('allows an explicit proxy retry in direct mode without another session', async () => {
+  it('saves audio progress before handing off a video', async () => {
+    const { player, request } = setup();
+    await player.play([part('audio')]);
+    ready(player);
+    player.audio.currentTime = 57;
+    await player.play([{ ...part('film'), video: true }]);
+    expect(request.mock.calls.some((call) => call[2]?.position === 57)).toBe(true);
+    expect(player.audio.paused).toBe(true);
+    await player.stop();
+  });
+  it('does not navigate for a cancelled video handoff', async () => {
+    vi.mocked(navigateToVideo).mockClear();
     const { player, playback } = setup();
-    playback.mockResolvedValue({ ...session('film'), playbackMode: 'direct' });
-    await player.play([{ ...part('film'), video: true }], 0, false, { autoplay: false });
-    expect(player.canRetryViaProxy).toBe(true);
-    player.retryViaProxy();
-    expect(player.video.src).toContain('proxy=1');
-    expect(player.canRetryViaProxy).toBe(false);
-    expect(playback).toHaveBeenCalledTimes(1);
+    const controller = new AbortController();
+    controller.abort();
+    await player.play([{ ...part('film'), video: true }], 0, false, { signal: controller.signal });
+    expect(playback).not.toHaveBeenCalled();
+    expect(navigateToVideo).not.toHaveBeenCalled();
     await player.stop();
   });
   it('closes the mini player, saves progress and releases its media and queue', async () => {
@@ -184,43 +137,6 @@ describe('media playback lifecycle', () => {
     await player.play([part('b')], 0, false, { autoplay: false, signal: controller.signal });
     expect(playback).toHaveBeenCalledTimes(1);
     expect(player.currentPartId).toBe('a');
-    await player.stop();
-  });
-  it('keeps the video attached while opening controls and applies volume and seek to the active video', async () => {
-    const { player, playback } = setup();
-    await player.play([{ ...part('film'), video: true }]);
-    player.video.dispatchEvent(new Event('loadedmetadata'));
-    const parent = player.video.parentElement,
-      source = player.video.src,
-      host = document.createElement('div'),
-      volumeHost = document.createElement('div');
-    const restore = player.mountVideoTimeline(host),
-      restoreVolume = player.mountVolumeControl(volumeHost);
-    const seek = host.querySelector<HTMLInputElement>('[aria-label="视频播放进度"]')!;
-    seek.value = '65';
-    seek.dispatchEvent(new Event('input'));
-    seek.dispatchEvent(new Event('change'));
-    expect(player.video.currentTime).toBe(65);
-    expect(player.video.controls).toBe(false);
-    const volume = volumeHost.querySelector<HTMLInputElement>('input')!;
-    expect(volumeHost.querySelector('.media-volume-label')?.textContent).toBe('音量');
-    expect(volume.getAttribute('aria-label')).toBe('音量');
-    volume.value = '0.35';
-    volume.dispatchEvent(new Event('input'));
-    expect(player.video.volume).toBe(0.35);
-    expect(player.audio.volume).toBe(1);
-    player.video.volume = 0.6;
-    player.video.dispatchEvent(new Event('volumechange'));
-    expect(volume.value).toBe('0.6');
-    player.video.dispatchEvent(new Event('play'));
-    expect(player.video.controls).toBe(false);
-    restoreVolume();
-    restore();
-    expect(player.video.parentElement).toBe(parent);
-    expect(player.video.src).toBe(source);
-    expect(player.video.currentTime).toBe(65);
-    expect(player.video.controls).toBe(false);
-    expect(playback).toHaveBeenCalledTimes(1);
     await player.stop();
   });
   it('moves the live audio timeline into the player page and restores it without restarting', async () => {
@@ -643,16 +559,16 @@ describe('media playback lifecycle', () => {
     await player.stop();
     expect(player.sleepAt).toBe(0);
   });
-  it('retains chosen speed when switching media elements and tracks native browser controls', async () => {
+  it('retains chosen speed when switching audio tracks and tracks browser controls', async () => {
     const { player } = setup();
     await player.play([part('a')]);
     ready(player);
     player.speed(1.75);
     expect(player.playbackRate).toBe(1.75);
-    await player.play([{ ...part('video'), video: true }]);
-    expect(player.video.playbackRate).toBe(1.75);
-    player.video.playbackRate = 1.25;
-    player.video.dispatchEvent(new Event('ratechange'));
+    await player.play([part('next-audio')]);
+    expect(player.audio.playbackRate).toBe(1.75);
+    player.audio.playbackRate = 1.25;
+    player.audio.dispatchEvent(new Event('ratechange'));
     expect(player.playbackRate).toBe(1.25);
     player.speed(Number.NaN);
     expect(player.playbackRate).toBe(1.25);

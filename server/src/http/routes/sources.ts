@@ -376,6 +376,31 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
   const directOnly = () => {
     throw new AppError(410, 'SOURCE_PLAYBACK_DIRECT_ONLY', 'Reader 不再转发视频，请使用设备直连播放或本机播放器。');
   };
+  app.get(
+    '/api/v1/sources/playback/:ticket/:asset/workspace',
+    { logLevel: 'silent', onRequest: isolateBookResource },
+    async (request, reply) => {
+      const { ticket, asset } = request.params as { ticket: string; asset: string };
+      return reply.header('cache-control', 'private, no-store').send(playback.workspace(ticket, asset, mayPlay));
+    },
+  );
+  app.post(
+    '/api/v1/sources/playback/:ticket/:asset/workspace',
+    { logLevel: 'silent', onRequest: isolateBookResource, bodyLimit: 32_768 },
+    async (request, reply) => {
+      const { ticket, asset } = request.params as { ticket: string; asset: string };
+      const action = textBody(request.body, 'action');
+      const values = extensionValues((request.body as Record<string, unknown>).values ?? {});
+      const { owner, context, generation } = playback.action(ticket, asset, mayPlay, action, values);
+      const page = await withSignal(request, reply, (signal) =>
+        context.tv
+          ? host.tvPage(owner.userId, owner.sourceId, context.pageId, action, values, signal)
+          : host.plugins.sourcePage(owner.sourceId, context.pageId, owner.userId, action, values),
+      );
+      reply.header('cache-control', 'private, no-store');
+      return playback.update(ticket, asset, mayPlay, page, action, values, generation);
+    },
+  );
   app.post('/api/v1/sources/playback/:ticket/:asset/relay', { preHandler: auth }, directOnly);
   app.get('/api/v1/sources/relay/:ticket/:asset', { onRequest: isolateBookResource, logLevel: 'silent' }, directOnly);
   app.delete('/api/v1/sources/relay/:ticket', { preHandler: auth }, async () => ({ ok: true }));
@@ -407,7 +432,16 @@ export function registerSourceRoutes(app: FastifyInstance, ctx: AppContext): voi
     if (!sourceEnabled(id)) throw forbidden('来源已停用', 'SOURCE_DISABLED');
     const owner = { userId: user.id, sourceId: id, authVersion: ctx.users.byId(user.id)?.auth_version ?? 0 };
     reply.header('cache-control', 'no-store');
-    return { ...page, playback: playback.create(owner, stream) };
+    return {
+      ...page,
+      playback: playback.create(owner, stream, {
+        pageId,
+        tv: host.isTvSource(id),
+        page,
+        action,
+        values: extensionValues(values),
+      }),
+    };
   });
   app.get('/api/v1/plugins/:id/pages/:pageId', { preHandler: auth }, async (request) => {
     requireAdmin(request);

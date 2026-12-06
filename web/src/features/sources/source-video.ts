@@ -1,4 +1,10 @@
 export type VideoFormat = 'hls' | 'file' | 'mpegts' | 'flv';
+export type SourceTracks = {
+  qualities: Array<{ value: number; label: string }>;
+  audio: Array<{ value: number; label: string }>;
+  quality(value: number): void;
+  audioTrack(value: number): void;
+};
 
 export function sourceVideoFormat(head: Uint8Array, mime: string): VideoFormat | undefined {
   const text = new TextDecoder()
@@ -23,10 +29,12 @@ export function playSourceVideo(
   live: boolean,
   failed: (message?: string) => void,
   mode: (text: string) => void = () => {},
+  tracks: (value: SourceTracks) => void = () => {},
 ) {
   let disposed = false;
   let destroyEngine = () => {};
   let nativeFallback = false;
+  let activeFormat: VideoFormat = kind;
   const controller = new AbortController();
   const initialRemotePlayback = video.disableRemotePlayback;
   const fail = (message?: string) => {
@@ -74,6 +82,7 @@ export function playSourceVideo(
 
   async function start(format: VideoFormat) {
     if (disposed) return;
+    activeFormat = format;
     closeEngine();
     video.removeEventListener('error', nativeError);
     video.disableRemotePlayback = initialRemotePlayback;
@@ -128,6 +137,27 @@ export function playSourceVideo(
     player.on(Hls.Events.ERROR, (_event, data) => {
       if (!disposed && data.fatal) fail();
     });
+    const updateTracks = () => {
+      if (disposed) return;
+      tracks({
+        qualities: player.levels.map((level, value) => ({
+          value,
+          label: level.name || (level.height ? level.height + 'p' : Math.round(level.bitrate / 1000) + ' kbps'),
+        })),
+        audio: player.audioTracks.map((track, value) => ({
+          value,
+          label: track.name || track.lang || `音轨 ${value + 1}`,
+        })),
+        quality: (value) => {
+          player.currentLevel = value;
+        },
+        audioTrack: (value) => {
+          player.audioTrack = value;
+        },
+      });
+    };
+    player.on(Hls.Events.MANIFEST_PARSED, updateTracks);
+    player.on(Hls.Events.AUDIO_TRACKS_UPDATED, updateTracks);
     player.loadSource(url);
     player.attachMedia(video);
     mode('设备端 HLS · 直连源站');
@@ -135,7 +165,7 @@ export function playSourceVideo(
 
   function nativeError() {
     video.removeEventListener('error', nativeError);
-    if (nativeFallback || kind === 'file') {
+    if (nativeFallback || activeFormat === 'file') {
       fail();
       return;
     }
@@ -149,12 +179,12 @@ export function playSourceVideo(
     ? 'flv'
     : /\.ts$/i.test(pathname)
       ? 'mpegts'
-      : kind === 'file'
+      : /\.(?:mp4|m4v|webm|mkv|mov|avi)$/i.test(pathname)
         ? 'file'
         : /\.m3u8$/i.test(pathname)
           ? 'hls'
           : undefined;
-  void (known ? start(known) : probe().then((format) => start(format ?? 'hls'))).catch(() => fail());
+  void (known ? start(known) : probe().then((format) => start(format ?? (kind === 'file' ? 'file' : 'hls')))).catch(() => fail());
   return () => {
     disposed = true;
     controller.abort();

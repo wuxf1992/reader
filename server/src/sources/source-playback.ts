@@ -1,7 +1,47 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { badRequest, notFound } from '../lib/errors.ts';
 import { publicHttpUrl, openPublicHttp } from './public-http.ts';
+import type { ExtensionPage, ExtensionForm } from './extensions.ts';
+
+export interface PlaybackContext {
+  pageId: string;
+  tv: boolean;
+  page: ExtensionPage;
+  action: string;
+  values: Record<string, unknown>;
+}
+const videoActions = new Set(['live', 'live-play', 'episodes', 'play', 'search', 'discover', 'search-page']);
+export function playbackPage(page: ExtensionPage, tv = false) {
+  const forms = (list?: ExtensionForm[]) =>
+    list?.filter(
+      (form) =>
+        videoActions.has(form.id) &&
+        !form.confirm &&
+        !form.fields.some((field) => ['password', 'file'].includes(field.type)),
+    );
+  const content = (value: ExtensionPage | NonNullable<ExtensionPage['tabs']>[number]) => ({
+    forms: forms(value.forms),
+    sections: value.sections?.map((section) => ({
+      ...section,
+      items: section.items.map((item) => ({
+        title: item.title,
+        description: item.description,
+        forms: forms(item.forms),
+      })),
+    })),
+  });
+  return {
+    title: page.title,
+    notice: page.notice,
+    noticeKind: page.noticeKind,
+    activeTab: page.activeTab,
+    ...content(page),
+    tabs: (tv ? page.tabs : undefined)
+      ?.filter((tab) => ['live', 'search', 'discover'].includes(tab.id))
+      .map((tab) => ({ id: tab.id, title: tab.title, ...content(tab) })),
+  };
+}
 
 export interface PlaybackRequest {
   title: string;
@@ -17,6 +57,10 @@ interface Session {
   asset: string;
   url: string;
   request: PlaybackRequest;
+  context?: PlaybackContext;
+  queue?: { page: ExtensionPage; values: Record<string, unknown> };
+  mode: 'live' | 'vod';
+  generation: number;
 }
 
 const SESSION_LIMIT = 64;
@@ -56,7 +100,7 @@ export class SourcePlayback {
 
   constructor(private readonly open = openPublicHttp) {}
 
-  create(owner: Session['owner'], request: PlaybackRequest) {
+  create(owner: Session['owner'], request: PlaybackRequest, context?: PlaybackContext) {
     const url = request.kind ? publicHttpUrl(request.url) : publicUrl(request.url);
     const kind = request.kind ?? playbackKind(url);
     const id = token();
@@ -69,8 +113,95 @@ export class SourcePlayback {
       asset,
       url: url.href,
       request: { ...request, url: url.href },
+      ...(context ? { context } : {}),
+      ...(context ? { queue: { page: context.page, values: context.values } } : {}),
+      mode: context?.action === 'live-play' ? 'live' : 'vod',
+      generation: 0,
     });
-    return { title: request.title, kind, url: url.href, path: `/api/v1/sources/playback/${id}/${asset}` };
+    return {
+      title: request.title,
+      kind,
+      url: url.href,
+      path: `/api/v1/sources/playback/${id}/${asset}`,
+      mode: context?.action === 'live-play' ? ('live' as const) : ('vod' as const),
+    };
+  }
+
+  workspace(id: string, asset: string, mayPlay: (owner: Session['owner']) => boolean) {
+    this.redirect(id, asset, mayPlay);
+    const session = this.sessions.get(id)!;
+    const { context } = session;
+    return {
+      playback: {
+        title: session.request.title,
+        url: session.url,
+        kind: session.request.kind ?? playbackKind(new URL(session.url)),
+        mode: session.mode,
+        path: `/api/v1/sources/playback/${id}/${asset}`,
+      },
+      page: context ? playbackPage(context.page, context.tv) : { title: session.request.title },
+      tv: context?.tv ?? false,
+      values: context?.tv ? context.values : {},
+      scope: createHash('sha256')
+        .update(session.owner.userId + '\0' + session.owner.sourceId)
+        .digest('hex')
+        .slice(0, 24),
+      ...(session.queue
+        ? {
+            queue: {
+              page: playbackPage(session.queue.page, context?.tv),
+              values: context?.tv ? session.queue.values : {},
+            },
+          }
+        : {}),
+    };
+  }
+
+  action(
+    id: string,
+    asset: string,
+    mayPlay: (owner: Session['owner']) => boolean,
+    action: string,
+    values: Record<string, unknown>,
+  ) {
+    this.redirect(id, asset, mayPlay);
+    const session = this.sessions.get(id)!;
+    if (!session.context || !videoActions.has(action))
+      throw badRequest('此播放授权不支持该操作', 'SOURCE_PLAYBACK_SCOPE');
+    if (!session.context.tv) {
+      const page = playbackPage(session.context.page);
+      const forms = [
+        ...(page.forms ?? []),
+        ...(page.sections ?? []).flatMap((section) => section.items.flatMap((item) => item.forms ?? [])),
+      ];
+      if (!forms.some((form) => form.id === action && JSON.stringify(form.values ?? {}) === JSON.stringify(values)))
+        throw badRequest('操作不在当前播放列表内', 'SOURCE_PLAYBACK_SCOPE');
+    }
+    return { owner: session.owner, context: session.context, generation: ++session.generation };
+  }
+
+  update(
+    id: string,
+    asset: string,
+    mayPlay: (owner: Session['owner']) => boolean,
+    page: ExtensionPage,
+    action: string,
+    values: Record<string, unknown>,
+    generation: number,
+  ) {
+    this.redirect(id, asset, mayPlay);
+    const session = this.sessions.get(id)!;
+    if (session.generation !== generation) throw badRequest('已有更新的播放操作，请重试', 'SOURCE_PLAYBACK_SUPERSEDED');
+    session.context = { ...session.context!, page, action, values };
+    if (page.playback) {
+      const url = page.playback.kind ? publicHttpUrl(page.playback.url) : publicUrl(page.playback.url);
+      if (!page.playback.kind) playbackKind(url);
+      session.request = { ...page.playback, url: url.href };
+      session.url = url.href;
+      session.mode = action === 'live-play' ? 'live' : 'vod';
+      session.queue = { page, values };
+    }
+    return this.workspace(id, asset, mayPlay);
   }
 
   // Cached clients still use tickets; redirect them without fetching any media on the server.

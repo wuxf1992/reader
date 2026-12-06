@@ -68,7 +68,7 @@ export function buildApp(ctx: AppContext, mediaRuntime?: MediaService): FastifyI
     reply.header('access-control-allow-origin', resolveCorsOrigin(ctx.config, request));
     reply.header(
       'access-control-allow-headers',
-      'authorization, content-type, if-none-match, range, mcp-session-id, mcp-protocol-version',
+      'authorization, content-type, if-none-match, range, x-media-background, mcp-session-id, mcp-protocol-version',
     );
     reply.header('access-control-allow-methods', 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS');
     reply.header(

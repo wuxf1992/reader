@@ -68,3 +68,69 @@ test('direct playback preserves URL validation and never accepts an arbitrary pl
     assert.throws(() => playback.create(owner, { title: 'invalid', url }), { code: 'SOURCE_PLAYBACK_URL' }, url);
   }
 });
+
+test('workspace separates live mode from HLS format and exposes only playback actions', () => {
+  const playback = new SourcePlayback();
+  const page = {
+    title: 'Series',
+    forms: [
+      { id: 'delete', title: 'delete', submit: 'delete', fields: [] },
+      { id: 'play', title: 'Episode 2', submit: 'Play', fields: [], values: { episode: 2 } },
+    ],
+    outputs: [{ title: 'secret', format: 'text' as const, text: 'private-api-key' }],
+  };
+  const plan = playback.create(
+    owner,
+    { title: 'Episode 1', url: 'https://media.example/video.m3u8' },
+    { pageId: 'tv', tv: true, page, action: 'play', values: { episode: 1 } },
+  );
+  const args = parts(plan.path),
+    mayPlay = () => true;
+  assert.equal(plan.mode, 'vod');
+  const view = playback.workspace(...args, mayPlay);
+  assert.deepEqual(
+    view.page.forms?.map((f) => f.id),
+    ['play'],
+  );
+  assert.ok(!JSON.stringify(view).includes('private-api-key'));
+  assert.throws(() => playback.action(...args, mayPlay, 'delete', {}), { code: 'SOURCE_PLAYBACK_SCOPE' });
+  const first = playback.action(...args, mayPlay, 'live-play', { channel: 'old' });
+  const second = playback.action(...args, mayPlay, 'live-play', { channel: 'new' });
+  const livePage = { ...page, playback: { title: 'Live', url: 'http://8.8.8.8/a.m3u8', kind: 'hls' as const } };
+  assert.throws(() => playback.update(...args, mayPlay, livePage, 'live-play', {}, first.generation), {
+    code: 'SOURCE_PLAYBACK_SUPERSEDED',
+  });
+  const updated = playback.update(...args, mayPlay, livePage, 'live-play', { channel: 'new' }, second.generation);
+  assert.equal(updated.playback.mode, 'live');
+  assert.equal(updated.playback.url, 'http://8.8.8.8/a.m3u8');
+  const browsing = playback.action(...args, mayPlay, 'search', { query: 'another series' });
+  const whileBrowsing = playback.update(
+    ...args,
+    mayPlay,
+    { title: 'Search', forms: [] },
+    'search',
+    { query: 'another series' },
+    browsing.generation,
+  );
+  assert.equal(whileBrowsing.page.title, 'Search');
+  assert.equal(whileBrowsing.queue?.page.title, 'Series');
+  assert.equal(whileBrowsing.playback.mode, 'live');
+  assert.throws(() => playback.workspace(...args, () => false), { code: 'SOURCE_PLAYBACK_EXPIRED' });
+});
+
+test('plugin playback capabilities cannot invoke forms outside the supplied episode list', () => {
+  const playback = new SourcePlayback();
+  const page = {
+    title: 'Series',
+    forms: [{ id: 'play', title: 'Episode 2', submit: 'Play', fields: [], values: { episode: 2 } }],
+  };
+  const plan = playback.create(
+    owner,
+    { title: 'Episode 1', url: 'https://media.example/a.mp4' },
+    { pageId: 'series', tv: false, page, action: 'play', values: { password: 'never-return' } },
+  );
+  const args = parts(plan.path);
+  assert.deepEqual(playback.workspace(...args, () => true).values, {});
+  assert.throws(() => playback.action(...args, () => true, 'play', { episode: 99 }), { code: 'SOURCE_PLAYBACK_SCOPE' });
+  assert.ok(playback.action(...args, () => true, 'play', { episode: 2 }));
+});

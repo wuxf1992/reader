@@ -1574,6 +1574,19 @@ test('TV use is available to media-enabled members, while management stays prote
   assert.equal(result.statusCode, 200, result.body);
   const path = result.json().playback.path;
   assert.equal((await h.app.inject({ url: path })).statusCode, 307);
+  const workspace = await h.app.inject({ url: path + '/workspace' });
+  assert.equal(workspace.statusCode, 200);
+  assert.equal(workspace.json().playback.mode, 'vod');
+  assert.equal(
+    (await h.app.inject({ method: 'POST', url: path + '/workspace', payload: { action: 'delete', values: {} } }))
+      .statusCode,
+    400,
+  );
+  assert.equal(
+    (await h.app.inject({ method: 'POST', url: path + '/workspace', payload: { action: 'play', values: {} } }))
+      .statusCode,
+    200,
+  );
   const confirm = (token: Session, payload: object) =>
     h.app.inject({ method: 'POST', url: path + '/relay', headers: auth(token), payload });
   assert.equal((await confirm(member, {})).json().error.code, 'SOURCE_PLAYBACK_DIRECT_ONLY');
@@ -1585,5 +1598,6 @@ test('TV use is available to media-enabled members, while management stays prote
   );
   h.ctx.db.run('UPDATE users SET media_enabled=0 WHERE id=?', member.id);
   assert.equal((await h.app.inject({ url, headers: auth(member) })).json().error.code, 'MEDIA_DISABLED');
+  assert.equal((await h.app.inject({ url: path + '/workspace' })).statusCode, 404);
   assert.equal((await confirm(member, { confirm: true })).statusCode, 410);
 });

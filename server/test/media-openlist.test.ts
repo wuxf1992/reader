@@ -513,7 +513,7 @@ test('OpenList library creation, scanning, sidecars, playback, access revocation
 });
 
 test('OpenList HTTP creation and credential renewal enforce admin access and sanitized responses', async (t) => {
-  const { state } = await serverFixture(t),
+  const { state, files } = await serverFixture(t),
     base = await mkdtemp(join(tmpdir(), 'reader-openlist-api-'));
   await mkdir(join(base, 'books'));
   const original = {
@@ -614,5 +614,25 @@ test('OpenList HTTP creation and credential renewal enforce admin access and san
   assert.equal(
     (await app.inject({ method: 'PATCH', url, headers: member, payload: { openlist: { token: 'wrong' } } })).statusCode,
     403,
+  );
+  files.set('/音乐/movie.mp4', Buffer.from('0123456789'));
+  db.run('UPDATE media_assets SET ref=? WHERE id=(SELECT asset_id FROM media_parts WHERE id=?)', 'movie.mp4', part.id);
+  const videoSession = await app.inject({
+    method: 'POST',
+    url: '/api/v1/media/playback',
+    headers: member,
+    payload: { partId: part.id },
+  });
+  assert.equal(videoSession.statusCode, 201);
+  const beforeBytes = state.requests.filter((path) => !path.startsWith('/api/')).length;
+  for (const suffix of ['', '&proxy=1']) {
+    const response = await app.inject({ url: videoSession.json().streamUrl + suffix });
+    assert.equal(response.statusCode, 307, response.body);
+    assert.ok(response.headers.location?.startsWith(state.origin));
+  }
+  assert.equal(
+    state.requests.filter((path) => !path.startsWith('/api/')).length,
+    beforeBytes,
+    'external video never falls back to server media transfer',
   );
 });

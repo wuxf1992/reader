@@ -170,7 +170,7 @@ export function createLiveTv(
       title: 'TV 直播',
       activeTab: 'live',
       tabs: [{ id: 'live', title: '直播', forms: [] }],
-      description: '选择频道直接播放。列表标明 HTTPS / HTTP，HTTP 频道可选择本机播放器、新网页打开或手动确认服务器转发。',
+      description: '选择频道进入统一播放器，设备直接读取源站视频，可在播放页换台和切换线路。',
       forms: [
         {
           id: 'live',

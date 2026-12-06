@@ -94,6 +94,25 @@ export class MediaBackgroundGrants {
     this.part(actor, partId);
     return actor;
   }
+  playlist(token: string, offset = 0, selected = '') {
+    const { grant, actor } = this.grant(token);
+    const ids = JSON.parse(grant.parts_json) as string[];
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > ids.length) throw badRequest('invalid playlist page');
+    if (selected) {
+      const index = ids.indexOf(selected);
+      if (index < 0) throw unauthorized('part outside background playlist', 'MEDIA_BACKGROUND_SCOPE');
+      offset = Math.floor(index / 100) * 100;
+    }
+    const items = ids.slice(offset, offset + 100).map((id) => {
+      this.part(actor, id);
+      const row = this.db.get<{ title: string; itemTitle: string }>(
+        'SELECT p.title,i.title AS itemTitle FROM media_parts p JOIN media_editions e ON e.id=p.edition_id JOIN media_items i ON i.id=e.item_id WHERE p.id=?',
+        id,
+      )!;
+      return { id, title: row.title ? `${row.itemTitle} · ${row.title}` : row.itemTitle };
+    });
+    return { items, total: ids.length, offset, scope: this.hash(actor.id) };
+  }
   authorizeSession(token: string, sessionId: string) {
     const { actor, grant } = this.grant(token);
     const session = this.db.get<{ part_id: string }>(

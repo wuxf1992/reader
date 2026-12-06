@@ -1,4 +1,5 @@
 import { statsParams, type ReaderApi, type TimeStatsQuery } from '../../../api/client.ts';
+import { libraryPlaybackUrl } from '../../sources/device-playback.ts';
 
 export type MediaChannel = 'video' | 'music' | 'audiobook';
 export interface Library {
@@ -242,6 +243,27 @@ export class MediaApi {
   }
   playback(partId: string, signal?: AbortSignal) {
     return this.request<Playback>('playback', 'POST', { partId }, signal);
+  }
+  async videoPlayer(partIds: string[], selected: string, signal?: AbortSignal) {
+    const key = 'reader.video.grant:' + this.preferenceScope();
+    try {
+      const old = sessionStorage.getItem(key);
+      if (old)
+        await fetch(this.reader.baseUrl.replace(/\/$/, '') + '/api/v1/media/background-grants/current', {
+          method: 'DELETE',
+          credentials: 'omit',
+          headers: { 'x-media-background': old },
+          ...(signal ? { signal } : {}),
+        });
+    } catch {
+      /* A stale scoped grant does not prevent opening a new playlist. */
+    }
+    if (signal?.aborted) throw signal.reason;
+    const grant = await this.request<{ token: string }>('background-grants', 'POST', { partIds }, signal);
+    try {
+      sessionStorage.setItem(key, grant.token);
+    } catch {}
+    return libraryPlaybackUrl(this.reader.baseUrl, grant.token, selected);
   }
   nativePlan(session: Playback) {
     return { ...session, ...this.nativeCredentials() };

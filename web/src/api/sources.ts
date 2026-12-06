@@ -134,7 +134,7 @@ export interface ExtensionContent {
 }
 export interface ExtensionPage extends ExtensionContent {
   title: string;
-  playback?: { title: string; kind: 'file' | 'hls' | 'audio'; path: string; url?: string };
+  playback?: { title: string; kind: 'file' | 'hls' | 'audio'; path: string; url?: string; mode?: 'live' | 'vod' };
   description?: string;
   notice?: string;
   noticeKind?: 'info' | 'error';

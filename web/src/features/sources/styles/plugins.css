@@ -24,14 +24,6 @@
   object-fit: contain;
 }
 
-.source-video.fit-contain {
-  object-fit: contain;
-}
-
-.source-video.fit-cover {
-  object-fit: cover;
-}
-
 .source-video.fit-fill {
   object-fit: fill;
 }

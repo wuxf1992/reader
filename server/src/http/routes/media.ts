@@ -403,6 +403,39 @@ export function registerMediaRoutes(
   );
   const backgroundToken = (request: import('fastify').FastifyRequest) =>
     typeof request.headers['x-media-background'] === 'string' ? request.headers['x-media-background'] : '';
+  app.get<{ Querystring: { offset?: string; part?: string } }>(
+    '/api/v1/media/background/playlist',
+    { logLevel: 'silent' },
+    async (request, reply) =>
+      reply
+        .header('cache-control', 'private, no-store')
+        .send(
+          background.playlist(backgroundToken(request), Number(request.query.offset ?? 0), request.query.part ?? ''),
+        ),
+  );
+  app.post<{ Params: { id: string }; Body: { ticket: string } }>(
+    '/api/v1/media/background/playback/:id/source',
+    {
+      logLevel: 'silent',
+      schema: {
+        body: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['ticket'],
+          properties: { ticket: { type: 'string', minLength: 40, maxLength: 100 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      background.authorizeSession(backgroundToken(request), request.params.id);
+      const url = await playback.directUrl(request.params.id, request.body.ticket);
+      background.authorizeSession(backgroundToken(request), request.params.id);
+      return reply.header('cache-control', 'private, no-store').send({
+        url: url ?? `/api/v1/media/streams/${request.params.id}?ticket=${encodeURIComponent(request.body.ticket)}`,
+        local: !url,
+      });
+    },
+  );
   app.post<{ Body: { partIds: string[] } }>(
     '/api/v1/media/background-grants',
     {
@@ -1529,12 +1562,15 @@ export function registerMediaRoutes(
         mode = settings.read('playback').mode;
       reply.header('cache-control', 'private, no-store').header('referrer-policy', 'no-referrer');
       try {
-        if (mode !== 'proxy' && request.query.proxy !== '1') {
+        const { part } = playback.authorizeStream(request.params.id, request.query.ticket);
+        const video = /\.(?:mp4|m4v|webm|mkv|mov|avi|ts|m2ts|mpg|mpeg)$/i.test(part.ref);
+        if (video || (mode !== 'proxy' && request.query.proxy !== '1')) {
           const url = await playback.directUrl(request.params.id, request.query.ticket);
           // HTTPS pages cannot load insecure media; auto mode keeps that traffic server-side.
           if (
             url &&
-            !(mode === 'auto' && settings.read('access').publicUrl.startsWith('https:') && url.startsWith('http:'))
+            (video ||
+              !(mode === 'auto' && settings.read('access').publicUrl.startsWith('https:') && url.startsWith('http:')))
           ) {
             const elapsedMs = Math.round(performance.now() - started);
             app.log.info(

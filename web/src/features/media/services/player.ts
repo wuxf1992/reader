@@ -11,6 +11,7 @@ import { AudioTrackControls } from '../components/audio-tracks.ts';
 import { NativeAudio } from './native-audio.ts';
 import { playbackSupport, playbackFailure, type PlaybackStream } from './playback-support.ts';
 import { newId } from '../../../core/id.ts';
+import { navigateToVideo } from '../../sources/device-playback.ts';
 
 import { playModes, type PlayMode } from './play-mode.ts';
 export { playModes, type PlayMode };
@@ -168,7 +169,7 @@ export class MediaPlayer extends EventTarget {
     void this.resume();
   }
   get canRetryViaProxy() {
-    return this.active && !this.nativeActive && !this.playbackBlocked && !this.proxyFallback;
+    return this.active && !this.isVideo && !this.nativeActive && !this.playbackBlocked && !this.proxyFallback;
   }
   retryViaProxy() {
     this.allowAutomaticFallback = true;
@@ -203,6 +204,7 @@ export class MediaPlayer extends EventTarget {
   }
   private retryWithProxy(force = false): boolean {
     if (
+      this.isVideo ||
       !this.session ||
       !this.allowAutomaticFallback ||
       (!force && this.session.playbackMode !== 'auto') ||
@@ -890,6 +892,15 @@ export class MediaPlayer extends EventTarget {
     this.pause();
     await this.flush();
     if (generation !== this.generation || options.signal?.aborted) return;
+    if (selected.video && !nativeVideo) {
+      const url = await this.api.videoPlayer(
+        parts.filter((entry) => entry.video).map((entry) => entry.part.id),
+        selected.part.id,
+        options.signal,
+      );
+      if (generation === this.generation && !options.signal?.aborted) navigateToVideo(url);
+      return;
+    }
     const session = await (options.signal
       ? this.api.playback(selected.part.id, options.signal)
       : this.api.playback(selected.part.id));

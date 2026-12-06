@@ -26,6 +26,11 @@ import { SourceManagement } from '../src/features/sources/components/SourceManag
 import { SourceExtensionPage } from '../src/features/sources/pages/SourceExtensionPage.tsx';
 import { SourceEditorPage } from '../src/features/sources/pages/SourceEditorPage.tsx';
 import { SourcesPage } from '../src/features/sources/pages/SourcesPage.tsx';
+import { navigateToVideo } from '../src/features/sources/device-playback.ts';
+vi.mock('../src/features/sources/device-playback.ts', async (original) => ({
+  ...(await original<object>()),
+  navigateToVideo: vi.fn(),
+}));
 import { SourcePlaybackPlayer } from '../src/features/sources/components/SourcePlaybackPlayer.tsx';
 import { SourceOriginLinks } from '../src/features/sources/components/SourceOriginLinks.tsx';
 
@@ -612,7 +617,7 @@ describe('cross-homepage source search UI', () => {
     expect(root.textContent).not.toContain('迟到的旧结果');
   });
 
-  it('auto-searches online video sources on /media/search?scope=video, switches to backup pool, lists episodes, and plays in place', async () => {
+  it('auto-searches online video sources on /media/search?scope=video, switches to backup pool, lists episodes, and opens the unified player', async () => {
     const runtime = createRuntime();
     mount(
       <Routes>
@@ -653,7 +658,8 @@ describe('cross-homepage source search UI', () => {
     const playButton = root.querySelector<HTMLButtonElement>('.source-bridge-episode')!;
     await act(async () => playButton.click());
 
-    await vi.waitFor(() => expect(root.querySelector('video.source-video')).not.toBeNull());
+    await vi.waitFor(() => expect(navigateToVideo).toHaveBeenCalled());
+    expect(root.querySelector('video')).toBeNull();
     expect(playButton.getAttribute('aria-current')).toBe('true');
 
     // Back to search results preserves previous results without another search network request.
