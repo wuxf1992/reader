@@ -142,7 +142,7 @@
 }
 .live-unlock-pill {
   position: absolute;
-  left: max(var(--space-4), var(--safe-left));
+  right: max(var(--space-3), var(--safe-right));
   top: 50%;
   transform: translateY(-50%);
   z-index: 35;
@@ -164,6 +164,38 @@
 }
 .live-unlock-pill:active {
   transform: translateY(-50%) scale(0.94);
+}
+.live-side-lock {
+  position: absolute;
+  right: max(var(--space-3), var(--safe-right));
+  top: 50%;
+  transform: translate3d(10px, -50%, 0);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--touch-target);
+  height: var(--touch-target);
+  border: 1px solid var(--cinema-rim);
+  border-radius: var(--radius-pill);
+  background: var(--cinema-glass-dock);
+  color: var(--reader-viewer-ink);
+  box-shadow: var(--cinema-shadow-dock);
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
+}
+.live-stage.is-hud .live-side-lock {
+  opacity: 1;
+  transform: translate3d(0, -50%, 0);
+  pointer-events: auto;
+}
+.live-side-lock:active {
+  transform: translate3d(0, -50%, 0) scale(0.92);
 }
 
 /* Center Overlays (Autoplay Prompt & Error Card) */
@@ -321,10 +353,14 @@
   flex-wrap: wrap;
 }
 .live-hud-left {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2);
   min-width: 0;
+}
+.live-hud-top .live-dock-island {
+  flex: none;
 }
 .live-glass-circle {
   flex: none;

@@ -1715,6 +1715,22 @@ export function LivePlayerView({
           <div className="live-dock-island">
             <button
               type="button"
+              className={'live-dock-icon' + (muted ? ' is-active' : '')}
+              aria-label={muted ? '取消静音' : '静音'}
+              onClick={() => {
+                haptic();
+                setMuted((m) => !m);
+              }}
+            >
+              <Icon name="speaker" size={18} />
+            </button>
+            <span className="live-dock-sep" aria-hidden="true" />
+            <button type="button" className="live-dock-btn" aria-label="切换画面比例" onClick={cycleFit}>
+              <span>{FIT_SHORT[fit]}</span>
+            </button>
+            <span className="live-dock-sep" aria-hidden="true" />
+            <button
+              type="button"
               className={'live-dock-icon' + (isFav ? ' is-active' : '')}
               aria-label={isFav ? '取消收藏' : '收藏频道'}
               aria-pressed={isFav}
@@ -1735,6 +1751,22 @@ export function LivePlayerView({
           </div>
         </div>
       </header>
+
+      {/* Right-Edge Floating Lock Button (standard mobile video player position) */}
+      <button
+        type="button"
+        className="live-side-lock"
+        aria-label="锁定屏幕"
+        onClick={(e) => {
+          e.stopPropagation();
+          haptic();
+          setLocked(true);
+          showLockButtonBriefly();
+        }}
+        onTouchStart={(e) => e.stopPropagation()}
+      >
+        <Icon name="unlock" size={18} />
+      </button>
 
       {/* Suspended Floating Glass Dock */}
       <footer
@@ -1786,34 +1818,7 @@ export function LivePlayerView({
             >
               <Icon name={paused ? 'play' : 'pause'} size={18} />
             </button>
-            <button
-              type="button"
-              className={'live-dock-icon' + (muted ? ' is-active' : '')}
-              aria-label={muted ? '取消静音' : '静音'}
-              onClick={() => {
-                haptic();
-                setMuted((m) => !m);
-              }}
-            >
-              <Icon name="speaker" size={18} />
-            </button>
             <span className="live-dock-sep" aria-hidden="true" />
-            <button type="button" className="live-dock-btn" aria-label="切换画面比例" onClick={cycleFit}>
-              <span>{FIT_SHORT[fit]}</span>
-            </button>
-            <span className="live-dock-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className="live-dock-icon"
-              aria-label="锁定屏幕"
-              onClick={() => {
-                haptic();
-                setLocked(true);
-                showLockButtonBriefly();
-              }}
-            >
-              <Icon name="unlock" size={16} />
-            </button>
             <button type="button" className="live-dock-icon" aria-label="全屏" onClick={enterFullscreen}>
               <Icon name="fullscreen" size={18} />
             </button>
