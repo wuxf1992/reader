@@ -241,19 +241,26 @@ export function playSourceVideo(
     destroyEngine = () => player.destroy();
     let mediaRecoveries = 0;
     player.on(Hls.Events.ERROR, (_event, data) => {
-      if (disposed || !data.fatal) return;
+      if (disposed) return;
+      const code = data.response?.code;
+      // On manifest CORS block (code === 0), jump straight to native HLS without wasting a doomed XHR retry.
+      if (
+        data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+        code === 0 &&
+        !triedNative &&
+        canNativeHls &&
+        (data.fatal || data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR)
+      ) {
+        void start('hls', streamUrl, true);
+        return;
+      }
+      if (!data.fatal) return;
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
         mediaRecoveries++;
         player.recoverMediaError();
         return;
       }
-      const code = data.response?.code;
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-        // When CORS blocks manifest or .ts segments (code === 0), try native HLS once if supported (ignores CORS).
-        if (code === 0 && !triedNative && canNativeHls) {
-          void start('hls', streamUrl, true);
-          return;
-        }
         if (typeof code === 'number' && code >= 400) {
           fail(`源站返回 ${code}，请切换其他线路`);
         } else if (String(data.details ?? '').includes('TimeOut')) {

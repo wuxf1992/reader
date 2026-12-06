@@ -412,7 +412,7 @@ export function LivePlayerView({
   const liveForm = workspace?.page.tabs?.find((t) => t.id === 'live')?.forms?.[0] ?? workspace?.page.forms?.[0];
   const sourceOptions = liveForm?.fields.find((f) => f.key === 'source')?.options ?? [];
   const groupOptions = liveForm?.fields.find((f) => f.key === 'group')?.options ?? [];
-  const activeSource = String(workspace?.values?.source ?? liveForm?.values?.source ?? sourceOptions[0]?.value ?? 'xc-live');
+  const activeSource = String(workspace?.values?.source ?? liveForm?.values?.source ?? sourceOptions[0]?.value ?? 'iptv');
   const activeGroup = String(workspace?.values?.group ?? liveForm?.values?.group ?? '');
   const pager = useMemo(
     () =>
@@ -1684,6 +1684,15 @@ export function LivePlayerView({
                   选其他频道
                 </button>
               </div>
+              {video.url && (
+                <div className="live-ext-row">
+                  <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
+                  <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
+                  <a href={video.url} target="_blank" rel="noopener noreferrer">
+                    源地址
+                  </a>
+                </div>
+              )}
             </div>
           </div>
         )}

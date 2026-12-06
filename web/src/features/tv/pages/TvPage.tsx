@@ -32,7 +32,7 @@ const VOD_HISTORY_KEY = 'reader.tv.vodHistory';
 const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
 const BOOTSTRAP_CACHE_PREFIX = 'reader.tv.bootstrap:';
 const LIVE_CACHE_PREFIX = 'reader.tv.live:';
-const DEFAULT_LIVE_SOURCE_KEY = 'reader.tv.defaultLiveSource';
+const DEFAULT_LIVE_SOURCE_KEY = 'reader.tv.defaultLiveSource.v2';
 
 function readJson<T>(key: string): T | undefined {
   try {
@@ -808,7 +808,7 @@ export function TvPage() {
             <div className="tv-live-source">
               <Select
                 aria-label="直播来源"
-                value={liveSource || 'xc-live'}
+                value={liveSource || 'iptv'}
                 onChange={(e) => {
                   const nextSource = e.currentTarget.value;
                   setLiveSource(nextSource);
@@ -819,7 +819,7 @@ export function TvPage() {
                   loadLive(nextSource, '', '', false, true);
                 }}
               >
-                {(liveSources.length ? liveSources : [{ value: 'xc-live', label: 'Yoursmile 直播' }]).map((o) => (
+                {(liveSources.length ? liveSources : [{ value: 'iptv', label: '央视与卫视（IPv4 优选）' }]).map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}
                   </option>

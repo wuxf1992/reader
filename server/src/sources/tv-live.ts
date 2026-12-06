@@ -8,7 +8,9 @@ import type { SourceContext } from './types.ts';
 import type { PlaybackRequest } from './source-playback.ts';
 import { openPublicHttp, publicHttpUrl, readPublicText, upstreamError } from './public-http.ts';
 
+const DEFAULT_LIVE_SOURCE = 'iptv';
 const lists: Array<{ id: string; name: string; url: string; ua?: string }> = [
+  { id: 'iptv', name: '央视与卫视（IPv4 优选）', url: 'https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/ipv4/result.m3u' },
   { id: 'xc-live', name: 'Yoursmile 直播', url: 'https://raw.githubusercontent.com/yoursmile66/TVBox/main/live.txt' },
   {
     id: 'combined',
@@ -16,13 +18,12 @@ const lists: Array<{ id: string; name: string; url: string; ua?: string }> = [
     url: 'http://193.123.86.190:14888/TV/iptv.php',
     ua: 'bingcha/1.1 (mianfeifenxiang)',
   },
-  { id: 'iptv', name: '央视与卫视', url: 'https://raw.githubusercontent.com/Kimentanm/aptv/master/m3u/iptv.m3u' },
   { id: 'huya', name: '虎牙一起看', url: 'https://sub.ottiptv.cc/huyayqk.m3u' },
   { id: 'douyu', name: '斗鱼一起看', url: 'https://sub.ottiptv.cc/douyuyqk.m3u' },
   { id: 'yy', name: 'YY 轮播', url: 'https://sub.ottiptv.cc/yylunbo.m3u' },
 ];
 
-// Upstream lists contain mislabeled, LAN-only, 403, or text/html-broken hosts; demote them below working lines.
+// Upstream lists contain mislabeled, LAN-only, 403/502, NXDOMAIN, or timeout hosts; demote them below working lines.
 const KNOWN_BAD_LIVE_URLS = new Set(['http://120.76.248.139/live/bfgd/4200000489.m3u8']);
 const KNOWN_BAD_LIVE_HOSTS = new Set([
   '120.76.248.139',
@@ -31,6 +32,10 @@ const KNOWN_BAD_LIVE_HOSTS = new Set([
   'hlsal-ldvt.qing.mgtv.com',
   '139.227.221.147:9901',
   '182.150.23.74:808',
+  '8.138.7.223',
+  'p2.bdstatic.com',
+  'bztv.tvbus.cc:8081',
+  'myip.pdtvhd.com',
 ]);
 const LIVE_CACHE_TTL_MS = 30 * 60_000;
 const PREFS_KEY = 'tv-live-prefs';
@@ -118,7 +123,7 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
     unsupported = 0;
   function add(name: string, raw: string) {
     if (!name || !raw || name.length > 300 || channels.length >= 5000) return;
-    if (group === '列表更新时间' || group === '历年春晚' || /测试$/.test(name)) return;
+    if (/更新时间/.test(group) || group === '历年春晚' || /测试$/.test(name)) return;
     try {
       const [addressWithLabel, suffix] = raw.split('|', 2);
       const address = addressWithLabel!.split('$', 1)[0]!;
@@ -135,7 +140,7 @@ export function parseLiveList(body: string, base: URL): { channels: LiveChannel[
       const url = publicHttpUrl(address!.trim(), base);
       if (/\.(?:mpd|mkv|mp3|aac)$/i.test(url.pathname)) throw Error();
       if (/(?:^|\/)audio\/|_audio\//i.test(url.pathname) || url.hostname.toLowerCase() === 'satellitepull.cnr.cn') throw Error();
-      if (/\/feiyang666999\/testvideo\//i.test(url.pathname)) return;
+      if (/\/feiyang666999\/testvideo\//i.test(url.pathname) || /(?:^|\.)kwimgs\.com$/i.test(url.hostname)) return;
       const normalizedHref = canonicalLiveUrl(url);
       const id = createHash('sha256')
         .update(group + '\0' + name + '\0' + normalizedHref)
@@ -329,7 +334,7 @@ export function createLiveTv(
     }
 
     const requestedSource = typeof values.source === 'string' && values.source ? values.source : undefined;
-    const sourceId = requestedSource ?? (prefs.defaultSource && sources.some((s) => s.id === prefs.defaultSource) ? prefs.defaultSource : 'xc-live');
+    const sourceId = requestedSource ?? (prefs.defaultSource && sources.some((s) => s.id === prefs.defaultSource) ? prefs.defaultSource : DEFAULT_LIVE_SOURCE);
     const source = sources.find((s) => s.id === sourceId);
     if (!source) throw badRequest('未知直播来源');
     if (values.saveSource === true && requestedSource && requestedSource !== prefs.defaultSource) {
