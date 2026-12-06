@@ -36,6 +36,15 @@ function readLocalFavs(key: string): string[] {
   }
 }
 
+function buildLiveHash(title: string, url: string, kind: 'hls' | 'file'): string {
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  params.set('url', url);
+  params.set('title', title.slice(0, 300));
+  params.set('kind', kind);
+  params.set('mode', 'live');
+  return '#' + params.toString();
+}
+
 const sameChannel = (video: Video | undefined, item: VideoItem) => Boolean(video && video.title === item.title);
 
 /** TVBox / FongMi-style immersive live TV player: tap center/left for dual-column channel drawer. */
@@ -51,6 +60,7 @@ export function LivePlayerView({
   const [items, setItems] = useState<VideoItem[]>([]);
   const [busy, setBusy] = useState('');
   const [loadingStream, setLoadingStream] = useState(true);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [engine, setEngine] = useState('');
@@ -73,11 +83,10 @@ export function LivePlayerView({
   const operation = useRef<AbortController | null>(null);
   const hudTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
+  const searchTimer = useRef<number | undefined>(undefined);
   const attempted = useRef(new Set<string>());
   const touch = useRef<{ x: number; y: number } | null>(null);
   const failoverRef = useRef<() => boolean>(() => false);
-  const activeChannelRef = useRef({ title: video.title, channelId: '' });
-  activeChannelRef.current = { title: video.title, channelId: activeChannelId };
 
   const base = client.base;
   const back = base ? base + '/#/tv?tab=live' : '';
@@ -99,18 +108,19 @@ export function LivePlayerView({
   }, []);
 
   useEffect(() => {
-    if (drawerOpen || moreOpen || error || paused) {
+    if (drawerOpen || moreOpen || error || paused || autoplayBlocked) {
       window.clearTimeout(hudTimer.current);
       setHudVisible(true);
     } else {
       bumpHud(false);
     }
-  }, [drawerOpen, moreOpen, error, paused, bumpHud]);
+  }, [drawerOpen, moreOpen, error, paused, autoplayBlocked, bumpHud]);
 
   useEffect(
     () => () => {
       window.clearTimeout(hudTimer.current);
       window.clearTimeout(noticeTimer.current);
+      window.clearTimeout(searchTimer.current);
     },
     [],
   );
@@ -170,17 +180,22 @@ export function LivePlayerView({
       if (chId) setActiveChannelId(chId);
       if (switchStream && state.playback?.url) {
         const nextUrl = state.playback.url;
+        const nextKind: 'hls' | 'file' = state.playback.kind === 'file' ? 'file' : 'hls';
+        const nextHash = buildLiveHash(state.playback.title, nextUrl, nextKind);
         if (nextUrl.startsWith('http:') && location.protocol === 'https:') {
           const target = playerEndpoint(nextUrl, client.base);
           if (target) {
-            location.replace(target + location.hash);
+            location.replace(target + nextHash);
             return;
           }
         }
+        try {
+          if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+        } catch {}
         const nextVideo: Video = {
           title: state.playback.title,
           url: nextUrl,
-          kind: state.playback.kind === 'file' ? 'file' : 'hls',
+          kind: nextKind,
           mode: 'live',
           key: `${state.scope ?? 'source'}:${state.playback.title}`,
         };
@@ -224,7 +239,7 @@ export function LivePlayerView({
     void client
       .load(abort.signal)
       .then((state) => {
-        if (!abort.signal.aborted && alive.current) applyWorkspace(state, false);
+        if (!abort.signal.aborted && alive.current) applyWorkspace(state, true);
       })
       .catch(() => {});
     return () => {
@@ -273,22 +288,32 @@ export function LivePlayerView({
       const id = String(l.values?.channel ?? '');
       return id && !demotedSet.has(id);
     });
-    void client
-      .action({
-        id: 'live-pref',
-        values: { op: 'demote', title: video.title, channel: activeChannelId, source: activeSource, group: activeGroup },
-      })
-      .then((state) => {
-        if (alive.current) applyWorkspace(state, false);
-      })
-      .catch(() => {});
     if (nextLine) {
+      // Single atomic live-play request with demote avoids /workspace generation races.
       flashNotice('已标错此线路，正在切换下一条…');
-      void runAction({ id: 'live-play', values: { ...(nextLine.values ?? {}), prefer: true } }, { switchStream: true });
+      void runAction(
+        {
+          id: 'live-play',
+          values: {
+            ...(nextLine.values ?? {}),
+            prefer: true,
+            demote: activeChannelId,
+            demoteTitle: video.title,
+          },
+        },
+        { switchStream: true },
+      );
     } else {
       flashNotice('已将此线路标记为错台并沉底');
+      void runAction(
+        {
+          id: 'live-pref',
+          values: { op: 'demote', title: video.title, channel: activeChannelId, source: activeSource, group: activeGroup },
+        },
+        { switchStream: false },
+      );
     }
-  }, [activeChannelId, demoted, lines, client, video.title, activeSource, activeGroup, applyWorkspace, runAction, flashNotice]);
+  }, [activeChannelId, demoted, lines, video.title, activeSource, activeGroup, runAction, flashNotice]);
 
   const toggleFavorite = useCallback(
     (title: string) => {
@@ -299,14 +324,21 @@ export function LivePlayerView({
         } catch {}
         return next;
       });
-      void client
-        .action({ id: 'live-pref', values: { op: 'favorite', title, source: activeSource, group: activeGroup } })
-        .then((state) => {
-          if (alive.current) applyWorkspace(state, false);
-        })
-        .catch(() => {});
+      void runAction(
+        {
+          id: 'live-pref',
+          values: {
+            op: 'favorite',
+            title,
+            source: activeSource,
+            group: activeGroup,
+            ...(onlyFavorites ? { favoritesOnly: true, limit: 200 } : {}),
+          },
+        },
+        { switchStream: false },
+      );
     },
-    [client, activeSource, activeGroup, favKey, applyWorkspace],
+    [activeSource, activeGroup, onlyFavorites, favKey, runAction],
   );
 
   failoverRef.current = () => {
@@ -330,6 +362,7 @@ export function LivePlayerView({
     let failed = false;
     let stallTimer: number | undefined;
     setError('');
+    setAutoplayBlocked(false);
     setLoadingStream(true);
     setEngine('');
 
@@ -337,27 +370,38 @@ export function LivePlayerView({
       if (disposed || failed) return;
       failed = true;
       setLoadingStream(false);
+      setAutoplayBlocked(false);
       if (!failoverRef.current()) {
         setError(msg || '当前线路无法播放，请切换线路或用本机播放器打开。');
       }
     };
+    const armStall = (msg: string) => {
+      window.clearTimeout(stallTimer);
+      if (!element.paused) stallTimer = window.setTimeout(() => failure(msg), 15_000);
+    };
     const onWaiting = () => {
       setLoadingStream(true);
-      window.clearTimeout(stallTimer);
-      if (!element.paused) stallTimer = window.setTimeout(() => failure('缓冲超时，请切换线路。'), 15_000);
+      armStall('缓冲超时，请切换线路。');
     };
     const onPlaying = () => {
       setLoadingStream(false);
+      setAutoplayBlocked(false);
       setPaused(false);
       window.clearTimeout(stallTimer);
     };
-    const onPause = () => setPaused(true);
+    const onPause = () => {
+      setPaused(true);
+      window.clearTimeout(stallTimer);
+    };
+    const onCanPlay = () => {
+      setLoadingStream(false);
+      if (!element.paused) window.clearTimeout(stallTimer);
+    };
 
     element.addEventListener('waiting', onWaiting);
     element.addEventListener('playing', onPlaying);
-    element.addEventListener('canplay', onPlaying);
+    element.addEventListener('canplay', onCanPlay);
     element.addEventListener('pause', onPause);
-    stallTimer = window.setTimeout(() => failure('连接超时，请切换线路。'), 15_000);
 
     const stop = playSourceVideo(
       element,
@@ -369,14 +413,31 @@ export function LivePlayerView({
         if (!disposed) setEngine(text);
       },
     );
-    void element.play().catch(() => {});
+    const playAttempt = element.play();
+    if (playAttempt && typeof playAttempt.then === 'function') {
+      void playAttempt.then(
+        () => {
+          if (!disposed) armStall('连接超时，请切换线路。');
+        },
+        () => {
+          if (disposed) return;
+          // Browser blocked unmuted autoplay (common on cross-origin iOS Safari); prompt user to tap instead of timing out.
+          window.clearTimeout(stallTimer);
+          setLoadingStream(false);
+          setPaused(true);
+          setAutoplayBlocked(true);
+        },
+      );
+    } else {
+      armStall('连接超时，请切换线路。');
+    }
 
     return () => {
       disposed = true;
       window.clearTimeout(stallTimer);
       element.removeEventListener('waiting', onWaiting);
       element.removeEventListener('playing', onPlaying);
-      element.removeEventListener('canplay', onPlaying);
+      element.removeEventListener('canplay', onCanPlay);
       element.removeEventListener('pause', onPause);
       stop();
       element.pause();
@@ -437,6 +498,18 @@ export function LivePlayerView({
     }
   }
 
+  function startFromPrompt(event: React.MouseEvent) {
+    event.stopPropagation();
+    const el = media.current;
+    if (!el) return;
+    setAutoplayBlocked(false);
+    setLoadingStream(true);
+    void el.play().catch(() => {
+      setLoadingStream(false);
+      setAutoplayBlocked(true);
+    });
+  }
+
   function onStageClick(event: React.MouseEvent<HTMLDivElement>) {
     if (moreOpen) {
       setMoreOpen(false);
@@ -455,6 +528,24 @@ export function LivePlayerView({
       setHudVisible((v) => !v);
       if (!hudVisible) bumpHud(false);
     }
+  }
+
+  function submitDrawerSearch(nextQuery: string) {
+    window.clearTimeout(searchTimer.current);
+    setOnlyFavorites(false);
+    void runAction(
+      {
+        id: 'live',
+        values: {
+          source: activeSource,
+          group: nextQuery.trim() ? '' : activeGroup,
+          query: nextQuery.trim(),
+          limit: 200,
+          page: 1,
+        },
+      },
+      { switchStream: false },
+    );
   }
 
   const isFav = favorites.includes(video.title);
@@ -496,7 +587,16 @@ export function LivePlayerView({
           muted={muted}
         />
 
-        {(loadingStream || busy || error) && (
+        {autoplayBlocked && !error && (
+          <div className="live-feedback" role="status">
+            <button type="button" className="live-play-prompt" onClick={startFromPrompt}>
+              <Icon name="play" size={24} />
+              <span>点击播放 {video.title}</span>
+            </button>
+          </div>
+        )}
+
+        {!autoplayBlocked && (loadingStream || busy || error) && (
           <div className={'live-feedback' + (error ? ' is-error' : '')} role={error ? 'alert' : 'status'}>
             {!error && <Icon name="refresh" size={24} className="is-spinning" />}
             <p>{error || busy || `正在连接 ${video.title}…`}</p>
@@ -583,8 +683,12 @@ export function LivePlayerView({
             onClick={() => {
               const el = media.current;
               if (!el) return;
-              if (el.paused) void el.play().catch(() => {});
-              else el.pause();
+              if (el.paused) {
+                setAutoplayBlocked(false);
+                void el.play().catch(() => {});
+              } else {
+                el.pause();
+              }
             }}
           >
             <Icon name={paused ? 'play' : 'pause'} size={18} />
@@ -658,7 +762,10 @@ export function LivePlayerView({
               onChange={(event) => {
                 setOnlyFavorites(false);
                 setQuery('');
-                void runAction({ id: 'live', values: { source: event.target.value, page: 1 } }, { switchStream: false, label: '切换来源…' });
+                void runAction(
+                  { id: 'live', values: { source: event.target.value, saveSource: true, page: 1 } },
+                  { switchStream: false, label: '切换来源…' },
+                );
               }}
             >
               {sourceOptions.map((opt) => (
@@ -680,7 +787,14 @@ export function LivePlayerView({
             <button
               type="button"
               className={'live-drawer-tab' + (onlyFavorites ? ' is-active' : '')}
-              onClick={() => setOnlyFavorites(true)}
+              onClick={() => {
+                setOnlyFavorites(true);
+                setQuery('');
+                void runAction(
+                  { id: 'live', values: { source: activeSource, favoritesOnly: true, limit: 200, page: 1 } },
+                  { switchStream: false },
+                );
+              }}
             >
               ★ 收藏{favorites.length ? ` (${favorites.length})` : ''}
             </button>
@@ -691,8 +805,12 @@ export function LivePlayerView({
                 className={'live-drawer-tab' + (!onlyFavorites && activeGroup === opt.value ? ' is-active' : '')}
                 onClick={() => {
                   setOnlyFavorites(false);
+                  setQuery('');
                   void runAction(
-                    { id: 'live', values: { source: activeSource, group: opt.value, page: 1 } },
+                    {
+                      id: 'live',
+                      values: { source: activeSource, group: opt.value, limit: opt.value ? 200 : 50, page: 1 },
+                    },
                     { switchStream: false },
                   );
                 }}
@@ -703,15 +821,26 @@ export function LivePlayerView({
           </nav>
 
           <div className="live-drawer-channels-pane">
-            <div className="live-drawer-search">
+            <form
+              className="live-drawer-search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                submitDrawerSearch(query);
+              }}
+            >
               <input
                 type="search"
                 aria-label="筛选频道"
                 placeholder="搜台名…"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setQuery(val);
+                  window.clearTimeout(searchTimer.current);
+                  searchTimer.current = window.setTimeout(() => submitDrawerSearch(val), 350);
+                }}
               />
-            </div>
+            </form>
             <div className="live-drawer-list" role="list">
               {filteredItems.map((item) => {
                 const current = sameChannel(video, item);

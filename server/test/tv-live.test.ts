@@ -204,4 +204,23 @@ test('live TV demotes known bad CCTV1 line, persists preferred/demoted/favorites
   assert.deepEqual(prefsOut.favorites, ['CCTV1']);
   assert.equal(typeof prefsOut.version, 'string');
   assert.equal(fetches, 1);
+
+  // Atomic live-play with demote + cross-group favoritesOnly + saveSource gating.
+  const firstId = String(cctv1.forms![0]!.values!.channel);
+  const atomic = extensionPage(
+    await live(userCtx, { channel: firstId, prefer: true, demote: altId, demoteTitle: 'CCTV1' }, 'live-play'),
+  );
+  assert.equal(atomic.playback!.url, 'http://8.8.8.8:8080/live/cctv1_good.m3u8');
+  const afterAtomic = JSON.parse(atomic.outputs!.find((o) => o.title === '直播偏好')!.text);
+  assert.ok(afterAtomic.demoted.includes(altId));
+  assert.equal(afterAtomic.preferred.CCTV1, firstId);
+
+  const favOnly = extensionPage(await live(userCtx, { favoritesOnly: true, limit: 200 }, 'live'));
+  assert.equal(favOnly.sections![0]!.items.length, 1);
+  assert.equal(favOnly.sections![0]!.items[0]!.title, 'CCTV1');
+
+  await live(userCtx, { source: 'iptv', saveSource: true }, 'live');
+  await live(userCtx, { source: 'xc-live' }, 'live'); // without saveSource must not overwrite saved defaultSource
+  const restored = extensionPage(await live(userCtx, {}, 'live'));
+  assert.equal(JSON.parse(restored.outputs!.find((o) => o.title === '直播偏好')!.text).source, 'iptv');
 });

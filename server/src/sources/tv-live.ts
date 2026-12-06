@@ -295,7 +295,7 @@ export function createLiveTv(
     const sourceId = requestedSource ?? (prefs.defaultSource && sources.some((s) => s.id === prefs.defaultSource) ? prefs.defaultSource : 'xc-live');
     const source = sources.find((s) => s.id === sourceId);
     if (!source) throw badRequest('未知直播来源');
-    if (requestedSource && requestedSource !== prefs.defaultSource && action === 'live') {
+    if (values.saveSource === true && requestedSource && requestedSource !== prefs.defaultSource) {
       prefs.defaultSource = requestedSource;
       prefsDirty = true;
     }
@@ -320,6 +320,14 @@ export function createLiveTv(
     const playing = action === 'live-play';
     let playedChannel: LiveChannel | undefined;
     if (playing) {
+      // Optional atomic demote on line switch so client never races live-pref + live-play.
+      const demoteId = typeof values.demote === 'string' ? values.demote.trim().slice(0, 64) : '';
+      const demoteTitle = typeof values.demoteTitle === 'string' ? values.demoteTitle.trim().slice(0, 120) : '';
+      if (demoteId) {
+        if (!prefs.demoted.includes(demoteId)) prefs.demoted = [demoteId, ...prefs.demoted].slice(0, 500);
+        if (demoteTitle && prefs.preferred[demoteTitle] === demoteId) delete prefs.preferred[demoteTitle];
+        prefsDirty = true;
+      }
       playedChannel = channels.find((c) => c.id === values.channel);
       if (!playedChannel) throw badRequest('频道已更新，请刷新列表后重选', 'TV_LIVE_CHANNEL');
       if (values.prefer === true && !prefs.demoted.includes(playedChannel.id)) {
@@ -334,11 +342,15 @@ export function createLiveTv(
     const groups = [...new Set(channels.map((c) => c.group))];
     const group = typeof values.group === 'string' && groups.includes(values.group) ? values.group : '';
     const query = typeof values.query === 'string' ? values.query.trim().slice(0, 120) : '';
+    const favoritesOnly = values.favoritesOnly === true;
+    const favoriteSet = favoritesOnly ? new Set(prefs.favorites) : undefined;
     const page = Number(values.page ?? 1);
     if (!Number.isInteger(page) || page < 1 || page > 100) throw badRequest('无效直播页码');
     const filtered = channels.filter(
       (c) =>
-        (!group || c.group === group) && (!query || c.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
+        (!favoriteSet || favoriteSet.has(c.title)) &&
+        (!group || c.group === group) &&
+        (!query || c.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
     );
     const demotedSet = new Set(prefs.demoted);
     const grouped: Array<{ title: string; group: string; lines: LiveChannel[] }> = [];
@@ -366,7 +378,7 @@ export function createLiveTv(
     const selected = grouped.slice((page - 1) * pageSize, page * pageSize);
     const formValues = { source: source.id, group, query };
     const prefsHash = createHash('sha256')
-      .update(entry.hash + '\0' + JSON.stringify(prefs))
+      .update([entry.hash, source.id, group, query, page, favoritesOnly ? '1' : '0', JSON.stringify(prefs)].join('\0'))
       .digest('hex')
       .slice(0, 12);
     const result: ExtensionPage = {

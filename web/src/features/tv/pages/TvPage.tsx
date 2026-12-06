@@ -160,7 +160,7 @@ export function TvPage() {
   const [activeVodPoster, setActiveVodPoster] = useState<string | undefined>();
   const [vodHistory, setVodHistory] = useState<VodHistoryEntry[]>(readVodHistory);
   const [live, setLive] = useState<ExtensionPage>(),
-    [liveSource, setLiveSource] = useState(() => readJson<string>(DEFAULT_LIVE_SOURCE_KEY) || 'xc-live'),
+    [liveSource, setLiveSource] = useState(() => readJson<string>(DEFAULT_LIVE_SOURCE_KEY) ?? ''),
     [group, setGroup] = useState(''),
     [channelQuery, setChannelQuery] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
@@ -274,16 +274,22 @@ export function TvPage() {
   );
 
   const loadLive = useCallback(
-    (src: string, grp: string, q: string, force = false) => {
-      const key = liveCacheKey(src, grp, q);
+    (src: string, grp: string, q: string, force = false, saveSource = false) => {
+      const key = liveCacheKey(src || 'default', grp, q);
       const cached = liveMemoryCache.current.get(key) ?? readJson<CachedPage>(key);
+      const payload: Record<string, unknown> = {
+        ...(src ? { source: src } : {}),
+        ...(grp ? { group: grp } : {}),
+        ...(q ? { query: q } : {}),
+        ...(saveSource ? { saveSource: true } : {}),
+      };
       if (cached && !force) {
         liveMemoryCache.current.set(key, cached);
         setLive(cached.page);
         const prefs = parseLivePrefs(cached.page);
         if (prefs?.favorites) setFavorites(prefs.favorites);
         // Revalidate silently in the background; UI updates only when version/content changed.
-        void run('live', { source: src, ...(grp ? { group: grp } : {}), ...(q ? { query: q } : {}) }, '', {
+        void run('live', payload, '', {
           silent: true,
           cacheKey: key,
         });
@@ -291,7 +297,7 @@ export function TvPage() {
       }
       void run(
         'live',
-        { source: src, ...(grp ? { group: grp } : {}), ...(q ? { query: q } : {}), ...(force ? { refresh: true } : {}) },
+        { ...payload, ...(force ? { refresh: true } : {}) },
         force ? '正在刷新频道…' : '正在加载直播频道…',
         { cacheKey: key },
       );
@@ -668,7 +674,7 @@ export function TvPage() {
               <div className="tv-live-source-row">
                 <Select
                   aria-label="直播来源"
-                  value={liveSource}
+                  value={liveSource || 'xc-live'}
                   onChange={(e) => {
                     const nextSource = e.currentTarget.value;
                     setLiveSource(nextSource);
@@ -676,7 +682,7 @@ export function TvPage() {
                     setGroup('');
                     setOnlyFavorites(false);
                     setOnlyHttps(false);
-                    loadLive(nextSource, '', '', false);
+                    loadLive(nextSource, '', '', false, true);
                   }}
                 >
                   {(liveSources.length ? liveSources : [{ value: 'xc-live', label: 'Yoursmile 直播' }]).map((o) => (
