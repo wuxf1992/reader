@@ -291,6 +291,7 @@ export function TvPage() {
       const key = liveCacheKey(src || 'default', grp, q);
       const cached = liveMemoryCache.current.get(key) ?? readJson<CachedPage>(key);
       const payload: Record<string, unknown> = {
+        limit: 200,
         ...(src ? { source: src } : {}),
         ...(grp ? { group: grp } : {}),
         ...(q ? { query: q } : {}),

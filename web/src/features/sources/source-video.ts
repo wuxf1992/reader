@@ -1,4 +1,7 @@
 export type VideoFormat = 'hls' | 'file' | 'mpegts' | 'flv';
+export type SourceVideoStats = {
+  speedBps?: number;
+};
 export type SourceTracks = {
   qualities: Array<{ value: number; label: string }>;
   audio: Array<{ value: number; label: string }>;
@@ -30,6 +33,7 @@ export function playSourceVideo(
   failed: (message?: string) => void,
   mode: (text: string) => void = () => {},
   tracks: (value: SourceTracks) => void = () => {},
+  onStats: (stats: SourceVideoStats) => void = () => {},
 ) {
   let disposed = false;
   let destroyEngine = () => {};
@@ -114,6 +118,11 @@ export function playSourceVideo(
       player.on(mpegts.Events.ERROR, () =>
         fail('设备端播放失败，源站可能禁止跨域读取，或音视频编码不兼容。请换线路或使用本机播放器。'),
       );
+      player.on(mpegts.Events.STATISTICS_INFO, (info: { speed?: number }) => {
+        if (!disposed && typeof info?.speed === 'number' && Number.isFinite(info.speed)) {
+          onStats({ speedBps: Math.max(0, info.speed * 1024) });
+        }
+      });
       player.attachMediaElement(video);
       player.load();
       void player.play()?.catch(() => {});
@@ -158,6 +167,17 @@ export function playSourceVideo(
     };
     player.on(Hls.Events.MANIFEST_PARSED, updateTracks);
     player.on(Hls.Events.AUDIO_TRACKS_UPDATED, updateTracks);
+    player.on(Hls.Events.FRAG_LOADED, (_event, data) => {
+      if (disposed) return;
+      const stats = data.frag?.stats;
+      const loaded = stats?.loaded ?? stats?.total ?? 0;
+      const ms = stats?.loading ? stats.loading.end - stats.loading.start : 0;
+      if (loaded > 0 && ms > 0) {
+        onStats({ speedBps: (loaded / ms) * 1000 });
+      } else if (typeof player.bandwidthEstimate === 'number' && Number.isFinite(player.bandwidthEstimate)) {
+        onStats({ speedBps: player.bandwidthEstimate / 8 });
+      }
+    });
     player.loadSource(url);
     player.attachMedia(video);
     mode('设备端 HLS · 直连源站');

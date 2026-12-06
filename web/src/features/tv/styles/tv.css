@@ -1,13 +1,17 @@
 .tv-page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
   width: 100%;
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: var(--space-4);
   box-sizing: border-box;
+  padding: max(var(--space-3), var(--safe-top)) max(var(--space-4), calc((100% - 70rem) / 2))
+    calc(var(--space-6) + var(--safe-bottom));
   color: var(--color-ink);
 }
 .tv-page.is-live-mode {
-  max-width: 1320px;
+  padding-inline: max(var(--space-4), calc((100% - 76rem) / 2));
 }
 .tv-header {
   display: flex;
@@ -442,6 +446,8 @@
   align-items: center;
   gap: var(--space-2);
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
   padding-bottom: var(--space-half);
   scrollbar-width: none;
 }
@@ -642,8 +648,9 @@
 }
 
 @media (max-width: 960px) {
-  .tv-page {
-    padding: var(--space-3);
+  .tv-page,
+  .tv-page.is-live-mode {
+    padding: max(var(--space-3), var(--safe-top)) var(--space-3) calc(var(--space-6) + var(--safe-bottom));
   }
   .tv-poster-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -664,9 +671,25 @@
   .tv-toolbar .tv-query {
     flex: 1 1 calc(100% - 110px);
   }
+  .tv-live-title {
+    font-size: var(--text-ui);
+  }
+  .tv-chip {
+    font-size: var(--text-label);
+  }
 }
 
-@media (max-width: 360px) {
+@media (max-width: 400px) {
+  .tv-tab-btn {
+    padding: 0 var(--space-2);
+    font-size: var(--text-label);
+  }
+  .tv-live-toolbar {
+    grid-template-columns: minmax(0, 1fr) minmax(7.25rem, 9.25rem);
+  }
+}
+
+@media (max-width: 340px) {
   .tv-live-toolbar {
     grid-template-columns: 1fr;
   }

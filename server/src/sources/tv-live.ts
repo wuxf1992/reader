@@ -434,7 +434,7 @@ export function createLiveTv(
                   title: channel.title,
                   submit: lineCount > 1 ? `线路 ${index + 1} (${meta})` : `播放 (${meta})`,
                   fields: [],
-                  values: { ...formValues, page, channel: line.id },
+                  values: { ...formValues, page, channel: line.id, probe: line.url },
                 };
               }),
             };
