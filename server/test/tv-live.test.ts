@@ -233,9 +233,12 @@ test('live TV splits TXT multi-URL lines, skips test videos and kwimgs spam, ded
       [
         '🕘️更新时间,#genre#',
         '2026-12-06,https://cdn.example.test/time.m3u8',
+        '地方台,#genre#',
+        '地方1,http://8.8.8.8:8080/live/local1.m3u8',
         '央视,#genre#',
         '测试片,https://cdn.jsdelivr.net/gh/feiyang666999/testvideo/time/time.mp4',
         '湖南卫视,https://txmov2.a.kwimgs.com/upic/2023/01/26/clip.mp4',
+        'CCTV-1,http://hlsztemgsplive.miguvideo.com:8080/live/cctv1.m3u8',
         'CCTV1,http://58.57.40.22:9901/tsfile/live/0001_1.m3u8#http://8.8.8.8:8080/live/cctv1.m3u8$LR•IPV4『线路1』',
         'CCTV1,http://cdn.example.test:80/live/cctv1.m3u8?',
         'CCTV1,http://cdn.example.test/live/cctv1.m3u8',
@@ -246,16 +249,20 @@ test('live TV splits TXT multi-URL lines, skips test videos and kwimgs spam, ded
     ),
   }));
   const page = extensionPage(await live(ctx, {}, 'live'));
-  assert.equal(page.sections![0]!.items.length, 2);
+  // CCTV group surfaces ahead of regional group; CCTV-1 and CCTV1 merge into one channel.
+  assert.equal(page.sections![0]!.items.length, 3);
   const cctv1 = page.sections![0]!.items[0]!;
-  // Deduplicated variants (https/http/:80/? on cdn.example.test collapse to 1 HTTPS line), plus bare IP + demoted known-bad.
-  assert.equal(cctv1.forms!.length, 3);
+  assert.equal(cctv1.title, 'CCTV-1');
+  // Deduplicated variants (https/http/:80/? on cdn.example.test collapse to 1 HTTPS line), plus bare IP + 2 demoted known-bad.
+  assert.equal(cctv1.forms!.length, 4);
   assert.equal(cctv1.forms![0]!.values!.probe, 'https://cdn.example.test/live/cctv1.m3u8');
   assert.equal(cctv1.forms![1]!.values!.probe, 'http://8.8.8.8:8080/live/cctv1.m3u8');
   assert.match(cctv1.forms![2]!.submit, /标错/);
+  assert.match(cctv1.forms![3]!.submit, /标错/);
   const cctv5p = page.sections![0]!.items[1]!;
   assert.equal(cctv5p.forms![0]!.values!.probe, 'http://38.75.136.137:98/gslb/dsdqbv/cctv5p.m3u8');
   assert.match(cctv5p.forms![1]!.submit, /标错/);
+  assert.equal(page.sections![0]!.items[2]!.title, '地方1');
 });
 
 test('TVBox catalog preserves live UA, searchable flag, and type:1 JSON parses for parse:1 VOD rules', async () => {

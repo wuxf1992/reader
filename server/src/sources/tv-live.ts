@@ -10,7 +10,8 @@ import { openPublicHttp, publicHttpUrl, readPublicText, upstreamError } from './
 
 const DEFAULT_LIVE_SOURCE = 'iptv';
 const lists: Array<{ id: string; name: string; url: string; ua?: string }> = [
-  { id: 'iptv', name: '央视与卫视（IPv4 优选）', url: 'https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/ipv4/result.m3u' },
+  { id: 'iptv', name: '国内央视与卫视（咪咕/电信）', url: 'https://raw.githubusercontent.com/Supprise0901/TVBox_live/main/live.txt' },
+  { id: 'guovin', name: '海外央视与卫视（Guovin IPv4）', url: 'https://raw.githubusercontent.com/Guovin/iptv-api/gd/output/ipv4/result.m3u' },
   { id: 'xc-live', name: 'Yoursmile 直播', url: 'https://raw.githubusercontent.com/yoursmile66/TVBox/main/live.txt' },
   {
     id: 'combined',
@@ -36,6 +37,11 @@ const KNOWN_BAD_LIVE_HOSTS = new Set([
   'p2.bdstatic.com',
   'bztv.tvbus.cc:8081',
   'myip.pdtvhd.com',
+  'hlsztemgsplive.miguvideo.com:8080',
+  'mtayeh.ottb.xyz',
+  'cfss.cc',
+  'live.264788.xyz',
+  '124.90.45.52:9901',
 ]);
 const LIVE_CACHE_TTL_MS = 30 * 60_000;
 const PREFS_KEY = 'tv-live-prefs';
@@ -381,7 +387,14 @@ export function createLiveTv(
     }
     if (prefsDirty) await writePrefs(ctx, prefs);
 
-    const groups = [...new Set(channels.map((c) => c.group))];
+    const rawGroups = [...new Set(channels.map((c) => c.group))];
+    const cctvGroups = new Set(channels.filter((c) => /^cctv/i.test(c.title)).map((c) => c.group));
+    // Surface groups containing CCTV ahead of regional groups when a list puts local channels first.
+    const groups =
+      cctvGroups.size > 0 && rawGroups.length > 1 && !cctvGroups.has(rawGroups[0]!)
+        ? [...rawGroups.filter((g) => cctvGroups.has(g)), ...rawGroups.filter((g) => !cctvGroups.has(g))]
+        : rawGroups;
+    const groupOrder = new Map(groups.map((g, idx) => [g, idx]));
     const group = typeof values.group === 'string' && groups.includes(values.group) ? values.group : '';
     const query = typeof values.query === 'string' ? values.query.trim().slice(0, 120) : '';
     const favoritesOnly = values.favoritesOnly === true;
@@ -398,7 +411,8 @@ export function createLiveTv(
     const grouped: Array<{ title: string; group: string; lines: LiveChannel[] }> = [];
     const byKey = new Map<string, { title: string; group: string; lines: LiveChannel[] }>();
     for (const channel of filtered) {
-      const key = channel.group + '\0' + channel.title.toLocaleLowerCase();
+      const normalizedTitle = channel.title.toLocaleLowerCase().replace(/^cctv[-\s]+(?=\d)/, 'cctv');
+      const key = channel.group + '\0' + normalizedTitle;
       let bucket = byKey.get(key);
       if (!bucket) {
         bucket = { title: channel.title, group: channel.group, lines: [] };
@@ -406,6 +420,9 @@ export function createLiveTv(
         grouped.push(bucket);
       }
       bucket.lines.push(channel);
+    }
+    if (!group && cctvGroups.size > 0 && rawGroups.length > 1 && !cctvGroups.has(rawGroups[0]!)) {
+      grouped.sort((a, b) => (groupOrder.get(a.group) ?? 0) - (groupOrder.get(b.group) ?? 0));
     }
     // Keep line numbering stable (HTTPS domain -> HTTPS IP -> HTTP domain -> HTTP IP -> demoted);
     // domain CDNs generally send CORS headers while bare-IP ISP relays rarely do.
