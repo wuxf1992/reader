@@ -88,7 +88,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-it('shows tap-to-play prompt when autoplay is blocked and sends one atomic request on demote', async () => {
+it('shows tap-to-play prompt, opens manual line sheet, sends one atomic demote request, and queries cross-group favorites', async () => {
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(
     Object.assign(new Error('blocked'), { name: 'NotAllowedError' }),
   );
@@ -109,7 +109,12 @@ it('shows tap-to-play prompt when autoplay is blocked and sends one atomic reque
   act(() => render(<LivePlayerView client={client} />, root));
   await vi.waitFor(() => expect(root.querySelector('.live-play-prompt')?.textContent).toContain('点击播放'));
 
-  const demoteBtn = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('标错换线'))!;
+  const linesBtn = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('线路 1/2'))!;
+  await act(async () => linesBtn.click());
+  expect(root.querySelector('.live-stage')?.classList.contains('is-lines')).toBe(true);
+  expect(root.querySelector('.live-stage')?.classList.contains('is-hud')).toBe(false);
+
+  const demoteBtn = root.querySelector<HTMLButtonElement>('button[aria-label="标错沉底线路 1"]')!;
   await act(async () => demoteBtn.click());
   expect(action).toHaveBeenCalledTimes(1);
   expect(action).toHaveBeenCalledWith(

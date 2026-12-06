@@ -150,7 +150,7 @@ it('imports pasted configuration URLs once and skips player checksum addresses',
   );
   await vi.waitFor(() => expect(root.textContent).toContain('已跳过 1 个 MD5 校验地址'));
 });
-it('shows HTTP/HTTPS badges, filters HTTPS-only live channels, and switches lines', async () => {
+it('filters HTTPS-only live channels from the overflow menu and hands off cleanly to playback', async () => {
   const sourcePage = vi.fn(async (_id: string, _page: string, action?: string, values?: Record<string, unknown>) => {
     if (!action) return base;
     if (action === 'live-play')
@@ -173,14 +173,14 @@ it('shows HTTP/HTTPS badges, filters HTTPS-only live channels, and switches line
               title: 'CCTV1',
               description: '央视 · HTTPS / HTTP · 2 条线路',
               forms: [
-                { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTPS)', fields: [], values: { channel: 'c1-https' } },
-                { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP)', fields: [], values: { channel: 'c1-http' } },
+                { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTPS · cdn.test)', fields: [], values: { channel: 'c1-https' } },
+                { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP · cdn.test)', fields: [], values: { channel: 'c1-http' } },
               ],
             },
             {
               title: 'CCTV3',
               description: '央视 · HTTP',
-              forms: [{ id: 'live-play', title: 'CCTV3', submit: '播放 (HTTP)', fields: [], values: { channel: 'c3-http' } }],
+              forms: [{ id: 'live-play', title: 'CCTV3', submit: '播放 (HTTP · cdn.test)', fields: [], values: { channel: 'c3-http' } }],
             },
           ],
         },
@@ -206,15 +206,12 @@ it('shows HTTP/HTTPS badges, filters HTTPS-only live channels, and switches line
     ),
   );
   await vi.waitFor(() => expect(root.querySelectorAll('.tv-live-item')).toHaveLength(2));
-  expect(root.querySelector('.tv-live-list')?.textContent).toContain('HTTPS/HTTP');
-  expect(root.querySelector('.tv-live-list')?.textContent).toContain('HTTP');
+  const moreBtn = root.querySelector<HTMLButtonElement>('button[aria-label="直播更多选项"]')!;
+  await act(async () => moreBtn.click());
   const httpsFilter = [...root.querySelectorAll('button')].find((b) => b.textContent?.includes('仅看 HTTPS'))!;
   await act(async () => httpsFilter.click());
   expect(root.querySelectorAll('.tv-live-item')).toHaveLength(1);
   expect(root.querySelector('.tv-live-list')?.textContent).toContain('CCTV1');
-  await act(async () => root.querySelector<HTMLButtonElement>('.tv-results button')!.click());
+  await act(async () => root.querySelector<HTMLButtonElement>('.tv-live-main')!.click());
   await vi.waitFor(() => expect(root.querySelector('[data-player]')?.textContent).toBe('c1-https'));
-  const line2 = [...root.querySelectorAll('button')].find((b) => b.textContent === '线路 2 (HTTP)')!;
-  await act(async () => line2.click());
-  await vi.waitFor(() => expect(root.querySelector('[data-player]')?.textContent).toBe('c1-http'));
 });

@@ -17,7 +17,7 @@ import {
 type VideoFit = 'contain' | 'cover' | 'fill';
 const FIT_KEY = 'reader.live.videoFit';
 const FIT_ORDER: VideoFit[] = ['contain', 'cover', 'fill'];
-const FIT_LABELS: Record<VideoFit, string> = { contain: '适应', cover: '铺满', fill: '拉伸' };
+const FIT_LABELS: Record<VideoFit, string> = { contain: '适应画面', cover: '铺满裁剪', fill: '拉伸填满' };
 
 function readFit(): VideoFit {
   try {
@@ -45,9 +45,23 @@ function buildLiveHash(title: string, url: string, kind: 'hls' | 'file'): string
   return '#' + params.toString();
 }
 
+function parseLineLabel(submit: string, idx: number): { name: string; meta: string; bad: boolean } {
+  const match = /^([^(]+?)(?:\s*\(([^)]+)\))?$/.exec(submit.trim());
+  const rawName = match?.[1]?.trim() || `线路 ${idx + 1}`;
+  const name = /^播放$/.test(rawName) ? `线路 ${idx + 1}` : rawName;
+  const rawMeta = match?.[2]?.trim() ?? '';
+  const bad = /标错/.test(submit);
+  const meta = rawMeta
+    .split('·')
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '标错')
+    .join(' · ');
+  return { name, meta, bad };
+}
+
 const sameChannel = (video: Video | undefined, item: VideoItem) => Boolean(video && video.title === item.title);
 
-/** TVBox / FongMi-style immersive live TV player: tap center/left for dual-column channel drawer. */
+/** Adaptive TVBox / FongMi live TV player: OLED dark immersion, bottom sheet in portrait, dual-column drawer in landscape. */
 export function LivePlayerView({
   client,
   onSwitchToVod,
@@ -65,6 +79,7 @@ export function LivePlayerView({
   const [notice, setNotice] = useState('');
   const [engine, setEngine] = useState('');
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [linesOpen, setLinesOpen] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [moreOpen, setMoreOpen] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -79,51 +94,69 @@ export function LivePlayerView({
 
   const root = useRef<HTMLElement>(null);
   const media = useRef<HTMLVideoElement>(null);
+  const drawerListRef = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
   const operation = useRef<AbortController | null>(null);
   const hudTimer = useRef<number | undefined>(undefined);
   const noticeTimer = useRef<number | undefined>(undefined);
   const searchTimer = useRef<number | undefined>(undefined);
-  const attempted = useRef(new Set<string>());
+  const tapTimer = useRef<number | undefined>(undefined);
   const touch = useRef<{ x: number; y: number } | null>(null);
-  const failoverRef = useRef<() => boolean>(() => false);
 
   const base = client.base;
   const back = base ? base + '/#/tv?tab=live' : '';
   const scope = workspace?.scope ?? 'source';
   const favKey = 'reader.video.favorites:' + scope;
+  const anySheetOpen = drawerOpen || linesOpen || moreOpen;
 
   const flashNotice = useCallback((msg: string) => {
     setNotice(msg);
     window.clearTimeout(noticeTimer.current);
-    noticeTimer.current = window.setTimeout(() => setNotice(''), 2800);
+    noticeTimer.current = window.setTimeout(() => setNotice(''), 2600);
   }, []);
 
   const bumpHud = useCallback((keepOpen = false) => {
     setHudVisible(true);
     window.clearTimeout(hudTimer.current);
     if (!keepOpen) {
-      hudTimer.current = window.setTimeout(() => setHudVisible(false), 4000);
+      hudTimer.current = window.setTimeout(() => setHudVisible(false), 3800);
     }
   }, []);
 
   useEffect(() => {
-    if (drawerOpen || moreOpen || error || paused || autoplayBlocked) {
+    if (anySheetOpen) {
+      window.clearTimeout(hudTimer.current);
+      setHudVisible(false);
+    } else if (error || paused || autoplayBlocked) {
       window.clearTimeout(hudTimer.current);
       setHudVisible(true);
     } else {
       bumpHud(false);
     }
-  }, [drawerOpen, moreOpen, error, paused, autoplayBlocked, bumpHud]);
+  }, [anySheetOpen, error, paused, autoplayBlocked, bumpHud]);
 
   useEffect(
     () => () => {
       window.clearTimeout(hudTimer.current);
       window.clearTimeout(noticeTimer.current);
       window.clearTimeout(searchTimer.current);
+      window.clearTimeout(tapTimer.current);
     },
     [],
   );
+
+  // Scroll ONLY the inner list container (never scrollIntoView, which scrolls outer fixed stages in WebKit).
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      const list = drawerListRef.current;
+      const current = list?.querySelector<HTMLElement>('.live-channel-row.is-current');
+      if (list && current) {
+        list.scrollTop = Math.max(0, current.offsetTop - list.clientHeight / 2 + current.clientHeight / 2);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [drawerOpen]);
 
   const liveForm = workspace?.page.tabs?.find((t) => t.id === 'live')?.forms?.[0] ?? workspace?.page.forms?.[0];
   const sourceOptions = liveForm?.fields.find((f) => f.key === 'source')?.options ?? [];
@@ -151,6 +184,11 @@ export function LivePlayerView({
     () => currentChannel?.forms?.filter((f) => f.id === 'live-play') ?? [],
     [currentChannel],
   );
+  const currentLineIdx = useMemo(() => {
+    if (!lines.length) return -1;
+    const byId = activeChannelId ? lines.findIndex((l) => String(l.values?.channel ?? '') === activeChannelId) : -1;
+    return byId >= 0 ? byId : 0;
+  }, [lines, activeChannelId]);
   const filteredItems = useMemo(
     () =>
       items.filter(
@@ -208,13 +246,11 @@ export function LivePlayerView({
   const runAction = useCallback(
     async (
       form: Pick<ExtensionForm, 'id' | 'values'>,
-      options?: { switchStream?: boolean; label?: string; automatic?: boolean },
+      options?: { switchStream?: boolean; label?: string },
     ) => {
       operation.current?.abort();
       const abort = new AbortController();
       operation.current = abort;
-      if (!options?.automatic) attempted.current.clear();
-      if (form.id === 'live-play') attempted.current.add(String(form.values?.channel ?? ''));
       if (options?.label) setBusy(options.label);
       setError('');
       try {
@@ -232,7 +268,7 @@ export function LivePlayerView({
     [client, applyWorkspace],
   );
 
-  // Load channel list in background immediately while initial video is already starting!
+  // Load channel list in background immediately while initial video is already starting.
   useEffect(() => {
     alive.current = true;
     const abort = new AbortController();
@@ -263,57 +299,69 @@ export function LivePlayerView({
     [queueItems, items, video, runAction, flashNotice],
   );
 
+  const selectLine = useCallback(
+    (entry: ExtensionForm, idx: number) => {
+      flashNotice(`切换到线路 ${idx + 1}`);
+      setLinesOpen(false);
+      void runAction(
+        { id: 'live-play', values: { ...(entry.values ?? {}), prefer: true } },
+        { switchStream: true },
+      );
+    },
+    [runAction, flashNotice],
+  );
+
   const stepLine = useCallback(
     (delta: number) => {
       if (lines.length < 2) return;
-      const idx = lines.findIndex((l) => String(l.values?.channel ?? '') === activeChannelId);
-      const nextIdx = (Math.max(0, idx) + delta + lines.length) % lines.length;
+      const baseIdx = Math.max(0, currentLineIdx);
+      const nextIdx = (baseIdx + delta + lines.length) % lines.length;
       const target = lines[nextIdx];
-      if (target) {
-        flashNotice(`切换到线路 ${nextIdx + 1}`);
-        void runAction(
-          { id: 'live-play', values: { ...(target.values ?? {}), prefer: true } },
-          { switchStream: true },
-        );
-      }
+      if (target) selectLine(target, nextIdx);
     },
-    [lines, activeChannelId, runAction, flashNotice],
+    [lines, currentLineIdx, selectLine],
   );
 
-  const demoteCurrentLine = useCallback(() => {
-    if (!activeChannelId) return;
-    const demotedSet = new Set([...demoted, activeChannelId]);
-    setDemoted([...demotedSet]);
-    const nextLine = lines.find((l) => {
-      const id = String(l.values?.channel ?? '');
-      return id && !demotedSet.has(id);
-    });
-    if (nextLine) {
-      // Single atomic live-play request with demote avoids /workspace generation races.
-      flashNotice('已标错此线路，正在切换下一条…');
+  const toggleDemoteLine = useCallback(
+    (lineId: string, isCurrentlyBad: boolean) => {
+      if (!lineId) return;
+      if (isCurrentlyBad) {
+        setDemoted((prev) => prev.filter((id) => id !== lineId));
+        flashNotice('已取消标错');
+        void runAction(
+          { id: 'live-pref', values: { op: 'undemote', title: video.title, channel: lineId, source: activeSource, group: activeGroup } },
+          { switchStream: false },
+        );
+        return;
+      }
+      const nextDemoted = [...new Set([...demoted, lineId])];
+      setDemoted(nextDemoted);
+      if (lineId === activeChannelId) {
+        const fallback = lines.find((l) => {
+          const id = String(l.values?.channel ?? '');
+          return id && id !== lineId && !nextDemoted.includes(id);
+        });
+        if (fallback) {
+          // Single atomic live-play request with demote avoids /workspace generation races.
+          flashNotice('已标错沉底，切换到下一条线路');
+          void runAction(
+            {
+              id: 'live-play',
+              values: { ...(fallback.values ?? {}), prefer: true, demote: lineId, demoteTitle: video.title },
+            },
+            { switchStream: true },
+          );
+          return;
+        }
+      }
+      flashNotice('已标错并沉底');
       void runAction(
-        {
-          id: 'live-play',
-          values: {
-            ...(nextLine.values ?? {}),
-            prefer: true,
-            demote: activeChannelId,
-            demoteTitle: video.title,
-          },
-        },
-        { switchStream: true },
-      );
-    } else {
-      flashNotice('已将此线路标记为错台并沉底');
-      void runAction(
-        {
-          id: 'live-pref',
-          values: { op: 'demote', title: video.title, channel: activeChannelId, source: activeSource, group: activeGroup },
-        },
+        { id: 'live-pref', values: { op: 'demote', title: video.title, channel: lineId, source: activeSource, group: activeGroup } },
         { switchStream: false },
       );
-    }
-  }, [activeChannelId, demoted, lines, video.title, activeSource, activeGroup, runAction, flashNotice]);
+    },
+    [activeChannelId, demoted, lines, video.title, activeSource, activeGroup, runAction, flashNotice],
+  );
 
   const toggleFavorite = useCallback(
     (title: string) => {
@@ -341,20 +389,18 @@ export function LivePlayerView({
     [activeSource, activeGroup, onlyFavorites, favKey, runAction],
   );
 
-  failoverRef.current = () => {
-    if (busy || lines.length < 2) return false;
-    const demotedSet = new Set(demoted);
-    const next = lines.find((entry) => {
-      const id = String(entry.values?.channel ?? '');
-      return id && id !== activeChannelId && !attempted.current.has(id) && !demotedSet.has(id);
-    });
-    if (!next) return false;
-    flashNotice('当前线路失败，自动切换下一条…');
-    void runAction(next, { switchStream: true, automatic: true });
-    return true;
-  };
+  const togglePlayPause = useCallback(() => {
+    const el = media.current;
+    if (!el) return;
+    if (el.paused) {
+      setAutoplayBlocked(false);
+      void el.play().catch(() => setAutoplayBlocked(true));
+    } else {
+      el.pause();
+    }
+  }, []);
 
-  // Single persistent <video> element: switch stream cleanly without destroying DOM or ArtPlayer!
+  // Single persistent <video> element; NO silent auto-failover — user controls line selection.
   useEffect(() => {
     const element = media.current;
     if (!element || !video.url) return;
@@ -371,9 +417,7 @@ export function LivePlayerView({
       failed = true;
       setLoadingStream(false);
       setAutoplayBlocked(false);
-      if (!failoverRef.current()) {
-        setError(msg || '当前线路无法播放，请切换线路或用本机播放器打开。');
-      }
+      setError(msg || '当前线路暂时无法播放，可重试或手动切换其他线路');
     };
     const armStall = (msg: string) => {
       window.clearTimeout(stallTimer);
@@ -381,7 +425,7 @@ export function LivePlayerView({
     };
     const onWaiting = () => {
       setLoadingStream(true);
-      armStall('缓冲超时，请切换线路。');
+      armStall('当前线路缓冲超时，可重试或手动切换线路');
     };
     const onPlaying = () => {
       setLoadingStream(false);
@@ -417,11 +461,10 @@ export function LivePlayerView({
     if (playAttempt && typeof playAttempt.then === 'function') {
       void playAttempt.then(
         () => {
-          if (!disposed) armStall('连接超时，请切换线路。');
+          if (!disposed) armStall('当前线路连接超时，可重试或手动切换线路');
         },
         () => {
           if (disposed) return;
-          // Browser blocked unmuted autoplay (common on cross-origin iOS Safari); prompt user to tap instead of timing out.
           window.clearTimeout(stallTimer);
           setLoadingStream(false);
           setPaused(true);
@@ -429,7 +472,7 @@ export function LivePlayerView({
         },
       );
     } else {
-      armStall('连接超时，请切换线路。');
+      armStall('当前线路连接超时，可重试或手动切换线路');
     }
 
     return () => {
@@ -453,28 +496,34 @@ export function LivePlayerView({
       if ((event.target as HTMLElement).closest('input,textarea,select,[contenteditable]')) return;
       if (event.key === 'Escape') {
         if (moreOpen) setMoreOpen(false);
+        else if (linesOpen) setLinesOpen(false);
         else if (drawerOpen) setDrawerOpen(false);
         else setHudVisible(false);
       } else if (event.key === 'Enter' || event.key.toLowerCase() === 'm') {
         event.preventDefault();
+        setLinesOpen(false);
+        setMoreOpen(false);
         setDrawerOpen((v) => !v);
-      } else if (event.key === 'ArrowUp' && !drawerOpen) {
+      } else if (event.key === ' ') {
+        event.preventDefault();
+        togglePlayPause();
+      } else if (event.key === 'ArrowUp' && !anySheetOpen) {
         event.preventDefault();
         stepChannel(-1);
-      } else if (event.key === 'ArrowDown' && !drawerOpen) {
+      } else if (event.key === 'ArrowDown' && !anySheetOpen) {
         event.preventDefault();
         stepChannel(1);
-      } else if (event.key === 'ArrowLeft' && !drawerOpen) {
+      } else if (event.key === 'ArrowLeft' && !anySheetOpen) {
         event.preventDefault();
         stepLine(-1);
-      } else if (event.key === 'ArrowRight' && !drawerOpen) {
+      } else if (event.key === 'ArrowRight' && !anySheetOpen) {
         event.preventDefault();
         stepLine(1);
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [drawerOpen, moreOpen, stepChannel, stepLine]);
+  }, [anySheetOpen, drawerOpen, linesOpen, moreOpen, stepChannel, stepLine, togglePlayPause]);
 
   function cycleFit() {
     const next = FIT_ORDER[(FIT_ORDER.indexOf(fit) + 1) % FIT_ORDER.length]!;
@@ -482,7 +531,7 @@ export function LivePlayerView({
     try {
       localStorage.setItem(FIT_KEY, next);
     } catch {}
-    flashNotice('画面：' + FIT_LABELS[next]);
+    flashNotice(FIT_LABELS[next]);
   }
 
   function enterFullscreen() {
@@ -510,9 +559,25 @@ export function LivePlayerView({
     });
   }
 
+  function openChannelDrawer() {
+    setLinesOpen(false);
+    setMoreOpen(false);
+    setDrawerOpen(true);
+  }
+
+  function openLinesSheet() {
+    setDrawerOpen(false);
+    setMoreOpen(false);
+    setLinesOpen(true);
+  }
+
   function onStageClick(event: React.MouseEvent<HTMLDivElement>) {
     if (moreOpen) {
       setMoreOpen(false);
+      return;
+    }
+    if (linesOpen) {
+      setLinesOpen(false);
       return;
     }
     if (drawerOpen) {
@@ -521,13 +586,22 @@ export function LivePlayerView({
     }
     const rect = event.currentTarget.getBoundingClientRect();
     const relX = (event.clientX - rect.left) / Math.max(1, rect.width);
-    // TVBox convention: tap center or left opens the left channel drawer; tap right toggles HUD.
-    if (relX < 0.7) {
-      setDrawerOpen(true);
-    } else {
-      setHudVisible((v) => !v);
-      if (!hudVisible) bumpHud(false);
+    if (tapTimer.current) {
+      window.clearTimeout(tapTimer.current);
+      tapTimer.current = undefined;
+      togglePlayPause();
+      return;
     }
+    // TVBox convention: tap center or left opens channel drawer; tap right toggles HUD.
+    tapTimer.current = window.setTimeout(() => {
+      tapTimer.current = undefined;
+      if (relX < 0.72) {
+        openChannelDrawer();
+      } else {
+        setHudVisible((v) => !v);
+        if (!hudVisible) bumpHud(false);
+      }
+    }, 210);
   }
 
   function submitDrawerSearch(nextQuery: string) {
@@ -550,9 +624,14 @@ export function LivePlayerView({
 
   const isFav = favorites.includes(video.title);
   const videoEl = media.current;
+  const stageClass =
+    'live-stage' +
+    (hudVisible && !anySheetOpen ? ' is-hud' : '') +
+    (drawerOpen ? ' is-drawer' : '') +
+    (linesOpen ? ' is-lines' : '');
 
   return (
-    <main ref={root} className={'live-stage' + (hudVisible ? ' is-hud' : '') + (drawerOpen ? ' is-drawer' : '')}>
+    <main ref={root} data-theme="gray" data-mode="dark" className={stageClass}>
       <div
         className="live-canvas"
         onClick={onStageClick}
@@ -567,14 +646,17 @@ export function LivePlayerView({
           if (!start || !end) return;
           const dx = end.clientX - start.x;
           const dy = end.clientY - start.y;
-          if (drawerOpen) {
-            if (dx < -60 && Math.abs(dx) > Math.abs(dy) * 1.4) setDrawerOpen(false);
+          if (anySheetOpen) {
+            if (dx < -65 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+              setDrawerOpen(false);
+              setLinesOpen(false);
+            }
             return;
           }
-          if (Math.abs(dy) > 65 && Math.abs(dy) > Math.abs(dx) * 1.5) {
+          if (Math.abs(dy) > 75 && Math.abs(dy) > Math.abs(dx) * 1.6) {
             stepChannel(dy < 0 ? 1 : -1);
-          } else if (dx > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-            setDrawerOpen(true);
+          } else if (dx > 75 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+            openChannelDrawer();
           }
         }}
       >
@@ -587,23 +669,31 @@ export function LivePlayerView({
           muted={muted}
         />
 
-        {autoplayBlocked && !error && (
-          <div className="live-feedback" role="status">
+        {autoplayBlocked && !error && !anySheetOpen && (
+          <div className="live-center-overlay" role="status">
             <button type="button" className="live-play-prompt" onClick={startFromPrompt}>
-              <Icon name="play" size={24} />
+              <Icon name="play" size={20} filled />
               <span>点击播放 {video.title}</span>
             </button>
           </div>
         )}
 
-        {!autoplayBlocked && (loadingStream || busy || error) && (
-          <div className={'live-feedback' + (error ? ' is-error' : '')} role={error ? 'alert' : 'status'}>
-            {!error && <Icon name="refresh" size={24} className="is-spinning" />}
-            <p>{error || busy || `正在连接 ${video.title}…`}</p>
-            {error && (
-              <div className="live-feedback-actions" onClick={(e) => e.stopPropagation()}>
+        {!autoplayBlocked && !error && !anySheetOpen && (loadingStream || busy) && (
+          <div className="live-loading-pill" role="status">
+            <Icon name="refresh" size={16} className="is-spinning" />
+            <span>{busy || `正在缓冲 ${video.title}…`}</span>
+          </div>
+        )}
+
+        {!autoplayBlocked && error && !anySheetOpen && (
+          <div className="live-center-overlay" role="alert">
+            <div className="live-error-card" onClick={(e) => e.stopPropagation()}>
+              <Icon name="warning" size={24} />
+              <p>{error}</p>
+              <div className="live-feedback-actions">
                 <button
                   type="button"
+                  className="is-primary"
                   onClick={() => {
                     setError('');
                     setRetry((r) => r + 1);
@@ -612,30 +702,31 @@ export function LivePlayerView({
                   重试
                 </button>
                 {lines.length > 1 && (
-                  <button type="button" onClick={() => stepLine(1)}>
-                    切换下一条线路
+                  <button type="button" onClick={openLinesSheet}>
+                    切换线路 ({lines.length})
                   </button>
                 )}
-                <button type="button" onClick={() => setDrawerOpen(true)}>
-                  打开频道菜单
+                <button type="button" onClick={openChannelDrawer}>
+                  选其他频道
                 </button>
               </div>
-            )}
+            </div>
           </div>
         )}
       </div>
 
-      {/* Floating top HUD */}
+      {/* Minimal Top HUD */}
       <header className="live-hud-top" onClick={(e) => e.stopPropagation()}>
         <div className="live-hud-left">
           {back && (
-            <a className="live-hud-btn" href={back} aria-label="返回 Reader">
+            <a className="live-icon-btn" href={back} aria-label="返回频道列表">
               <Icon name="chevron-left" size={20} />
-              <span>返回</span>
             </a>
           )}
-          <span className="live-badge">直播</span>
+          <span className="live-dot" aria-hidden="true" />
           <h1 className="live-title">{video.title}</h1>
+        </div>
+        <div className="live-hud-right">
           <button
             type="button"
             className={'live-icon-btn' + (isFav ? ' is-active' : '')}
@@ -645,137 +736,95 @@ export function LivePlayerView({
           >
             <Icon name="star" size={18} filled={isFav} />
           </button>
-        </div>
-        <div className="live-hud-right">
-          <button type="button" className="live-hud-btn" onClick={cycleFit}>
-            {FIT_LABELS[fit]}
-          </button>
-          <button type="button" className="live-icon-btn" aria-label="全屏" onClick={enterFullscreen}>
-            <Icon name="fullscreen" size={18} />
-          </button>
           <button
             type="button"
             className="live-icon-btn"
             aria-label="更多选项"
             aria-expanded={moreOpen}
-            onClick={() => setMoreOpen((v) => !v)}
+            onClick={() => {
+              setDrawerOpen(false);
+              setLinesOpen(false);
+              setMoreOpen((v) => !v);
+            }}
           >
             <Icon name="more" size={18} />
           </button>
         </div>
       </header>
 
-      {/* Floating bottom HUD: prev/next + lines + mark bad */}
+      {/* Clean Bottom HUD */}
       <footer className="live-hud-bottom" onClick={(e) => e.stopPropagation()}>
-        <div className="live-controls-row">
-          <button
-            type="button"
-            className="live-hud-btn is-primary"
-            onClick={() => setDrawerOpen((v) => !v)}
-          >
-            <Icon name="menu" size={16} />
-            <span>频道</span>
-          </button>
-          <button
-            type="button"
-            className="live-icon-btn"
-            aria-label={paused ? '播放' : '暂停'}
-            onClick={() => {
-              const el = media.current;
-              if (!el) return;
-              if (el.paused) {
-                setAutoplayBlocked(false);
-                void el.play().catch(() => {});
-              } else {
-                el.pause();
-              }
-            }}
-          >
-            <Icon name={paused ? 'play' : 'pause'} size={18} />
-          </button>
-          <button
-            type="button"
-            className="live-icon-btn"
-            aria-label={muted ? '取消静音' : '静音'}
-            onClick={() => setMuted((m) => !m)}
-          >
-            <Icon name="speaker" size={18} />
-          </button>
-          <button type="button" className="live-hud-btn" disabled={Boolean(busy)} onClick={() => stepChannel(-1)}>
-            上一台
-          </button>
-          <button type="button" className="live-hud-btn" disabled={Boolean(busy)} onClick={() => stepChannel(1)}>
-            下一台
-          </button>
-          {activeChannelId && (
+        <div className="live-controls-bar">
+          <div className="live-controls-group">
+            <button type="button" className="live-pill-btn is-accent" onClick={openChannelDrawer}>
+              <Icon name="menu" size={16} />
+              <span>频道</span>
+            </button>
+            {lines.length > 0 && (
+              <button type="button" className="live-pill-btn" onClick={openLinesSheet}>
+                <Icon name="versions" size={16} />
+                <span>
+                  线路 {Math.max(1, currentLineIdx + 1)}/{lines.length}
+                </span>
+              </button>
+            )}
+          </div>
+          <div className="live-controls-group">
             <button
               type="button"
-              className="live-hud-btn is-warn"
-              disabled={Boolean(busy)}
-              title="将当前线路标为错台并沉底，自动换下一条"
-              onClick={demoteCurrentLine}
+              className="live-icon-btn"
+              aria-label={paused ? '播放' : '暂停'}
+              onClick={togglePlayPause}
             >
-              标错换线
+              <Icon name={paused ? 'play' : 'pause'} size={18} />
             </button>
-          )}
-        </div>
-        {lines.length > 1 && (
-          <div className="live-lines-strip" role="group" aria-label="切换线路">
-            {lines.map((entry, idx) => {
-              const id = String(entry.values?.channel ?? idx);
-              const isCurrent = id === activeChannelId;
-              const isBad = demoted.includes(id) || /标错/.test(entry.submit);
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className={'live-line-pill' + (isCurrent ? ' is-current' : '') + (isBad ? ' is-bad' : '')}
-                  aria-pressed={isCurrent}
-                  disabled={Boolean(busy)}
-                  onClick={() =>
-                    void runAction(
-                      { id: 'live-play', values: { ...(entry.values ?? {}), prefer: true } },
-                      { switchStream: true },
-                    )
-                  }
-                >
-                  线路 {idx + 1}
-                  {isBad ? ' · 错' : ''}
-                </button>
-              );
-            })}
+            <button
+              type="button"
+              className={'live-icon-btn' + (muted ? ' is-active' : '')}
+              aria-label={muted ? '取消静音' : '静音'}
+              onClick={() => setMuted((m) => !m)}
+            >
+              <Icon name="speaker" size={18} />
+            </button>
+            <button type="button" className="live-icon-btn" aria-label="全屏" onClick={enterFullscreen}>
+              <Icon name="fullscreen" size={18} />
+            </button>
           </div>
-        )}
-        <div className="live-meta-bar">
-          <span>点屏幕左侧/中间选台 · 上下滑换台</span>
-          <span>{engine || '设备直连'}</span>
         </div>
       </footer>
 
-      {/* TVBox Classic Left Dual-Column Channel Drawer */}
-      <aside className="live-drawer" aria-label="频道菜单" aria-hidden={!drawerOpen} onClick={(e) => e.stopPropagation()}>
+      {/* Adaptive Channel Drawer: bottom sheet on mobile portrait, classic left dual-column on landscape/desktop */}
+      <aside
+        className="live-drawer"
+        aria-label="频道菜单"
+        aria-hidden={!drawerOpen}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="live-sheet-grip" aria-hidden="true" />
         <div className="live-drawer-top">
           {sourceOptions.length > 0 ? (
-            <Select
-              aria-label="直播来源"
-              value={activeSource}
-              onChange={(event) => {
-                setOnlyFavorites(false);
-                setQuery('');
-                void runAction(
-                  { id: 'live', values: { source: event.target.value, saveSource: true, page: 1 } },
-                  { switchStream: false, label: '切换来源…' },
-                );
-              }}
-            >
-              {sourceOptions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </Select>
+            <div className="live-drawer-source">
+              <Select
+                aria-label="直播来源"
+                value={activeSource}
+                onChange={(event) => {
+                  setOnlyFavorites(false);
+                  setQuery('');
+                  void runAction(
+                    { id: 'live', values: { source: event.target.value, saveSource: true, page: 1 } },
+                    { switchStream: false, label: '切换来源…' },
+                  );
+                }}
+              >
+                {sourceOptions.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
           ) : (
-            <strong>直播频道</strong>
+            <strong className="live-drawer-heading">频道列表</strong>
           )}
           <button type="button" className="live-icon-btn" aria-label="关闭频道菜单" onClick={() => setDrawerOpen(false)}>
             <Icon name="close" size={18} />
@@ -828,10 +877,11 @@ export function LivePlayerView({
                 submitDrawerSearch(query);
               }}
             >
+              <Icon name="search" size={16} />
               <input
                 type="search"
                 aria-label="筛选频道"
-                placeholder="搜台名…"
+                placeholder="搜频道名…"
                 value={query}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -841,7 +891,7 @@ export function LivePlayerView({
                 }}
               />
             </form>
-            <div className="live-drawer-list" role="list">
+            <div ref={drawerListRef} className="live-drawer-list" role="list">
               {filteredItems.map((item) => {
                 const current = sameChannel(video, item);
                 const fav = favorites.includes(item.title);
@@ -898,16 +948,90 @@ export function LivePlayerView({
         </div>
       </aside>
 
-      {/* Compact "More" sheet for infrequent actions */}
+      {/* Dedicated Manual Line Selector Sheet */}
+      <aside
+        className="live-lines-sheet"
+        aria-label="切换线路"
+        aria-hidden={!linesOpen}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="live-sheet-grip" aria-hidden="true" />
+        <div className="live-drawer-top">
+          <div className="live-lines-head-meta">
+            <strong>切换线路</strong>
+            <span>{video.title}</span>
+          </div>
+          <button type="button" className="live-icon-btn" aria-label="关闭线路菜单" onClick={() => setLinesOpen(false)}>
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+        <div className="live-lines-list" role="list">
+          {lines.map((entry, idx) => {
+            const id = String(entry.values?.channel ?? idx);
+            const isCurrent = idx === currentLineIdx;
+            const parsed = parseLineLabel(entry.submit, idx);
+            const isBad = demoted.includes(id) || parsed.bad;
+            return (
+              <div
+                key={id}
+                role="listitem"
+                className={'live-line-row' + (isCurrent ? ' is-current' : '') + (isBad ? ' is-bad' : '')}
+              >
+                <button
+                  type="button"
+                  className="live-line-pick"
+                  aria-pressed={isCurrent}
+                  disabled={Boolean(busy)}
+                  onClick={() => selectLine(entry, idx)}
+                >
+                  <span className="live-line-info">
+                    <strong>
+                      {parsed.name}
+                      {isBad ? ' · 已标错' : ''}
+                    </strong>
+                    {parsed.meta && <small>{parsed.meta}</small>}
+                  </span>
+                  {isCurrent && <Icon name="check" size={16} />}
+                </button>
+                <button
+                  type="button"
+                  className="live-line-flag"
+                  disabled={Boolean(busy)}
+                  aria-label={isBad ? `取消标错线路 ${idx + 1}` : `标错沉底线路 ${idx + 1}`}
+                  onClick={() => toggleDemoteLine(id, isBad)}
+                >
+                  {isBad ? '恢复' : '标错'}
+                </button>
+              </div>
+            );
+          })}
+          {!lines.length && <p className="live-drawer-empty">当前频道仅有 1 条线路</p>}
+        </div>
+      </aside>
+
+      {/* Compact Dark Glass "More" Sheet */}
       {moreOpen && (
         <section className="live-more-sheet" aria-label="更多操作" onClick={(e) => e.stopPropagation()}>
           <div className="live-more-head">
-            <strong>更多操作</strong>
+            <strong>更多</strong>
             <button type="button" className="live-icon-btn" aria-label="关闭" onClick={() => setMoreOpen(false)}>
               <Icon name="close" size={18} />
             </button>
           </div>
           <div className="live-more-grid">
+            <button type="button" onClick={cycleFit}>
+              {FIT_LABELS[fit]}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMoreOpen(false);
+                setError('');
+                setRetry((r) => r + 1);
+              }}
+            >
+              重新加载
+            </button>
             {document.pictureInPictureEnabled && (
               <button
                 type="button"
@@ -948,6 +1072,7 @@ export function LivePlayerView({
             <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC 播放</a>
             <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse 播放</a>
           </div>
+          {engine && <p className="live-more-meta">内核：{engine}</p>}
           {video && !media.current?.disableRemotePlayback && (
             <SourceCastControls media={media} url={video.url} kind={video.kind} title={video.title} relaying={false} />
           )}

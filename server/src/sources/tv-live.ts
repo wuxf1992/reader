@@ -423,12 +423,16 @@ export function createLiveTv(
               description: `${channel.group} · ${protoLabel}` + (lineCount > 1 ? ` · ${lineCount} 条线路` : ''),
               forms: channel.lines.slice(0, 16).map((line, index) => {
                 const proto = line.url.startsWith('https:') ? 'HTTPS' : 'HTTP';
+                let host = '';
+                try {
+                  host = new URL(line.url).hostname.replace(/^www\./, '').slice(0, 24);
+                } catch {}
                 const bad = demotedSet.has(line.id) || KNOWN_BAD_LIVE_URLS.has(line.url);
-                const suffix = bad ? ' · 标错' : '';
+                const meta = [proto, host, bad ? '标错' : ''].filter(Boolean).join(' · ');
                 return {
                   id: 'live-play',
                   title: channel.title,
-                  submit: lineCount > 1 ? `线路 ${index + 1} (${proto}${suffix})` : `播放 (${proto}${suffix})`,
+                  submit: lineCount > 1 ? `线路 ${index + 1} (${meta})` : `播放 (${meta})`,
                   fields: [],
                   values: { ...formValues, page, channel: line.id },
                 };

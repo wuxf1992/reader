@@ -68,7 +68,7 @@ function readVodHistory(): VodHistoryEntry[] {
 }
 
 function itemHasHttps(item: PageItem): boolean {
-  return (item.forms ?? []).some((f) => /\(HTTPS\)/i.test(f.submit)) || /\bHTTPS\b/i.test(item.description ?? '');
+  return (item.forms ?? []).some((f) => /\bHTTPS\b/i.test(f.submit)) || /\bHTTPS\b/i.test(item.description ?? '');
 }
 
 const siteChoices = (page?: ExtensionPage) =>
@@ -165,11 +165,10 @@ export function TvPage() {
     [channelQuery, setChannelQuery] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [onlyHttps, setOnlyHttps] = useState(false);
+  const [liveMenuOpen, setLiveMenuOpen] = useState(false);
   const [favorites, setFavorites] = useState<string[]>(readFavorites);
   const [m3uCopied, setM3uCopied] = useState(false);
   const [activeChannelTitle, setActiveChannelTitle] = useState('');
-  const [activeLines, setActiveLines] = useState<ExtensionForm[]>([]);
-  const [activeLineIndex, setActiveLineIndex] = useState(0);
   const [playback, setPlayback] = useState<ExtensionPage['playback']>();
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('');
@@ -177,6 +176,7 @@ export function TvPage() {
     [configNotice, setConfigNotice] = useState('');
   const generation = useRef(0);
   const m3uTimer = useRef<number | undefined>(undefined);
+  const liveSearchTimer = useRef<number | undefined>(undefined);
   const liveMemoryCache = useRef(new Map<string, CachedPage>());
 
   const liveCacheKey = useCallback(
@@ -188,7 +188,20 @@ export function TvPage() {
     setConfigText(Array.isArray(source?.config?.configUrls) ? source.config.configUrls.join('\n') : '');
   }, [source?.id]);
 
-  useEffect(() => () => window.clearTimeout(m3uTimer.current), []);
+  useEffect(
+    () => () => {
+      window.clearTimeout(m3uTimer.current);
+      window.clearTimeout(liveSearchTimer.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!liveMenuOpen) return;
+    const close = () => setLiveMenuOpen(false);
+    document.addEventListener('click', close);
+    return () => document.removeEventListener('click', close);
+  }, [liveMenuOpen]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -312,8 +325,7 @@ export function TvPage() {
     setPlayback(undefined);
     setEpisodes(undefined);
     setActiveChannelTitle('');
-    setActiveLines([]);
-    setActiveLineIndex(0);
+    setLiveMenuOpen(false);
     if (source && enabled) {
       if (mode === 'live') loadLive(liveSource, group, channelQuery, false);
       else if (mode === 'vod' && !results)
@@ -325,6 +337,18 @@ export function TvPage() {
       generation.current++;
     };
   }, [mode, source?.id, enabled]);
+
+  // Silently sync favorites and preferred lines when returning from the standalone live player.
+  useEffect(() => {
+    if (mode !== 'live' || !source || !enabled) return;
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadLive(liveSource, group, channelQuery, false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [mode, source, enabled, liveSource, group, channelQuery, loadLive]);
 
   function tab(value: string) {
     setParams(value === 'vod' ? {} : { tab: value });
@@ -405,26 +429,14 @@ export function TvPage() {
   }
 
   const playLiveItem = useCallback(
-    (item: PageItem, lineIndex = 0) => {
+    (item: PageItem) => {
       const lines = (item.forms ?? []).filter((f) => f.id === 'live-play');
-      const target = lines[lineIndex] ?? lines[0];
+      const target = lines[0];
       if (!target) return;
       setActiveChannelTitle(item.title);
-      setActiveLines(lines);
-      setActiveLineIndex(lineIndex);
-      void run('live-play', target.values ?? {}, `正在切换到 ${item.title}…`);
+      void run('live-play', target.values ?? {}, `正在打开 ${item.title}…`);
     },
     [run],
-  );
-
-  const switchLine = useCallback(
-    (index: number) => {
-      const target = activeLines[index];
-      if (!target) return;
-      setActiveLineIndex(index);
-      void run('live-play', { ...(target.values ?? {}), prefer: true }, `正在切换到线路 ${index + 1}…`);
-    },
-    [activeLines, run],
   );
 
   const playVodEpisode = useCallback(
@@ -457,28 +469,88 @@ export function TvPage() {
     <main className={'tv-page' + (mode === 'live' ? ' is-live-mode' : '')}>
       <header className="tv-header">
         <h1>TV</h1>
-        <Button
-          disabled={!!busy}
-          onClick={() => {
-            if (mode === 'live') loadLive(liveSource, group, channelQuery, true);
-            else void run('discover', { site: site || 'bttwoo', category }, '正在刷新点播…');
-          }}
-        >
-          <Icon name="refresh" size={16} />
-          刷新
-        </Button>
+        <nav className="tv-tabs" aria-label="TV 功能">
+          {[
+            ['vod', '点播'],
+            ['live', '直播'],
+            ['sources', '来源'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              className="tv-tab-btn"
+              aria-current={mode === id ? 'page' : undefined}
+              onClick={() => tab(id!)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        <div className="tv-header-actions">
+          {mode === 'live' ? (
+            <div className="tv-more-wrap" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="tv-icon-btn"
+                aria-label="直播更多选项"
+                aria-expanded={liveMenuOpen}
+                onClick={() => setLiveMenuOpen((v) => !v)}
+              >
+                <Icon name="more" size={18} />
+              </button>
+              {liveMenuOpen && (
+                <div className="tv-more-menu" role="menu">
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={onlyHttps}
+                    onClick={() => {
+                      setOnlyHttps((prev) => !prev);
+                      setLiveMenuOpen(false);
+                    }}
+                  >
+                    <span>仅看 HTTPS 频道</span>
+                    {onlyHttps && <Icon name="check" size={16} />}
+                  </button>
+                  {liveSubUrl && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        copyLiveSubscription();
+                        setLiveMenuOpen(false);
+                      }}
+                    >
+                      <span>{m3uCopied ? '已复制 M3U 地址' : '复制 M3U 订阅'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={!!busy}
+                    onClick={() => {
+                      setLiveMenuOpen(false);
+                      loadLive(liveSource, group, channelQuery, true);
+                    }}
+                  >
+                    <span>强制刷新频道列表</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="tv-icon-btn"
+              aria-label="刷新"
+              disabled={!!busy}
+              onClick={() => void run('discover', { site: site || 'bttwoo', category }, '正在刷新点播…')}
+            >
+              <Icon name="refresh" size={18} />
+            </button>
+          )}
+        </div>
       </header>
-      <nav className="tv-tabs" aria-label="TV 功能">
-        {[
-          ['vod', '点播'],
-          ['live', '直播'],
-          ['sources', '来源'],
-        ].map(([id, label]) => (
-          <Button key={id} aria-current={mode === id ? 'page' : undefined} onClick={() => tab(id!)}>
-            {label}
-          </Button>
-        ))}
-      </nav>
       {sources.isPending || (bootstrap.isPending && source && !bootstrap.data) ? (
         <BusyIndicator busy label="正在加载 TV 来源…" />
       ) : null}
@@ -623,168 +695,151 @@ export function TvPage() {
         </p>
       )}
       {source && mode === 'live' && (
-        <div className="tv-live-workspace">
-          <div className={'tv-live-stage' + (playback ? '' : ' is-empty')}>
-            {playback ? (
-              <>
-                <SourcePlaybackPlayer
-                  key={playback.path}
-                  playback={playback}
-                  baseUrl={api.baseUrl}
-                  onClose={() => {
-                    setPlayback(undefined);
-                    setActiveChannelTitle('');
-                    setActiveLines([]);
-                  }}
-                  liveMode
-                />
-                {activeLines.length > 1 && (
-                  <div className="tv-live-lines" role="group" aria-label="切换线路">
-                    <span>线路：</span>
-                    {activeLines.map((line, idx) => (
-                      <Button
-                        key={String(line.values?.channel ?? idx)}
-                        type="button"
-                        disabled={!!busy}
-                        aria-pressed={activeLineIndex === idx}
-                        onClick={() => switchLine(idx)}
-                      >
-                        {line.submit || `线路 ${idx + 1}`}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-              </>
-            ) : (
-              <section className="tv-live-placeholder">
-                <h2>选择频道直接进入沉浸直播</h2>
-                <p>播放页点击屏幕中间/左侧呼出 TVBox 风格双栏选台菜单，上下滑快速换台，自动记住偏好线路。</p>
-              </section>
-            )}
-          </div>
-          <aside className="tv-live-panel" aria-label="直播频道面板">
-            <form
-              className="tv-live-controls"
-              onSubmit={(e) => {
-                e.preventDefault();
-                setOnlyFavorites(false);
-                loadLive(liveSource, group, channelQuery, false);
+        <section className="tv-live-panel" aria-label="直播频道面板">
+          {playback && (
+            <SourcePlaybackPlayer
+              key={playback.path}
+              playback={playback}
+              baseUrl={api.baseUrl}
+              onClose={() => {
+                setPlayback(undefined);
+                setActiveChannelTitle('');
               }}
-            >
-              <div className="tv-live-source-row">
-                <Select
-                  aria-label="直播来源"
-                  value={liveSource || 'xc-live'}
-                  onChange={(e) => {
-                    const nextSource = e.currentTarget.value;
-                    setLiveSource(nextSource);
-                    writeJson(DEFAULT_LIVE_SOURCE_KEY, nextSource);
-                    setGroup('');
+              liveMode
+            />
+          )}
+          <form
+            className="tv-live-toolbar"
+            onSubmit={(e) => {
+              e.preventDefault();
+              window.clearTimeout(liveSearchTimer.current);
+              setOnlyFavorites(false);
+              loadLive(liveSource, group, channelQuery, false);
+            }}
+          >
+            <div className="tv-live-search">
+              <Icon name="search" size={16} />
+              <input
+                type="search"
+                aria-label="搜索频道"
+                value={channelQuery}
+                placeholder="搜央视、卫视或频道名"
+                maxLength={120}
+                onChange={(e) => {
+                  const val = e.currentTarget.value;
+                  setChannelQuery(val);
+                  window.clearTimeout(liveSearchTimer.current);
+                  liveSearchTimer.current = window.setTimeout(() => {
                     setOnlyFavorites(false);
-                    setOnlyHttps(false);
-                    loadLive(nextSource, '', '', false, true);
+                    loadLive(liveSource, val.trim() ? '' : group, val.trim(), false);
+                  }, 320);
+                }}
+              />
+            </div>
+            <div className="tv-live-source">
+              <Select
+                aria-label="直播来源"
+                value={liveSource || 'xc-live'}
+                onChange={(e) => {
+                  const nextSource = e.currentTarget.value;
+                  setLiveSource(nextSource);
+                  writeJson(DEFAULT_LIVE_SOURCE_KEY, nextSource);
+                  setGroup('');
+                  setOnlyFavorites(false);
+                  setOnlyHttps(false);
+                  loadLive(nextSource, '', '', false, true);
+                }}
+              >
+                {(liveSources.length ? liveSources : [{ value: 'xc-live', label: 'Yoursmile 直播' }]).map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </form>
+          {groups.length > 0 && (
+            <div className="tv-group-chips" role="tablist" aria-label="频道分组">
+              {favorites.length > 0 && (
+                <button
+                  type="button"
+                  className="tv-chip"
+                  aria-pressed={onlyFavorites}
+                  onClick={() => setOnlyFavorites((prev) => !prev)}
+                >
+                  <Icon name="star" size={14} filled={onlyFavorites} />
+                  <span>收藏 {favorites.length}</span>
+                </button>
+              )}
+              {groups.map((option) => (
+                <button
+                  key={option.value || 'all'}
+                  type="button"
+                  className="tv-chip"
+                  aria-pressed={!onlyFavorites && group === option.value}
+                  onClick={() => {
+                    setOnlyFavorites(false);
+                    setGroup(option.value);
+                    loadLive(liveSource, option.value, channelQuery, false);
                   }}
                 >
-                  {(liveSources.length ? liveSources : [{ value: 'xc-live', label: 'Yoursmile 直播' }]).map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </Select>
-                <Button type="button" aria-pressed={onlyHttps} onClick={() => setOnlyHttps((prev) => !prev)}>
-                  {onlyHttps ? '仅看 HTTPS ✓' : '仅看 HTTPS'}
-                </Button>
-                {liveSubUrl && (
-                  <Button type="button" onClick={copyLiveSubscription}>
-                    {m3uCopied ? '已复制 M3U' : '复制 M3U'}
-                  </Button>
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {active && (
+            <section className="tv-list-section tv-live-list-wrap" aria-label="直播频道">
+              <header className="tv-live-section-head">
+                <h2>
+                  {onlyFavorites ? '收藏频道' : group || '全部频道'}
+                  <span className="tv-live-count">{items.length}</span>
+                </h2>
+                {onlyHttps && (
+                  <button type="button" className="tv-filter-pill" onClick={() => setOnlyHttps(false)}>
+                    仅 HTTPS ×
+                  </button>
                 )}
-              </div>
-              <div className="tv-live-search-row">
-                <input
-                  type="search"
-                  aria-label="搜索频道"
-                  value={channelQuery}
-                  placeholder="搜索 CCTV、卫视或频道名"
-                  maxLength={120}
-                  onChange={(e) => setChannelQuery(e.currentTarget.value)}
-                />
-                <Button type="submit" disabled={!!busy}>
-                  搜索
-                </Button>
-              </div>
-            </form>
-            {groups.length > 0 && (
-              <div className="tv-group-chips" role="tablist" aria-label="频道分组">
-                {groups.map((option) => (
-                  <Button
-                    key={option.value || 'all'}
-                    type="button"
-                    aria-pressed={!onlyFavorites && group === option.value}
-                    onClick={() => {
-                      setOnlyFavorites(false);
-                      setGroup(option.value);
-                      loadLive(liveSource, option.value, channelQuery, false);
-                    }}
-                  >
-                    {option.label}
-                  </Button>
-                ))}
-                {favorites.length > 0 && (
-                  <Button type="button" aria-pressed={onlyFavorites} onClick={() => setOnlyFavorites((prev) => !prev)}>
-                    ★ 收藏 ({favorites.length})
-                  </Button>
-                )}
-              </div>
-            )}
-            {active && (
-              <section className="tv-list-section tv-live-list-wrap" aria-label="直播频道">
-                <header>
-                  <h2>{onlyFavorites ? `收藏频道（${items.length}）` : (active.sections?.[0]?.title ?? '直播频道')}</h2>
-                </header>
-                {active.notice && (
-                  <p
-                    role={active.noticeKind === 'error' ? 'alert' : 'status'}
-                    className={active.noticeKind === 'error' ? 'tv-error' : 'tv-live-meta'}
-                  >
-                    {active.notice}
-                  </p>
-                )}
-                {!busy && !items.length && !active.noticeKind && (
-                  <p>
-                    {onlyFavorites
-                      ? '当前列表里暂无已收藏的频道。'
-                      : active.sections?.[0]?.emptyText || '没有匹配频道，请换分组或关键词。'}
-                  </p>
-                )}
+              </header>
+              {active.notice && active.noticeKind === 'error' && (
+                <p role="alert" className="tv-error">
+                  {active.notice}
+                </p>
+              )}
+              {!busy && !items.length && !active.noticeKind && (
+                <p className="tv-live-empty">
+                  {onlyFavorites
+                    ? '暂无收藏频道，点右侧星标收藏常看台'
+                    : active.sections?.[0]?.emptyText || '没有匹配频道，请换分组或关键词'}
+                </p>
+              )}
+              {items.length > 0 && (
                 <ul className="tv-results tv-live-list">
                   {items.map((item, index) => {
                     const liveForms = (item.forms ?? []).filter((f) => f.id === 'live-play');
                     const primary = liveForms[0];
                     const isPlaying = activeChannelTitle === item.title;
                     const isFav = favorites.includes(item.title);
-                    const hasHttps = itemHasHttps(item);
-                    const hasHttp =
-                      liveForms.some((f) => /\(HTTP\)/i.test(f.submit)) || /\bHTTP\b/i.test(item.description ?? '');
-                    const protoText = hasHttps && hasHttp ? 'HTTPS/HTTP' : hasHttps ? 'HTTPS' : hasHttp ? 'HTTP' : '';
+                    const itemGroup = item.description?.split(' · ')[0] ?? '';
+                    const showSub = (!group || Boolean(channelQuery.trim())) && Boolean(itemGroup);
                     return (
-                      <li key={String(primary?.values?.channel ?? index)} className="tv-live-item">
+                      <li
+                        key={String(primary?.values?.channel ?? index)}
+                        className={'tv-live-item' + (isPlaying ? ' is-active' : '')}
+                      >
                         <button
                           type="button"
                           disabled={!!busy || !primary}
                           aria-current={isPlaying ? 'true' : undefined}
-                          className={'tv-result' + (isPlaying ? ' is-active' : '')}
-                          onClick={() => playLiveItem(item, 0)}
+                          className="tv-live-main"
+                          onClick={() => playLiveItem(item)}
                         >
-                          <strong className="tv-live-title">
-                            {item.title}
-                            {protoText && (
-                              <em className={'tv-proto-tag ' + (hasHttps ? 'is-https' : 'is-http')}>{protoText}</em>
-                            )}
-                          </strong>
-                          {item.description && <small>{item.description}</small>}
-                          <span>
-                            {isPlaying ? '播放中' : liveForms.length > 1 ? `${liveForms.length} 线路` : '播放'}
+                          <span className="tv-live-name-wrap">
+                            <strong className="tv-live-title">{item.title}</strong>
+                            {showSub && <small className="tv-live-group">{itemGroup}</small>}
+                          </span>
+                          <span className="tv-live-meta-tag">
+                            {isPlaying ? '播放中' : liveForms.length > 1 ? `${liveForms.length} 线` : ''}
                           </span>
                         </button>
                         <button
@@ -794,27 +849,27 @@ export function TvPage() {
                           aria-pressed={isFav}
                           onClick={() => toggleFavorite(item.title)}
                         >
-                          {isFav ? '★' : '☆'}
+                          <Icon name="star" size={16} filled={isFav} />
                         </button>
                       </li>
                     );
                   })}
                 </ul>
-                {!onlyFavorites && (
-                  <div className="tv-pagination">
-                    {active.forms
-                      .filter((f) => f.submit === '下一页' || f.submit === '上一页')
-                      .map((f) => (
-                        <Button key={f.submit} disabled={!!busy} onClick={() => choose(f)}>
-                          {f.title || f.submit}
-                        </Button>
-                      ))}
-                  </div>
-                )}
-              </section>
-            )}
-          </aside>
-        </div>
+              )}
+              {!onlyFavorites && (
+                <div className="tv-pagination">
+                  {active.forms
+                    .filter((f) => f.submit === '下一页' || f.submit === '上一页')
+                    .map((f) => (
+                      <Button key={f.submit} disabled={!!busy} onClick={() => choose(f)}>
+                        {f.title || f.submit}
+                      </Button>
+                    ))}
+                </div>
+              )}
+            </section>
+          )}
+        </section>
       )}
       {source && mode === 'vod' && !episodes && vodHistory.length > 0 && (
         <section className="tv-history-strip" aria-label="继续观看">

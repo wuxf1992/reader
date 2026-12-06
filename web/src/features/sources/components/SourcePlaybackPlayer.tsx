@@ -36,17 +36,17 @@ export function SourcePlaybackPlayer({
         setAudioError('无法直连音频源，请换线路或打开源地址。'),
       );
   }, [audio, url, playback.kind]);
-  return (
-    <section className="sources-card source-player-card">
-      <div className="source-playback-head">
-        <h2>{playback.title}</h2>
-        {onClose && (
-          <button type="button" onClick={onClose}>
-            关闭
-          </button>
-        )}
-      </div>
-      {audio && url ? (
+  if (audio && url) {
+    return (
+      <section className="sources-card source-player-card">
+        <div className="source-playback-head">
+          <h2>{playback.title}</h2>
+          {onClose && (
+            <button type="button" onClick={onClose}>
+              关闭
+            </button>
+          )}
+        </div>
         <audio
           ref={element}
           className={compactAudio ? 'source-bridge-audio' : 'source-audio'}
@@ -56,17 +56,39 @@ export function SourcePlaybackPlayer({
           controls
           onError={() => setAudioError('无法直连音频源，请换线路或打开源地址。')}
         />
-      ) : target ? (
+        {audioError && <p role="alert">{audioError}</p>}
+      </section>
+    );
+  }
+  return (
+    <section className="source-handoff-bar" aria-label={playback.title}>
+      {target ? (
         <>
-          <p role="status">正在打开{liveMode || playback.mode === 'live' ? '直播' : '点播'}播放器…</p>
-          <a className="button primary" href={target}>
-            进入播放器
-          </a>
+          <div className="source-handoff-meta">
+            <strong>{playback.title}</strong>
+            <span role="status">正在打开{liveMode || playback.mode === 'live' ? '直播' : '点播'}播放器…</span>
+          </div>
+          <div className="source-handoff-actions">
+            <a className="button primary" href={target}>
+              进入播放
+            </a>
+            {onClose && (
+              <button type="button" className="button" onClick={onClose}>
+                关闭
+              </button>
+            )}
+          </div>
         </>
       ) : (
-        <p role="alert">当前未配置 HTTP 播放入口，请更新 Reader 后重试。</p>
+        <>
+          <p role="alert">当前未配置 HTTP 播放入口，请更新 Reader 后重试。</p>
+          {onClose && (
+            <button type="button" className="button" onClick={onClose}>
+              关闭
+            </button>
+          )}
+        </>
       )}
-      {audioError && <p role="alert">{audioError}</p>}
     </section>
   );
 }
