@@ -254,12 +254,22 @@ try {
         });
     const config = await bounds('.sources-body');
     const card = await bounds('.sources-body .sources-card');
+    // The gutter is the body's own inline padding (a spacing token), read rather than
+    // restated so a token change does not turn this into a check of the old value.
+    const gutter = await page
+      .locator('.sources-body')
+      .first()
+      .evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
     assert.ok(
-      Math.abs(card.left - config.left - 14.4) < 1 && Math.abs(card.width - config.width + 28.8) < 1,
-      'nested plugin cards align with the content gutter',
+      gutter > 0 &&
+        Math.abs(card.left - config.left - gutter) < 1 &&
+        Math.abs(card.width - config.width + 2 * gutter) < 1,
+      'nested plugin cards align with the content gutter ' + JSON.stringify({ config, card, gutter }),
     );
+    // 书库 is the local library in 发现 now (docs/ui.md §3.4.1); its old address lands there.
     await page.goto(base + '/#/library');
-    await page.locator('.sources-body').waitFor();
+    await page.waitForURL('**/#/sources?tab=explore&source=local');
+    await page.locator('.sources-hub .sources-body').waitFor();
     assert.deepEqual(
       await bounds('.sources-body'),
       config,

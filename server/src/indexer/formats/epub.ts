@@ -60,6 +60,8 @@ import { parseNavigation } from './navigation.ts';
  * media types for every chapter.
  */
 export const CHAPTER_WINDOW = 40;
+/** How far a window may stretch to keep a chapter that spans several files whole. */
+const MAX_CHAPTER_WINDOW = CHAPTER_WINDOW * 4;
 
 /**
  * Cap on one chapter document.
@@ -146,27 +148,28 @@ export const epubHandler = registerFileHandler({
    * The spine, described as windows of chapters.
    *
    * `?group=N` on the items endpoint is not just a comic-volume thing: for a
-   * reflowable book it means "chapters N*40 .. N*40+39". That is what lets the
-   * client open a 1200-chapter omnibus without a 400KB manifest, and it is why
-   * the chapter count of a window is a constant rather than a per-book choice —
-   * a client that knows the window size can jump straight to the chapter holding
-   * a saved position.
+   * reflowable book it means "about forty spine files from the N-th window on".
+   * That is what lets the client open a 1200-chapter omnibus without a 400KB
+   * manifest. A window ends at a chapter boundary rather than at exactly forty
+   * (see `buildGroups`), so a client locates a spine index through the groups'
+   * own `offset`/`count`, never by dividing by the window size.
    */
   async manifest(ctx: HandlerContext): Promise<Manifest> {
     const archive = await ZipArchive.open(ctx.absPath);
     const pkg = await readPackage(archive);
     const spines = pkg.spine;
     const total = spines.length;
-    const titles = pkg.titles;
+    const chapters = chapterTitles(spines, pkg.titles);
 
     return {
       kind: 'reflowable',
       total,
-      groups: buildGroups(spines, titles),
+      groups: buildGroups(chapters),
       items: spines.map((item, index) => ({
         id: item.path,
         seq: index,
-        title: titles.get(item.path) ?? `第 ${index + 1} 章`,
+        title: chapters[index]!.title,
+        ...(chapters[index]!.continues ? { continues: true } : {}),
         kind: 'chapter' as const,
         mediaType: 'application/xhtml+xml',
         // Path-addressed, never index-addressed: see the module comment.
@@ -325,26 +328,103 @@ export async function inlineStylesheets(
     if (!href || /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(href)) continue;
     const cssPath = posix.normalize(baseDir === '.' ? splitFragment(href)[0] : `${baseDir}/${splitFragment(href)[0]}`);
     if (!archive.exists(cssPath) || archive.size(cssPath) > MAX_STYLESHEET_BYTES) continue;
-    let css: string;
-    try {
-      css = await archive.read(cssPath);
-    } catch {
-      continue;
-    }
-    const cssDir = posix.dirname(cssPath);
-    const resolved = css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (whole: string, quote: string, value: string) => {
-      const trimmed = value.trim();
-      if (/^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(trimmed)) return whole;
-      const [target, fragment] = splitFragment(trimmed);
-      const full = posix.normalize(cssDir === '.' ? target : `${cssDir}/${target}`);
-      return archive.exists(full) ? `url(${quote}${archive.assetUrl(full, fragment)}${quote})` : whole;
-    });
+    const resolved = await resolveStylesheet(cssPath, archive, [], { bytes: 0 });
+    if (resolved === null) continue;
     replacements.set(
       tag,
       `<style data-href="${escapeAttribute(cssPath)}">${resolved.replace(/<\/style/gi, '<\\/style')}</style>`,
     );
   }
   return replacements.size ? xhtml.replace(/<link\b[^>]*>/gi, (tag) => replacements.get(tag) ?? tag) : xhtml;
+}
+
+/** `@import` nesting deeper than this is not followed (real books use one or two levels). */
+const MAX_IMPORT_DEPTH = 8;
+
+/** A relative reference that resolves inside the archive, or null for schemes, fragments and `//host`. */
+function cssTarget(dir: string, value: string): [string, string] | null {
+  const trimmed = value.trim();
+  if (!trimmed || /^(?:[a-z][a-z0-9+.-]*:|#|\/\/)/i.test(trimmed)) return null;
+  const [target, fragment] = splitFragment(trimmed);
+  if (!target) return null;
+  return [posix.normalize(dir === '.' ? target : `${dir}/${target}`), fragment];
+}
+
+/**
+ * One stylesheet with its `url()`s made absolute and its `@import`s inlined in place.
+ *
+ * An imported stylesheet has to be inlined, not linked: inside the chapter's `<style>`
+ * a relative `@import "reset.css"` resolves against the *page*, so the browser asks the
+ * site root for it and gets the app's HTML back (#747). Each imported file resolves its
+ * own references from its own folder. A media list on the import becomes an `@media`
+ * block around the inlined text; any other condition (`layer`, `supports()`) cannot be
+ * expressed that way, so that import stays an import, pointed at the asset URL.
+ * Returns null when the stylesheet cannot be read.
+ */
+async function resolveStylesheet(
+  cssPath: string,
+  archive: {
+    exists(path: string): boolean;
+    size(path: string): number;
+    read(path: string): Promise<string>;
+    assetUrl(path: string, fragment: string): string;
+  },
+  chain: readonly string[],
+  budget: { bytes: number },
+): Promise<string | null> {
+  let css: string;
+  try {
+    css = await archive.read(cssPath);
+  } catch {
+    return null;
+  }
+  budget.bytes += css.length;
+  const dir = posix.dirname(cssPath);
+  const imports: string[] = [];
+  // Imports are taken out first so the url() pass below cannot touch them (or the
+  // already-resolved text an import is replaced by).
+  const withoutImports = css
+    .replace(/^\uFEFF/, '')
+    .replace(/@charset\s+(['"])[^'"]*\1\s*;/gi, '')
+    .replace(/@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)\s*([^;]*);/gi, (whole: string) => {
+      imports.push(whole);
+      return `\u0000import${imports.length - 1}\u0000`;
+    });
+  let resolved = withoutImports.replace(
+    /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi,
+    (whole: string, quote: string, value: string) => {
+      const target = cssTarget(dir, value);
+      return target && archive.exists(target[0])
+        ? `url(${quote}${archive.assetUrl(target[0], target[1])}${quote})`
+        : whole;
+    },
+  );
+  for (const [index, rule] of imports.entries()) {
+    const match = /@import\s+(?:url\(\s*(['"]?)([^'")]+)\1\s*\)|(['"])([^'"]+)\3)\s*([^;]*);/i.exec(rule)!;
+    const value = match[2] ?? match[4] ?? '';
+    const condition = (match[5] ?? '').trim();
+    const target = cssTarget(dir, value);
+    let replacement = target ? '' : rule;
+    if (target && archive.exists(target[0])) {
+      const path = target[0];
+      const plainMedia = !/\b(?:layer|supports)\b/i.test(condition);
+      const inline =
+        plainMedia &&
+        !chain.includes(path) &&
+        path !== cssPath &&
+        chain.length < MAX_IMPORT_DEPTH &&
+        budget.bytes + archive.size(path) <= MAX_STYLESHEET_BYTES
+          ? await resolveStylesheet(path, archive, [...chain, cssPath], budget)
+          : null;
+      if (inline !== null) replacement = condition ? `@media ${condition} {\n${inline}\n}` : inline;
+      else if (!chain.includes(path) && path !== cssPath)
+        replacement = `@import url("${archive.assetUrl(path, '')}")${condition ? ` ${condition}` : ''};`;
+    }
+    // A relative import that cannot be resolved is dropped: left in place it would be
+    // fetched from the site root and come back as HTML.
+    resolved = resolved.replace(`\u0000import${index}\u0000`, () => replacement);
+  }
+  return resolved;
 }
 
 /**
@@ -544,20 +624,53 @@ async function readPackageWith(archive: ZipArchive, withTitles: boolean): Promis
   return { spine, titles, toc };
 }
 
+interface ChapterTitle {
+  title: string;
+  /** No title of its own: the file carries on the chapter before it. */
+  continues: boolean;
+}
+
 /**
- * Groups of at most `CHAPTER_WINDOW` spine entries.
+ * The chapter title of every spine file.
+ *
+ * A table of contents names the first file of each chapter only; the files after
+ * it — an illustration on a page of its own, the rest of the text — belong to that
+ * chapter, so they take its title rather than a made-up 「第 N 章」 that makes the
+ * reader's chapter name jump on every file (#750). Files before the first named one
+ * (a cover, a title page) continue nothing and keep the positional fallback.
+ */
+function chapterTitles(spine: SpineItem[], titles: Map<string, string>): ChapterTitle[] {
+  let current: string | undefined;
+  return spine.map((item, index) => {
+    const own = titles.get(item.path);
+    if (own !== undefined) current = own;
+    if (current === undefined) return { title: `第 ${index + 1} 章`, continues: false };
+    return { title: current, continues: own === undefined };
+  });
+}
+
+/**
+ * Windows of about `CHAPTER_WINDOW` spine entries, each ending at a chapter boundary.
  *
  * Encoding `offset` in the group matters: a client that fetched one window must
  * be able to tell where it belongs in the whole book. Deriving it by summing the
  * previous `count`s works only if the client has every group, which is exactly
  * what windowed loading avoids.
+ *
+ * A window is stretched past forty until the next file that starts a chapter, so
+ * a chapter spanning several files (#750) is never split between two windows: the
+ * reader counts a chapter's pages and scrubs across its files only within the
+ * window it has loaded. The stretch is capped, so a book whose contents name one
+ * entry for everything still loads in bounded windows.
  */
-function buildGroups(spine: SpineItem[], titles: Map<string, string>): Manifest['groups'] {
-  if (spine.length === 0) return [];
+function buildGroups(chapters: ChapterTitle[]): Manifest['groups'] {
+  if (chapters.length === 0) return [];
   const groups: Manifest['groups'] = [];
-  for (let offset = 0; offset < spine.length; offset += CHAPTER_WINDOW) {
-    const count = Math.min(CHAPTER_WINDOW, spine.length - offset);
-    const label = (index: number): string => titles.get(spine[index]!.path) ?? `第 ${index + 1} 章`;
+  for (let offset = 0, count = 0; offset < chapters.length; offset += count) {
+    let end = Math.min(offset + CHAPTER_WINDOW, chapters.length);
+    while (end < chapters.length && chapters[end]!.continues && end - offset < MAX_CHAPTER_WINDOW) end++;
+    count = end - offset;
+    const label = (index: number): string => chapters[index]!.title;
     groups.push({
       id: `spine:${offset}`,
       seq: groups.length,

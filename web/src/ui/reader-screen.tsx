@@ -37,14 +37,16 @@ import type { ContentItem, TocEntry } from '../api/types.ts';
 
 /** The directory of a chapter book, straight from its items: volumes and notes included. */
 const tocOf = (items: ContentItem[]): ChromeTocEntry[] =>
-  items.map((item) => ({
-    id: item.href,
-    label: item.title,
-    depth: 0,
-    spine: item.seq,
-    ...(item.volume ? { volume: item.volume } : {}),
-    ...(item.note ? { note: item.note } : {}),
-  }));
+  items
+    .filter((item) => !item.continues)
+    .map((item) => ({
+      id: item.href,
+      label: item.title,
+      depth: 0,
+      spine: item.seq,
+      ...(item.volume ? { volume: item.volume } : {}),
+      ...(item.note ? { note: item.note } : {}),
+    }));
 import type { NativePageHost } from './native-page.ts';
 import { TtsEngine, type TtsSnapshot } from '../render/tts.ts';
 import type { SpokenChunk } from '../render/tts-text.ts';
@@ -63,7 +65,7 @@ import { ReaderChrome, type ChromeState, type ChromeTocEntry } from './reader-ch
 import { OFFLINE_FILE, PublicationCache, publicationScope } from '../store/publications.ts';
 import { withOfflineTimeout, type OfflineReadBudget } from '../core/offline-timeout.ts';
 import { ReadingTools, type SearchSection } from './reading-tools.tsx';
-import { decodeAnchor, encodeAnchor, searchableText, type TextAnchor } from './text-anchor.ts';
+import { decodeAnchor, encodeAnchor, searchableReading, type ReadingMap, type TextAnchor } from './text-anchor.ts';
 import { AnnotationPopover, type AnnotationTarget } from './annotation-popover.tsx';
 import { newId } from '../core/id.ts';
 import { isTextOnlyMarkup, textToChapterHtml } from '../formats/segments.ts';
@@ -282,7 +284,7 @@ export class ReaderScreen {
   /** Whether the server offers the AI 选区助手; unknown and old servers are "no". */
   private assistAvailable = false;
   /** The passage the AI sheet is open on. */
-  private assist: { anchor: TextAnchor; context: string } | null = null;
+  private assist: { anchor: TextAnchor; quote: string; context: string } | null = null;
   /** Whether the spoiler-free AI companion sheet is open. */
   private companionOpen = false;
   /** Cached spoiler-free glossary entries for inline underlines in the open chapter. */
@@ -485,7 +487,7 @@ export class ReaderScreen {
               {this.assist && (
                 <AiAssistSheet
                   key={encodeAnchor(this.assist.anchor)}
-                  quote={this.assist.anchor.quote}
+                  quote={this.assist.quote}
                   ask={(action, question) => this.askAi(action, question)}
                   keep={(comment) => this.keepAnswer(comment)}
                   onClose={() => {
@@ -560,6 +562,7 @@ export class ReaderScreen {
                   manifest={this.manifest}
                   selection={this.toolsSelection}
                   currentChapter={this.chrome.chapterIndex}
+                  readingQuote={(anchor) => this.readingQuote(anchor)}
                   locator={this.view?.position()?.locator ?? ''}
                   chapterTitle={this.view?.position()?.chapterTitle ?? ''}
                   returnLocator={this.toolsReturn}
@@ -747,8 +750,10 @@ export class ReaderScreen {
   private openAssist(): void {
     const anchor = this.annotation?.anchor;
     if (!anchor) return;
+    // Ruby annotations (<rt>) stay out of what the model sees: 漢字<rt>かんじ</rt> is 漢字.
+    const quote = this.readingQuote(anchor);
     const context = this.view?.passageAround(anchor) || `${anchor.prefix}${anchor.quote}${anchor.suffix}`;
-    this.assist = { anchor, context };
+    this.assist = { anchor, quote, context };
     this.annotation = null;
     this.patch({});
   }
@@ -757,11 +762,11 @@ export class ReaderScreen {
     const book = this.book,
       assist = this.assist;
     if (!book || !assist) throw new Error('阅读器已关闭');
-    const { anchor, context } = assist;
+    const { quote, context } = assist;
     const result = await this.options.api.aiAssist(book.id, {
       action,
-      text: anchor.quote,
-      ...(context !== anchor.quote ? { context } : {}),
+      text: quote,
+      ...(context !== quote ? { context } : {}),
       ...(question ? { question } : {}),
       ...(this.chrome.chapterIndex > 0 ? { sectionIndex: this.chrome.chapterIndex - 1 } : {}),
     });
@@ -780,7 +785,7 @@ export class ReaderScreen {
         bookId: book.id,
         type: 'note',
         locator: encodeAnchor(assist.anchor),
-        text: assist.anchor.quote,
+        text: assist.quote,
         comment,
         color: '#ffd54f',
         ...(chapterTitle !== undefined ? { chapterTitle } : {}),
@@ -1099,14 +1104,17 @@ export class ReaderScreen {
       }
     }
     if (toc.length === 0) {
-      toc = (content.items ?? []).map((item) => ({
-        href: item.href,
-        title: item.title,
-        level: 0,
-        spine: item.seq,
-        ...(item.volume ? { volume: item.volume } : {}),
-        ...(item.note ? { note: item.note } : {}),
-      }));
+      // A file that only continues the chapter before it is not a contents entry.
+      toc = (content.items ?? [])
+        .filter((item) => !item.continues)
+        .map((item) => ({
+          href: item.href,
+          title: item.title,
+          level: 0,
+          spine: item.seq,
+          ...(item.volume ? { volume: item.volume } : {}),
+          ...(item.note ? { note: item.note } : {}),
+        }));
     }
     if (token !== this.loadingToken) return null;
 
@@ -1417,7 +1425,8 @@ export class ReaderScreen {
         bookId: this.book.id,
         type,
         locator: encodeAnchor(anchor),
-        text: anchor.quote,
+        // The quote as read (no ruby annotations); the locator keeps full-text offsets.
+        text: this.readingQuote(anchor),
         comment,
         color,
         ...(chapterTitle !== undefined ? { chapterTitle } : {}),
@@ -1435,10 +1444,13 @@ export class ReaderScreen {
     this.paintNotes();
   }
 
-  private searchText(html: string, sectionId: string): string {
+  private readingQuote(anchor: TextAnchor): string {
+    return this.view?.readingQuote(anchor) || anchor.quote;
+  }
+  private searchText(html: string, sectionId: string): ReadingMap {
     const root = new DOMParser().parseFromString(html, 'text/html').body;
     applyCorrections(root, sectionId, this.overrides);
-    return searchableText(root.innerHTML);
+    return searchableReading(root.innerHTML);
   }
   private async *searchSections(signal: AbortSignal): AsyncGenerator<SearchSection> {
     const doc = this.doc,
@@ -2945,6 +2957,8 @@ export class ReaderScreen {
       pageInChapter: position.pageInChapter,
       chapterPages: position.chapterPages,
       chapterIndex: position.chapterPosition + 1,
+      chapterStart: position.chapterStart + 1,
+      chapterEnd: position.chapterEnd + 1,
       // Only overwrite the label when the position carries one: a chapter with no
       // title would otherwise blank the footer on every position update.
       ...(title ? { chapterLabel: title } : {}),
@@ -3378,7 +3392,12 @@ export class ReaderScreen {
     // reader at the last chapter of a window would be told "已经是最后一章" while
     // eighty chapters remained. The window's length is a transport detail and
     // has no business deciding where the book ends.
-    const target = view.currentChapterPosition + delta;
+    //
+    // A chapter is the run of files the contents count as one (#750): stepping is
+    // from the run's ends, so 下一章 from its first file is the next contents entry,
+    // not the picture page that continues this chapter.
+    const range = view.chapterRange();
+    const target = delta > 0 ? range.end + 1 : range.start - 1;
     if (target < 0) {
       this.flashStatus('已经是第一章', 1800);
       return;
@@ -3387,11 +3406,23 @@ export class ReaderScreen {
       this.flashStatus('已经是最后一章', 1800);
       return;
     }
-    // A chapter inside the loaded window is the only case this can resolve on
-    // its own; one past the window's end has to fetch, and that is exactly what
-    // `goToSection` does — window included, because a chapter at the boundary is
-    // in the next window on one side and this one on the other.
+    if (delta > 0) {
+      // The file after a chapter's last starts the next one, in this window or —
+      // windows end between chapters — at the start of the next.
+      await this.goToSection(target);
+      return;
+    }
+    // Back: `target` is the *last* file of the previous chapter, which has to be
+    // walked back to its first. Inside the window that is arithmetic; outside it,
+    // the previous window is loaded first, and it holds the whole chapter.
+    const local = target - view.windowOffset;
+    if (local >= 0 && local < view.sectionCount) {
+      await this.goToSection(view.chapterRange(local).start);
+      return;
+    }
     await this.goToSection(target);
+    const start = this.view?.chapterRange().start;
+    if (start !== undefined && start !== this.view?.currentChapterPosition) await this.goToSection(start);
   }
 
   /**

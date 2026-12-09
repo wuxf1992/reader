@@ -10,7 +10,14 @@ import type { SyncEngine } from '../core/sync.ts';
 import { PublicationCache } from '../store/publications.ts';
 import type { OfflineDownloads } from '../core/offline-downloads.ts';
 import { downloadsByChapter, type OfflineDownload, type DownloadState } from '../core/offline-download.ts';
-import { decodeAnchor, encodeAnchor, findText, type SearchHit, type TextAnchor } from './text-anchor.ts';
+import {
+  decodeAnchor,
+  encodeAnchor,
+  findText,
+  type ReadingMap,
+  type SearchHit,
+  type TextAnchor,
+} from './text-anchor.ts';
 import { ApiError } from '../api/errors.ts';
 import type { AppSettings } from '../store/settings.ts';
 import { newId } from '../core/id.ts';
@@ -19,7 +26,8 @@ import { FloatingNotice } from './floating-notice.tsx';
 export interface SearchSection {
   id: string;
   title: string;
-  text: string;
+  /** Plain text (a PDF page), or chapter text matched without its ruby annotations. */
+  text: string | ReadingMap;
 }
 export interface ReadingToolsProps {
   api: ReaderApi;
@@ -28,6 +36,8 @@ export interface ReadingToolsProps {
   sync: SyncEngine;
   manifest: Manifest;
   selection: TextAnchor | null;
+  /** The selected text as read, without ruby annotations; a new note stores it instead of the raw quote. */
+  readingQuote?(anchor: TextAnchor): string;
   locator: string;
   returnLocator: string;
   currentChapter: number;
@@ -268,7 +278,7 @@ export function ReadingTools(props: ReadingToolsProps) {
             bookId,
             type: bookmark ? 'bookmark' : comment.trim() ? 'note' : 'highlight',
             locator: bookmark ? props.locator : encodeAnchor(selected!),
-            text: bookmark ? props.manifest.book.title : selected!.quote,
+            text: bookmark ? props.manifest.book.title : (props.readingQuote?.(selected!) ?? selected!.quote),
             comment: bookmark ? '' : comment,
             color: bookmark ? '' : color,
             ...(props.chapterTitle ? { chapterTitle: props.chapterTitle } : {}),
