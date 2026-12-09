@@ -264,7 +264,7 @@ function writeDiskCache(dir: string | undefined, url: string, payload: DiskLiveC
   try {
     mkdirSync(dir, { recursive: true });
     const file = join(dir, 'live-' + createHash('sha256').update(url).digest('hex').slice(0, 24) + '.json');
-    const tmp = file + '.tmp';
+    const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
     writeFileSync(tmp, JSON.stringify(payload));
     renameSync(tmp, file);
   } catch {}
@@ -276,6 +276,7 @@ export function createLiveTv(
   cacheDir = process.env.DATA_DIR ? join(process.env.DATA_DIR, 'tv-cache') : undefined,
 ) {
   const cache = new Map<string, LiveCacheEntry>();
+  const inflight = new Map<string, Promise<LiveCacheEntry>>();
 
   async function fetchLiveSource(
     source: { url: string; ua?: string },
@@ -339,7 +340,7 @@ export function createLiveTv(
     const action = typeof mode === 'boolean' ? (mode ? 'live-play' : 'live') : mode;
     const config = ctx.instance.config as { liveUrl?: string } | null;
     const defaults = [...lists, ...((await imported?.(ctx)) ?? [])];
-    const prefs = await readPrefs(ctx);
+    let prefs = await readPrefs(ctx);
     let prefsDirty = false;
     let overrideSourceId: string | undefined;
 
@@ -370,6 +371,8 @@ export function createLiveTv(
         const validated = publicHttpUrl(rawUrl).href;
         // Validate the remote list up front so broken/non-M3U URLs never pollute saved sources.
         await fetchLiveSource({ url: validated }, undefined, ctx.signal, true);
+        // Re-read after the network fetch so concurrent favorites/demotes are not overwritten.
+        prefs = await readPrefs(ctx);
         const editId =
           typeof values.sourceId === 'string' && /^custom-[a-z0-9_-]{1,32}$/.test(values.sourceId)
             ? values.sourceId
@@ -396,7 +399,10 @@ export function createLiveTv(
           prefsDirty = true;
         }
       }
-      if (prefsDirty) await writePrefs(ctx, prefs);
+      if (prefsDirty) {
+        await writePrefs(ctx, prefs);
+        prefsDirty = false;
+      }
     }
 
     const sources = [
@@ -420,7 +426,16 @@ export function createLiveTv(
     if (entry && !cache.has(source.url)) cache.set(source.url, entry);
     const forceRefresh = values.refresh === true;
     if (!entry || forceRefresh) {
-      entry = await fetchLiveSource(source, entry, ctx.signal, forceRefresh);
+      const pending = !forceRefresh ? inflight.get(source.url) : undefined;
+      if (pending) {
+        entry = await pending;
+      } else {
+        const req = fetchLiveSource(source, entry, ctx.signal, forceRefresh).finally(() => {
+          if (inflight.get(source.url) === req) inflight.delete(source.url);
+        });
+        inflight.set(source.url, req);
+        entry = await req;
+      }
     } else if (entry.expires <= Date.now() && !entry.refreshing) {
       // Serve stale cache immediately and refresh silently in the background.
       const current = entry;

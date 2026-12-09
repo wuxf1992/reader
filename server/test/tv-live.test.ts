@@ -364,3 +364,54 @@ test('custom live sources can be created, edited, force-refreshed, and deleted v
   assert.equal(prefs3.customSources.length, 0);
   assert.equal(prefs3.source, 'iptv');
 });
+
+test('live-pref writes prefs once per call and preserves concurrent favorites during save-source fetch', async () => {
+  const store = new Map<string, string>();
+  let writes = 0;
+  const userCtx: SourceContext = {
+    ...ctx,
+    storage: {
+      get: async (k) => store.get(k),
+      set: async (k, v) => {
+        writes++;
+        store.set(k, v);
+      },
+      delete: async (k) => void store.delete(k),
+    },
+  };
+  let releaseFetch!: () => void;
+  const fetchGate = new Promise<void>((resolve) => {
+    releaseFetch = resolve;
+  });
+  let firstCall = true;
+  const live = createLiveTv(async (url) => {
+    if (firstCall && url.href.includes('slow.example.test')) {
+      firstCall = false;
+      await fetchGate;
+    }
+    return {
+      url,
+      response: message('央视,#genre#\nCCTV1,https://cdn.example.test/cctv1.m3u8\n'),
+    };
+  });
+
+  // Prime default source cache so concurrent favorite does not block on network.
+  await live(userCtx, {}, 'live');
+  const writesBefore = writes;
+
+  const saving = live(
+    userCtx,
+    { op: 'save-source', name: '慢源', url: 'https://slow.example.test/live.txt' },
+    'live-pref',
+  );
+  // While save-source is awaiting the remote URL, user toggles a favorite.
+  await live(userCtx, { op: 'favorite', title: 'CCTV1' }, 'live-pref');
+  assert.equal(writes - writesBefore, 1);
+
+  releaseFetch();
+  const saved = extensionPage(await saving);
+  const prefs = JSON.parse(saved.outputs!.find((o) => o.title === '直播偏好')!.text);
+  assert.deepEqual(prefs.favorites, ['CCTV1']);
+  assert.equal(prefs.customSources.length, 1);
+  assert.equal(writes - writesBefore, 2);
+});

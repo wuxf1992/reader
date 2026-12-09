@@ -134,6 +134,7 @@ export function createTvCatalog(
   cacheDir = process.env.DATA_DIR ? join(process.env.DATA_DIR, 'tv-cache') : undefined,
 ) {
   const cached = new Map<string, { expires: number; value: TvCatalog; refreshing?: Promise<void> }>();
+  const inflight = new Map<string, Promise<TvCatalog>>();
   function readDisk(key: string): { expires: number; value: TvCatalog; refreshing?: Promise<void> } | undefined {
     if (!cacheDir) return undefined;
     try {
@@ -150,7 +151,7 @@ export function createTvCatalog(
     try {
       mkdirSync(cacheDir, { recursive: true });
       const file = join(cacheDir, 'catalog-' + digest(key) + '.json');
-      const tmp = file + '.tmp';
+      const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
       writeFileSync(tmp, JSON.stringify({ savedAt: Date.now(), value }));
       renameSync(tmp, file);
     } catch {}
@@ -346,10 +347,19 @@ export function createTvCatalog(
       }
       return hit.value;
     }
-    const catalog = await buildCatalog(urls, signal);
-    if (cached.size >= 4) cached.delete(cached.keys().next().value!);
-    cached.set(key, { expires: Date.now() + CATALOG_TTL_MS, value: catalog });
-    writeDisk(key, catalog);
-    return catalog;
+    const pending = inflight.get(key);
+    if (pending) return pending;
+    const req = buildCatalog(urls, signal)
+      .then((catalog) => {
+        if (cached.size >= 4) cached.delete(cached.keys().next().value!);
+        cached.set(key, { expires: Date.now() + CATALOG_TTL_MS, value: catalog });
+        writeDisk(key, catalog);
+        return catalog;
+      })
+      .finally(() => {
+        if (inflight.get(key) === req) inflight.delete(key);
+      });
+    inflight.set(key, req);
+    return req;
   };
 }

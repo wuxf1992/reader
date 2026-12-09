@@ -159,3 +159,24 @@ test('live prefetch does not bump session generation or supersede concurrent use
   );
   assert.equal(updated.playback.title, 'CCTV2');
 });
+
+test('tv playback ticket allows playback live-pref ops but blocks custom source management', () => {
+  const playback = new SourcePlayback();
+  const page = { title: 'TV 直播', forms: [] };
+  const plan = playback.create(
+    owner,
+    { title: 'CCTV1', url: 'https://cdn.example/1.m3u8', kind: 'hls' },
+    { pageId: 'tv', tv: true, page, action: 'live-play', values: { channel: 'a' } },
+  );
+  const args = parts(plan.path);
+  assert.ok(playback.action(...args, () => true, 'live-pref', { op: 'favorite', title: 'CCTV1' }));
+  assert.ok(playback.action(...args, () => true, 'live-pref', { op: 'demote', channel: 'a' }));
+  assert.throws(
+    () => playback.action(...args, () => true, 'live-pref', { op: 'save-source', name: 'x', url: 'https://a.test/1.m3u' }),
+    { code: 'SOURCE_PLAYBACK_SCOPE' },
+  );
+  assert.throws(
+    () => playback.action(...args, () => true, 'live-pref', { op: 'delete-source', sourceId: 'custom-1234' }),
+    { code: 'SOURCE_PLAYBACK_SCOPE' },
+  );
+});

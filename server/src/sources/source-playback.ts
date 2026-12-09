@@ -12,6 +12,7 @@ export interface PlaybackContext {
   values: Record<string, unknown>;
 }
 const videoActions = new Set(['live', 'live-play', 'live-pref', 'episodes', 'play', 'search', 'discover', 'search-page']);
+const playbackLivePrefOps = new Set(['favorite', 'prefer', 'demote', 'undemote']);
 export function playbackPage(page: ExtensionPage, tv = false) {
   const forms = (list?: ExtensionForm[]) =>
     list?.filter(
@@ -183,6 +184,8 @@ export class SourcePlayback {
     const session = this.sessions.get(id)!;
     if (!session.context || !videoActions.has(action))
       throw badRequest('此播放授权不支持该操作', 'SOURCE_PLAYBACK_SCOPE');
+    if (action === 'live-pref' && !playbackLivePrefOps.has(String(values.op ?? '')))
+      throw badRequest('此播放授权不支持该管理操作', 'SOURCE_PLAYBACK_SCOPE');
     if (!session.context.tv) {
       const page = playbackPage(session.context.page);
       const forms = [
