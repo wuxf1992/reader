@@ -647,3 +647,12 @@ React 全流程浏览器回归已通过，40 张手机 / 桌面截图，无页�
 - 点选频道后保持选台浮窗展开方便连续切台，仅在点击视频空白处、关钮或 `Esc` 时收起；竖屏改为横向滑动分组条 + 整宽单列列表，搜索收进顶栏图标按需展开。
 - 线路即使只有 1 条也始终显示（`线路 1/1`），分辨率即使只有 1 个也始终展示（顶栏标签 + 设置浮窗）；画面比例精简为适应/铺满/拉伸三档，仅在支持系统全屏的设备上显示全屏按钮。
 - 完成 `ponytail-review` 审查与修复（消除顶栏分辨率重复展示、`Esc` 优先退出行内搜索、补齐空源外链保护及触控目标尺寸）；前端 8 套 44 项测试（含设计令牌、CSS 类名、图标）、类型检查、生产构建及 Chromium 390×844 / 844×390 / 1280×800 实拍验收通过。
+
+## 同步与发布记录：2026-12-09（上游 855005d）
+
+- 状态：已完成合并、`ponytail-review` 审查与正式上线（https://wuxf.top/reader/）。
+- 合并前 custom：`8ef08b41d043a02b787b2c34a350bfbe5b69d7bc`；回退标签：`custom-before-upstream-20261209`；发布标签：`custom-release-upstream-20261209`（指向合并提交 `e46c5f66832503573d91aa3c447ca0993f10f621`）。
+- 固定上游：`855005d16aec454455a4e93daf1db8ae7c021394`，相对上次基线 `188a654` 吸收 26 个提交（TXT 多编码检测、影音库删除/改路径、EPUB 跨文件章节 `#750` 与样式修复、Ruby 注音过滤及 FTS/AI 摘要版本校验）。`main` 已 fast-forward 至 `855005d`。
+- 8 处冲突解决与审查要点：`ai-companion.ts` 与 `library-fts.ts` 保留共享缓存仅基于原始正文（不混入个人 `ReadingOverrideService` 纠错）的安全契约，同时接入 `text_version = 1` 与 `readableText(htmlSearchSource(raw))` 去 Ruby 注音；`reader-chrome.tsx` 保留定制设置首页并在 `SettingsBody` 补齐 9 种 TXT 编码选项；`reader-view.ts` / `reader-screen.tsx` 保留定制行分页、`usesColumns` / `cancelDrag`、`currentChapter`，整合上游 `chapter-span` 跨文件跳转、`pageCache` 与 `readingQuote`。
+- 验证结果（Node 22.23.1）：`server` 类型检查、构建、674 项测试（667 通过、7 缺真实媒体跳过、0 失败）；`web` 类型检查、生产构建（含 `.env.production`）、182 文件 1778 项 Vitest + 23 项 Node 测试全部通过；`android/scripts/check-shell.sh` 通过。
+- 正式部署：衍生镜像 `reader-github:upstream-20261209-e46c5f6`（基于 `reader-github:tv-ux-sources-20261206-b7ea5a1` 替换 `/app/dist`），静态前端 `/opt/reader/web-upstream-20261209-e46c5f6`（保留旧哈希资源供在线 PWA 平滑升级），HTTP 独立播放页 `/opt/reader/device-player-0bf7ec7` 未变。停服冷备：`/opt/reader/backups/upstream-20261209-e46c5f6-20261209-152921Z`。容器健康检查 `healthy`，`/api/v1/health` 返回 `ok`，`index.html` 与 `sw.js` 的磁盘/本机 HTTP/公网 HTTPS SHA-256 完全一致。
