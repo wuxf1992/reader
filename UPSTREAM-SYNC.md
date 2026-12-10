@@ -656,3 +656,11 @@ React 全流程浏览器回归已通过，40 张手机 / 桌面截图，无页�
 - 8 处冲突解决与审查要点：`ai-companion.ts` 与 `library-fts.ts` 保留共享缓存仅基于原始正文（不混入个人 `ReadingOverrideService` 纠错）的安全契约，同时接入 `text_version = 1` 与 `readableText(htmlSearchSource(raw))` 去 Ruby 注音；`reader-chrome.tsx` 保留定制设置首页并在 `SettingsBody` 补齐 9 种 TXT 编码选项；`reader-view.ts` / `reader-screen.tsx` 保留定制行分页、`usesColumns` / `cancelDrag`、`currentChapter`，整合上游 `chapter-span` 跨文件跳转、`pageCache` 与 `readingQuote`。
 - 验证结果（Node 22.23.1）：`server` 类型检查、构建、674 项测试（667 通过、7 缺真实媒体跳过、0 失败）；`web` 类型检查、生产构建（含 `.env.production`）、182 文件 1778 项 Vitest + 23 项 Node 测试全部通过；`android/scripts/check-shell.sh` 通过。
 - 正式部署：衍生镜像 `reader-github:upstream-20261209-e46c5f6`（基于 `reader-github:tv-ux-sources-20261206-b7ea5a1` 替换 `/app/dist`），静态前端 `/opt/reader/web-upstream-20261209-e46c5f6`（保留旧哈希资源供在线 PWA 平滑升级），HTTP 独立播放页 `/opt/reader/device-player-0bf7ec7` 未变。停服冷备：`/opt/reader/backups/upstream-20261209-e46c5f6-20261209-152921Z`。容器健康检查 `healthy`，`/api/v1/health` 返回 `ok`，`index.html` 与 `sw.js` 的磁盘/本机 HTTP/公网 HTTPS SHA-256 完全一致。
+
+## 永久服务端回归清单（合并主线必查）
+
+每次合并 `upstream/main` 后，必须核对以下三项后端核心定制契约未被主线覆盖：
+
+1. **远程视频设备直连（`server/src/api/media.ts`）**：外部/远程视频强制走设备直连，不回退服务端流代理；旧 TV 转流入口持续返回 `410`。
+2. **共享全文索引与 AI 伴读原文隔离（`server/src/services/ai-companion.ts`、`server/src/services/library-fts.ts`）**：共享缓存只基于原始正文（`raw:` 键隔离，绝不混入个人 `ReadingOverrideService` 纠错），且保留 `text_version = 1` 校验。
+3. **新章节角标数据库列与向后兼容（`server/src/db/schema.ts`）**：保留 `chapter_subscriptions.pending_chapter_ids` 及平滑迁移，旧 `new_chapters` 累计列维持兼容。

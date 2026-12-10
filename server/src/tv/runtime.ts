@@ -23,6 +23,7 @@ export async function runTvRule(ctx: SourceContext, rule: TvRule, method: string
       await writeFile(join(state, 'local.json'), JSON.stringify(stored), { mode: 0o600 });
     worker = new Worker(new URL('./vendor/drpy-worker.cjs', import.meta.url), {
       workerData: { manifest: rule.manifest, state },
+      env: {},
       resourceLimits: { maxOldGenerationSizeMb: 96, stackSizeMb: 2 },
       stdout: true,
       stderr: true,

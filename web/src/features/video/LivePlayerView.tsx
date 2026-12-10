@@ -13,212 +13,33 @@ import {
   type Workspace,
 } from './player-client.ts';
 
-type VideoFit = 'contain' | 'cover' | 'fill';
-type LineStatus = 'connecting' | 'playing' | 'error';
-type NoticeTone = 'neutral' | 'success' | 'error';
-type LineProbe =
-  | { state: 'testing' }
-  | { state: 'ok'; ms: number; at: number }
-  | { state: 'dead'; status: number; at: number }
-  | { state: 'cors'; at: number }
-  | { state: 'timeout'; at: number }
-  | { state: 'mixed'; at: number };
-
-const FIT_KEY = 'reader.live.videoFit';
-const STATS_PIN_KEY = 'reader.live.alwaysShowStats';
-const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
-const FIT_ORDER: VideoFit[] = ['contain', 'cover', 'fill'];
-const FIT_SHORT: Record<VideoFit, string> = {
-  contain: '适应',
-  cover: '铺满',
-  fill: '拉伸',
-};
-const FIT_FULL: Record<VideoFit, string> = {
-  contain: '适应画面',
-  cover: '等比铺满',
-  fill: '全屏拉伸',
-};
-
-function haptic() {
-  try {
-    navigator.vibrate?.(8);
-  } catch {}
-}
-
-function readFit(): VideoFit {
-  try {
-    const v = localStorage.getItem(FIT_KEY);
-    if (v === 'contain' || v === 'cover' || v === 'fill') return v;
-  } catch {}
-  return 'contain';
-}
-
-function readStatsPin(): boolean {
-  try {
-    return localStorage.getItem(STATS_PIN_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-function extractResolutionHint(url: string): string {
-  if (!url) return '';
-  if (/(?:^|[^0-9])(?:4k|2160p?)(?:[^0-9]|$)/i.test(url)) return '4K';
-  if (/(?:^|[^0-9])1080p?(?:[^0-9]|$)/i.test(url)) return '1080p';
-  if (/(?:^|[^0-9])720p?(?:[^0-9]|$)/i.test(url)) return '720p';
-  if (/(?:^|[^0-9])576p?(?:[^0-9]|$)/i.test(url)) return '576p';
-  if (/(?:^|[^0-9])480p?(?:[^0-9]|$)/i.test(url)) return '480p';
-  if (/(?:hd|hq|fhd|uhd)(?:[^a-z]|$)/i.test(url)) return '高清';
-  return '';
-}
-
-function readLocalFavs(key: string): string[] {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) ?? '[]');
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function buildLiveHash(title: string, url: string, kind: 'hls' | 'file'): string {
-  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
-  params.set('url', url);
-  params.set('title', title.slice(0, 300));
-  params.set('kind', kind);
-  params.set('mode', 'live');
-  return '#' + params.toString();
-}
-
-function parseLineLabel(submit: string, idx: number): { name: string; meta: string; bad: boolean } {
-  const match = /^([^(]+?)(?:\s*\(([^)]+)\))?$/.exec(submit.trim());
-  const rawName = match?.[1]?.trim() || `线路 ${idx + 1}`;
-  const name = /^播放$/.test(rawName) ? `线路 ${idx + 1}` : rawName;
-  const rawMeta = match?.[2]?.trim() ?? '';
-  const bad = /标错/.test(submit);
-  const meta = rawMeta
-    .split('·')
-    .map((s) => s.trim())
-    .filter((s) => s && s !== '标错')
-    .join(' · ');
-  return { name, meta, bad };
-}
-
-function formatSpeed(bps: number | null): string {
-  if (bps === null || !Number.isFinite(bps) || bps < 0) return '';
-  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
-  if (bps >= 1024) return `${Math.round(bps / 1024)} KB/s`;
-  return `${Math.round(bps)} B/s`;
-}
-
-function formatResolution(w: number, h: number): string {
-  if (!w || !h) return '';
-  if (h >= 2100 || w >= 3800) return '4K';
-  if (h >= 1000) return '1080p';
-  if (h >= 700) return '720p';
-  if (h >= 540) return '576p';
-  if (h >= 460) return '480p';
-  return `${w}×${h}`;
-}
-
-function formatLatency(probe?: LineProbe): { text: string; tone: string } | null {
-  if (!probe) return null;
-  if (probe.state === 'testing') return { text: '测速中', tone: '' };
-  if (probe.state === 'mixed') return { text: 'HTTP 源', tone: '' };
-  if (probe.state === 'dead') return { text: `${probe.status} 不可用`, tone: 'is-slow' };
-  if (probe.state === 'cors') return { text: '跨域受限', tone: 'is-slow' };
-  if (probe.state === 'timeout') return { text: '超时', tone: 'is-slow' };
-  if (probe.ms >= 1000) return { text: `${(probe.ms / 1000).toFixed(1)}s`, tone: 'is-slow' };
-  return { text: `${probe.ms}ms`, tone: probe.ms < 320 ? 'is-fast' : 'is-mid' };
-}
-
-async function measureLineLatency(url: string, signal: AbortSignal): Promise<LineProbe> {
-  if (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.startsWith('http:')) {
-    return { state: 'mixed', at: Date.now() };
-  }
-  const abort = new AbortController();
-  let timedOut = false;
-  const onAbort = () => abort.abort();
-  signal.addEventListener('abort', onAbort, { once: true });
-  const timer = window.setTimeout(() => {
-    timedOut = true;
-    abort.abort();
-  }, 3000);
-  const started = performance.now();
-  try {
-    const res = await fetch(url, { mode: 'cors', cache: 'no-store', credentials: 'omit', signal: abort.signal });
-    const ms = Math.max(1, Math.round(performance.now() - started));
-    void res.body?.cancel().catch(() => {});
-    abort.abort();
-    if (!res.ok) return { state: 'dead', status: res.status, at: Date.now() };
-    return { state: 'ok', ms, at: Date.now() };
-  } catch {
-    return { state: timedOut ? 'timeout' : 'cors', at: Date.now() };
-  } finally {
-    window.clearTimeout(timer);
-    signal.removeEventListener('abort', onAbort);
-  }
-}
-
-function preconnectOrigins(urls: string[]) {
-  if (typeof document === 'undefined' || !document.head) return;
-  const seen = new Set<string>();
-  for (const raw of urls) {
-    if (seen.size >= 6) break;
-    try {
-      const origin = new URL(raw).origin;
-      if (seen.has(origin)) continue;
-      seen.add(origin);
-      if (document.head.querySelector(`link[rel="preconnect"][href="${origin}"]`)) continue;
-      const link = document.createElement('link');
-      link.rel = 'preconnect';
-      link.href = origin;
-      document.head.append(link);
-    } catch {}
-  }
-}
-
-function findChannelItem(
-  lists: VideoItem[][],
-  video: Video | undefined,
-  activeChannelId: string,
-): VideoItem | undefined {
-  if (!video) return undefined;
-  if (activeChannelId) {
-    for (const list of lists) {
-      const exact = list.find((item) =>
-        item.forms?.some((f) => f.id === 'live-play' && String(f.values?.channel ?? '') === activeChannelId),
-      );
-      if (exact) return exact;
-    }
-  }
-  if (video.url) {
-    for (const list of lists) {
-      const byProbe = list.find((item) =>
-        item.forms?.some((f) => f.id === 'live-play' && String(f.values?.probe ?? '') === video.url),
-      );
-      if (byProbe) return byProbe;
-    }
-  }
-  // Fallback by title: if duplicate channel titles exist across groups, prefer the bucket with the most lines.
-  let best: VideoItem | undefined;
-  let bestCount = -1;
-  for (const list of lists) {
-    for (const item of list) {
-      if (item.title !== video.title) continue;
-      const count = item.forms?.filter((f) => f.id === 'live-play').length ?? 0;
-      if (count > bestCount) {
-        best = item;
-        bestCount = count;
-      }
-    }
-  }
-  return best;
-}
-
-const sameChannel = (video: Video | undefined, item: VideoItem) => Boolean(video && video.title === item.title);
-const isLandscapeSheet = () =>
-  typeof window !== 'undefined' && (window.innerWidth >= 721 || window.innerWidth > window.innerHeight);
+import {
+  FIT_FULL,
+  FIT_KEY,
+  FIT_ORDER,
+  FIT_SHORT,
+  LAST_LIVE_KEY,
+  STATS_PIN_KEY,
+  buildLiveHash,
+  extractResolutionHint,
+  findChannelItem,
+  formatLatency,
+  formatResolution,
+  formatSpeed,
+  haptic,
+  isLandscapeSheet,
+  measureLineLatency,
+  parseLineLabel,
+  preconnectOrigins,
+  readFit,
+  readLocalFavs,
+  readStatsPin,
+  sameChannel,
+  type LineProbe,
+  type LineStatus,
+  type NoticeTone,
+  type VideoFit,
+} from './live-player-helpers.ts';
 
 /** Live TV overlays share one full-size video surface; VOD keeps its own controls. */
 export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayerClient; onSwitchToVod?: () => void }) {
@@ -522,7 +343,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           });
         }
       };
-      const concurrency = Math.min(4, targets.length);
+      const concurrency = Math.min(2, targets.length);
       for (let i = 0; i < concurrency; i++) void worker();
     },
     [lines, currentLineIdx, video.url],
