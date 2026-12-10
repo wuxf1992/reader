@@ -2,6 +2,7 @@
    LIVE TV — TVBox-style translucent floating overlays + GPU-composited motion
    ========================================================================== */
 .live-stage {
+  --live-exit-duration: calc(var(--motion-duration) * 0.78);
   position: fixed;
   inset: 0;
   overflow: hidden;
@@ -158,7 +159,7 @@
   transition: transform var(--motion-duration) var(--motion-ease);
 }
 .live-unlock-pill:active {
-  transform: translateY(-50%) scale(0.94);
+  transform: translateY(-50%) scale(0.96);
 }
 
 /* Center Overlays (Autoplay Prompt & Error Card) */
@@ -192,7 +193,7 @@
   transition: transform var(--motion-duration) var(--motion-ease);
 }
 .live-play-prompt:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 .live-loading-pill {
   position: absolute;
@@ -262,7 +263,7 @@
     transform var(--motion-duration) var(--motion-ease);
 }
 .live-feedback-actions button:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 .live-feedback-actions button.is-primary {
   background: var(--color-brand);
@@ -293,9 +294,9 @@
   pointer-events: none;
   will-change: opacity, transform;
   transition:
-    opacity var(--motion-duration) var(--motion-ease),
-    transform var(--motion-duration) var(--motion-ease),
-    visibility 0s linear var(--motion-duration);
+    opacity var(--live-exit-duration) var(--motion-ease),
+    transform var(--live-exit-duration) var(--motion-ease),
+    visibility 0s linear var(--live-exit-duration);
 }
 .live-hud-top {
   top: 0;
@@ -438,7 +439,7 @@
 }
 .live-bar-btn:active,
 .live-bar-icon:active {
-  transform: scale(0.92);
+  transform: scale(0.96);
 }
 .live-line-dot {
   flex: none;
@@ -483,9 +484,9 @@
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity var(--motion-duration) var(--motion-ease),
-    transform var(--motion-duration) var(--motion-ease),
-    visibility 0s linear var(--motion-duration);
+    opacity var(--live-exit-duration) var(--motion-ease),
+    transform var(--live-exit-duration) var(--motion-ease),
+    visibility 0s linear var(--live-exit-duration);
 }
 .live-drawer {
   height: min(62dvh, 32rem);
@@ -567,7 +568,7 @@
     transform var(--motion-duration) var(--motion-ease);
 }
 .live-head-icon:active {
-  transform: scale(0.9);
+  transform: scale(0.95);
 }
 .live-inline-search {
   flex: 1;
@@ -645,7 +646,7 @@
     transform var(--motion-duration) var(--motion-ease);
 }
 .live-drawer-tab:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 .live-drawer-tab.is-active {
   background: var(--cinema-glass-active);
@@ -756,7 +757,7 @@
     transform var(--motion-duration) var(--motion-ease);
 }
 .live-fav-icon:active {
-  transform: scale(0.86);
+  transform: scale(0.92);
 }
 .live-fav-icon.is-fav {
   color: var(--color-brand);
@@ -842,7 +843,7 @@
   transition: transform var(--motion-duration) var(--motion-ease);
 }
 .live-probe-btn:active {
-  transform: scale(0.94);
+  transform: scale(0.97);
 }
 .live-lines-list {
   flex: 1 1 auto;
@@ -1013,7 +1014,7 @@
     transform var(--motion-duration) var(--motion-ease);
 }
 .live-seg-row button:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 .live-seg-row button.is-active {
   background: var(--cinema-glass-active);
@@ -1044,7 +1045,7 @@
     transform var(--motion-duration) var(--motion-ease);
 }
 .live-ratio-bar button:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 .live-ratio-bar button.is-active {
   background: var(--cinema-glass-active);
@@ -1141,7 +1142,7 @@
   color: var(--color-danger);
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .live-bar-btn:hover,
   .live-bar-icon:hover,
   .live-head-icon:hover,
@@ -1241,18 +1242,6 @@
   .live-drawer-tab,
   .live-channel-btn {
     min-height: 2.35rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .live-eq i,
-  .live-line-dot.is-connecting,
-  .live-toast,
-  .live-loading-pill,
-  .live-stats-pin,
-  .live-play-prompt,
-  .live-error-card {
-    animation: none;
   }
 }
 
@@ -1525,6 +1514,16 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+  transform-origin: right center;
+  transition:
+    opacity var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
+}
+@starting-style {
+  .vod-settings-sheet {
+    opacity: 0;
+    transform: translate3d(12px, 0, 0) scale(0.98);
+  }
 }
 .vod-settings-grid {
   display: flex;
@@ -1624,5 +1623,59 @@
   .vod-art-stage .art-video-player .art-controls .art-control-volume,
   .vod-art-stage .art-video-player .art-controls .art-control-pip {
     display: none;
+  }
+}
+
+.vod-chip-btn,
+.vod-icon-btn,
+.vod-feedback-actions button,
+.vod-playbar button,
+.vod-episode-btn,
+.vod-pager button,
+.vod-settings-grid > button,
+.vod-exit-full {
+  transition:
+    background var(--motion-duration) var(--motion-ease),
+    border-color var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
+}
+.vod-chip-btn:active:not(:disabled),
+.vod-icon-btn:active:not(:disabled),
+.vod-feedback-actions button:active:not(:disabled),
+.vod-playbar button:active:not(:disabled),
+.vod-episode-btn:active:not(:disabled),
+.vod-pager button:active:not(:disabled),
+.vod-settings-grid > button:active:not(:disabled),
+.vod-exit-full:active:not(:disabled) {
+  transform: scale(0.97);
+}
+@media (hover: hover) and (pointer: fine) {
+  .vod-chip-btn:hover:not(:disabled),
+  .vod-icon-btn:hover:not(:disabled),
+  .vod-playbar button:hover:not(:disabled),
+  .vod-episode-btn:not(.is-current):hover:not(:disabled),
+  .vod-pager button:hover:not(:disabled),
+  .vod-settings-grid > button:hover:not(:disabled) {
+    background: var(--color-surface-2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-eq i,
+  .live-line-dot.is-connecting,
+  .live-toast,
+  .live-loading-pill,
+  .live-stats-pin,
+  .live-play-prompt,
+  .live-error-card {
+    animation: none;
+  }
+  .live-hud-top,
+  .live-hud-bottom,
+  .live-drawer,
+  .live-lines-sheet,
+  .live-more-sheet,
+  .vod-settings-sheet {
+    transform: none;
   }
 }

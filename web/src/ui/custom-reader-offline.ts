@@ -1,0 +1,206 @@
+import type { ReaderApi } from '../api/client.ts';
+import { ApiError } from '../api/errors.ts';
+import type { Book, BookContent, Manifest, Progress } from '../api/types.ts';
+import { withOfflineTimeout } from '../core/offline-timeout.ts';
+import type { Platform } from '../core/platform.ts';
+import { isStagedKind, windowIndexOf } from '../formats/windowed.ts';
+import { shouldPrefetch } from '../render/prefetch.ts';
+import type { OfflineStore } from '../store/offline.ts';
+import type { PublicationCache } from '../store/publications.ts';
+import type { ChromeTocEntry } from './reader-chrome.tsx';
+import type { ReadingOverrides } from './reading-overrides.ts';
+import { renditionRef } from './rendition.ts';
+
+export async function readBookWindow(
+  params: {
+    api: ReaderApi;
+    publicationCache: PublicationCache;
+    expectedRevision: string | undefined;
+  },
+  bookId: string,
+  group: number,
+  signal?: AbortSignal,
+): Promise<BookContent> {
+  const cached = await params.publicationCache.window(bookId, group);
+  signal?.throwIfAborted();
+  const compatible = !!cached && cached.revision === params.expectedRevision;
+  if (compatible && cached.revision) return cached;
+  try {
+    const content = await withOfflineTimeout(
+      params.api.items(bookId, group, signal ? { signal } : {}),
+      compatible,
+    );
+    signal?.throwIfAborted();
+    await params.publicationCache.putWindow(bookId, group, content).catch(() => undefined);
+    return content;
+  } catch (error) {
+    if (error instanceof ApiError && !error.isConnectivity && error.kind !== 'server') throw error;
+    if (compatible) return cached;
+    throw error;
+  }
+}
+
+export async function prefetchFollowingChapters(params: {
+  book: Book;
+  content: BookContent;
+  chapterPosition: number;
+  count: number;
+  signal: AbortSignal;
+  api: ReaderApi;
+  platform: Platform;
+  publicationCache: PublicationCache;
+  onMessage: (value: string) => void;
+  onChapterCached: () => Promise<void>;
+}): Promise<void> {
+  const { book, content, chapterPosition, count, signal, api, platform, publicationCache } = params;
+  const message = (value: string) => {
+    if (!signal.aborted) params.onMessage(value);
+  };
+  try {
+    if (!shouldPrefetch() || (await platform.connectivity()) === 'offline') {
+      message('当前网络下暂停预缓存');
+      return;
+    }
+    signal.throwIfAborted();
+    let window = content;
+    for (let step = 1; step <= count; step++) {
+      signal.throwIfAborted();
+      const spine = chapterPosition + step;
+      let item = window.items.find((item) => item.seq === spine);
+      if (!item) {
+        const group = windowIndexOf(content, spine);
+        const saved = await publicationCache.window(book.id, group);
+        window =
+          saved && saved.revision === content.revision
+            ? saved
+            : await readBookWindow({ api, publicationCache, expectedRevision: content.revision }, book.id, group, signal);
+        signal.throwIfAborted();
+        if (window.revision !== content.revision) throw new Error('目录已更新，请刷新后重试');
+        item = window.items.find((item) => item.seq === spine);
+      }
+      if (!item) throw new Error('暂时无法获取后续章节');
+      message(`正在预缓存 ${step}/${count} 章`);
+      const ref = renditionRef(item);
+      if (!(await publicationCache.resource(book.id, ref))) {
+        signal.throwIfAborted();
+        const blob = await api.asset(book.id, ref, { signal });
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        signal.throwIfAborted();
+        await publicationCache.putResource(book.id, ref, bytes);
+        if (!signal.aborted) await params.onChapterCached();
+      }
+    }
+    message(count ? `后续 ${count} 章已缓存` : '已到最后一章');
+  } catch (error) {
+    if (!signal.aborted) message(`预缓存暂停：${error instanceof Error ? error.message : '缓存失败'}`);
+  }
+}
+
+export async function findCachedNovelManifest(
+  book: Book,
+  publicationCache: PublicationCache,
+  offline: OfflineStore,
+): Promise<Manifest | null> {
+  if (book.format !== 'chapters') return null;
+  const cached = await publicationCache.manifest(book.id);
+  if (!cached?.content || !isStagedKind(cached.content.kind)) return null;
+  const locator = offline.progressFor(book.id)?.locator;
+  const ref = locator?.replace(/^r1:[^:]+:/, '');
+  const item = ref ? cached.content.items.find((item) => item.href === ref) : cached.content.items[0];
+  return item && (await publicationCache.resource(book.id, renditionRef(item)))?.byteLength ? cached : null;
+}
+
+export async function revalidateCachedNovelBook(params: {
+  book: Book;
+  run: AbortController;
+  openingProgress: Progress | undefined;
+  initialManifest: Manifest | null;
+  initialOverrides: ReadingOverrides;
+  api: ReaderApi;
+  platform: Platform;
+  publicationCache: PublicationCache;
+  isStillOpen: (expectedManifest: Manifest | null) => boolean;
+  isOverridesUnchanged: (expected: ReadingOverrides) => boolean;
+  currentSectionId: () => string | undefined;
+  onFatalError: (error: ApiError) => void;
+  onManifestUpdated: (fresh: Manifest, content: BookContent, toc: ChromeTocEntry[]) => Promise<void>;
+  onRemoteProgress: (progress: Progress, openingProgress: Progress | undefined) => Promise<void>;
+}): Promise<void> {
+  const { book, run, openingProgress, initialOverrides, api, platform, publicationCache } = params;
+  let manifest = params.initialManifest;
+  const baseUrl = api.baseUrl;
+  const userId = api.currentSession()?.user.id;
+  const stillOpen = () => !run.signal.aborted && params.isStillOpen(manifest) && api.baseUrl === baseUrl;
+  const current = () => stillOpen() && api.currentSession()?.user.id === userId;
+  const failed = (error: unknown) => {
+    if (
+      !stillOpen() ||
+      !(error instanceof ApiError) ||
+      !['bad_request', 'unauthorized', 'forbidden', 'not_found'].includes(error.kind)
+    )
+      return;
+    if (!current() && !(error.isAuthFailure && !api.currentSession())) return;
+    run.abort();
+    params.onFatalError(error);
+  };
+  if ((await platform.connectivity()) === 'offline' || !current()) return;
+  await Promise.all([
+    api
+      .manifest(book.id, { signal: run.signal })
+      .catch((error) => {
+        failed(error);
+        return null;
+      })
+      .then(async (fresh) => {
+        if (!fresh || !current()) return;
+        const item = fresh.content?.items.find((item) => item.href === params.currentSectionId());
+        if (item) {
+          const ref = renditionRef(item);
+          const cached = await publicationCache.resource(book.id, ref);
+          if (!current()) return;
+          if (!cached?.byteLength) {
+            // Commit the new directory only after its landing chapter is usable offline.
+            const bytes = new Uint8Array(
+              await (await api.asset(book.id, ref, { signal: run.signal })).arrayBuffer(),
+            );
+            if (!current()) return;
+            await publicationCache.putResource(book.id, ref, bytes);
+          }
+        }
+        if (!current()) return;
+        await publicationCache.putManifest(book.id, fresh);
+        if (!current() || !fresh.content || !isStagedKind(fresh.content.kind)) return;
+        // Publish the checked directory while keeping the current chapter and position intact.
+        manifest = fresh;
+        const toc: ChromeTocEntry[] = fresh.content.items.map((item) => ({
+          id: item.href,
+          label: item.title,
+          depth: 0,
+          spine: item.seq,
+        }));
+        await params.onManifestUpdated(fresh, fresh.content, toc);
+      })
+      .catch((error) => {
+        if (error instanceof ApiError && error.kind !== 'not_found') failed(error);
+      }),
+    api
+      .readingOverrides(book.id, { signal: run.signal })
+      .then(async (fresh) => {
+        if (
+          current() &&
+          params.isOverridesUnchanged(initialOverrides) &&
+          Number.isSafeInteger(fresh?.version) &&
+          Array.isArray(fresh.corrections)
+        ) {
+          await publicationCache.putOverrides(book.id, fresh);
+        }
+      })
+      .catch(failed),
+    api
+      .getProgress(book.id, { signal: run.signal })
+      .then(async (progress) => {
+        if (current() && progress?.locator) await params.onRemoteProgress(progress, openingProgress);
+      })
+      .catch(failed),
+  ]);
+}

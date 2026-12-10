@@ -55,7 +55,8 @@
   cursor: pointer;
   transition:
     background var(--motion-duration) var(--motion-ease),
-    color var(--motion-duration) var(--motion-ease);
+    color var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
 }
 .tv-tab-btn[aria-current="page"] {
   background: var(--color-surface);
@@ -79,6 +80,9 @@
   background: var(--color-surface);
   color: var(--color-ink);
   cursor: pointer;
+  transition:
+    background var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
 }
 .tv-more-wrap {
   position: relative;
@@ -96,6 +100,16 @@
   box-shadow: var(--shadow-lg);
   display: grid;
   gap: var(--space-half);
+  transform-origin: top right;
+  transition:
+    opacity var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
+}
+@starting-style {
+  .tv-more-menu {
+    opacity: 0;
+    transform: scale(0.96);
+  }
 }
 .tv-more-menu button {
   display: flex;
@@ -113,9 +127,16 @@
   font-size: var(--text-ui);
   text-align: left;
   cursor: pointer;
+  transition:
+    background var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease);
 }
-@media (hover: hover) {
-  .tv-more-menu button:hover {
+.tv-more-menu button:active {
+  transform: scale(0.98);
+}
+@media (hover: hover) and (pointer: fine) {
+  .tv-more-menu button:hover,
+  .tv-icon-btn:hover {
     background: var(--color-surface-2);
   }
 }
@@ -504,7 +525,7 @@
 .tv-chip:active,
 .tv-tab-btn:active,
 .tv-icon-btn:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
 }
 @keyframes tv-shimmer {
   0%,
@@ -850,7 +871,7 @@
   }
 }
 
-@media (hover: hover) and (min-width: 720px) {
+@media (hover: hover) and (pointer: fine) and (min-width: 720px) {
   .tv-live-item:hover {
     border-color: var(--color-brand-text);
   }
@@ -901,5 +922,15 @@
 @media (max-width: 340px) {
   .tv-live-toolbar {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tv-skeleton-row,
+  .tv-eq i {
+    animation: none;
+  }
+  .tv-more-menu {
+    transform: none;
   }
 }

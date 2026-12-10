@@ -70,7 +70,12 @@ import { AnnotationPopover, type AnnotationTarget } from './annotation-popover.t
 import { newId } from '../core/id.ts';
 import { isTextOnlyMarkup, textToChapterHtml } from '../formats/segments.ts';
 import { parseLocator } from './locator.ts';
-import { shouldPrefetch } from '../render/prefetch.ts';
+import {
+  findCachedNovelManifest,
+  prefetchFollowingChapters,
+  readBookWindow,
+  revalidateCachedNovelBook,
+} from './custom-reader-offline.ts';
 import { clampBrightness } from '../render/theme.ts';
 import { applyBrowserTheme } from './settings.ts';
 import { chineseText, chineseSearchQueries } from '../render/chinese.ts';
@@ -1536,69 +1541,37 @@ export class ReaderScreen {
       return;
     }
     const run = (this.prefetchRun = new AbortController());
-    const message = (value: string) => {
-      if (!run.signal.aborted) {
+    const count = Math.min(this.settings.autoCacheChapters, content.total - position.chapterPosition - 1);
+    void prefetchFollowingChapters({
+      book,
+      content,
+      chapterPosition: position.chapterPosition,
+      count,
+      signal: run.signal,
+      api: this.options.api,
+      platform: this.options.platform,
+      publicationCache: this.publicationCache,
+      onMessage: (value) => {
         this.prefetchMessage = value;
         this.patch({});
-      }
-    };
-    const count = Math.min(this.settings.autoCacheChapters, content.total - position.chapterPosition - 1);
-    void (async () => {
-      if (!shouldPrefetch() || (await this.options.platform.connectivity()) === 'offline') {
-        message('当前网络下暂停预缓存');
-        return;
-      }
-      run.signal.throwIfAborted();
-      let window = content;
-      for (let step = 1; step <= count; step++) {
-        run.signal.throwIfAborted();
-        const spine = position.chapterPosition + step;
-        let item = window.items.find((item) => item.seq === spine);
-        if (!item) {
-          const group = windowIndexOf(content, spine);
-          const saved = await this.publicationCache.window(book.id, group);
-          window =
-            saved && saved.revision === content.revision ? saved : await this.readWindow(book.id, group, run.signal);
-          run.signal.throwIfAborted();
-          if (window.revision !== content.revision) throw new Error('目录已更新，请刷新后重试');
-          item = window.items.find((item) => item.seq === spine);
-        }
-        if (!item) throw new Error('暂时无法获取后续章节');
-        message(`正在预缓存 ${step}/${count} 章`);
-        const ref = renditionRef(item);
-        if (!(await this.publicationCache.resource(book.id, ref))) {
-          run.signal.throwIfAborted();
-          const blob = await this.options.api.asset(book.id, ref, { signal: run.signal });
-          const bytes = new Uint8Array(await blob.arrayBuffer());
-          run.signal.throwIfAborted();
-          await this.publicationCache.putResource(book.id, ref, bytes);
-          if (this.chrome.tocOpen && !run.signal.aborted) await this.refreshTocCache();
-        }
-      }
-      message(count ? `后续 ${count} 章已缓存` : '已到最后一章');
-    })().catch((error) => {
-      if (!run.signal.aborted) message(`预缓存暂停：${error instanceof Error ? error.message : '缓存失败'}`);
+      },
+      onChapterCached: async () => {
+        if (this.chrome.tocOpen) await this.refreshTocCache();
+      },
     });
   }
 
   private async readWindow(bookId: string, group: number, signal?: AbortSignal): Promise<BookContent> {
-    const cached = await this.publicationCache.window(bookId, group);
-    signal?.throwIfAborted();
-    const compatible = !!cached && cached.revision === this.manifest?.content?.revision;
-    if (compatible && cached.revision) return cached;
-    try {
-      const content = await withOfflineTimeout(
-        this.options.api.items(bookId, group, signal ? { signal } : {}),
-        compatible,
-      );
-      signal?.throwIfAborted();
-      await this.publicationCache.putWindow(bookId, group, content).catch(() => undefined);
-      return content;
-    } catch (error) {
-      if (error instanceof ApiError && !error.isConnectivity && error.kind !== 'server') throw error;
-      if (compatible) return cached;
-      throw error;
-    }
+    return readBookWindow(
+      {
+        api: this.options.api,
+        publicationCache: this.publicationCache,
+        expectedRevision: this.manifest?.content?.revision,
+      },
+      bookId,
+      group,
+      signal,
+    );
   }
   private localSectionId(id: string): string {
     // The loaded document is the authority on its own section ids. Guessing the
@@ -1702,114 +1675,53 @@ export class ReaderScreen {
   // ---- loading ----
 
   private async cachedNovelManifest(book: Book): Promise<Manifest | null> {
-    if (book.format !== 'chapters') return null;
-    const cached = await this.publicationCache.manifest(book.id);
-    if (!cached?.content || !isStagedKind(cached.content.kind)) return null;
-    const locator = this.options.offline.progressFor(book.id)?.locator;
-    const ref = locator?.replace(/^r1:[^:]+:/, '');
-    const item = ref ? cached.content.items.find((item) => item.href === ref) : cached.content.items[0];
-    return item && (await this.publicationCache.resource(book.id, renditionRef(item)))?.byteLength ? cached : null;
+    return findCachedNovelManifest(book, this.publicationCache, this.options.offline);
   }
 
   private async revalidateCachedNovel(book: Book, token: number, openingProgress: Progress | undefined): Promise<void> {
     const run = new AbortController();
     this.cacheRefresh = run;
-    let manifest = this.manifest;
-    const overrides = this.overrides;
-    const baseUrl = this.options.api.baseUrl,
-      userId = this.options.api.currentSession()?.user.id;
-    const stillOpen = () =>
-      !run.signal.aborted &&
-      !this.disposed &&
-      token === this.loadingToken &&
-      this.manifest === manifest &&
-      this.options.api.baseUrl === baseUrl;
-    const current = () => stillOpen() && this.options.api.currentSession()?.user.id === userId;
-    const failed = (error: unknown) => {
-      if (
-        !stillOpen() ||
-        !(error instanceof ApiError) ||
-        !['bad_request', 'unauthorized', 'forbidden', 'not_found'].includes(error.kind)
-      )
-        return;
-      if (!current() && !(error.isAuthFailure && !this.options.api.currentSession())) return;
-      run.abort();
-      this.stopPrefetch();
-      this.cancelPageTurns();
-      this.stopSpeech();
-      this.positionReady = false;
-      this.pendingPosition = null;
-      this.remoteProgress = null;
-      this.viewEpoch++;
-      for (const off of this.viewListeners.splice(0)) off();
-      this.view?.dispose();
-      this.view = null;
-      this.doc = null;
-      this.patch({ toc: [] });
-      this.handleLoadError(error);
-    };
     try {
-      if ((await this.options.platform.connectivity()) === 'offline' || !current()) return;
-      await Promise.all([
-        this.options.api
-          .manifest(book.id, { signal: run.signal })
-          .catch((error) => {
-            failed(error);
-            return null;
-          })
-          .then(async (fresh) => {
-            if (!fresh || !current()) return;
-            const item = fresh.content?.items.find((item) => item.href === this.view?.position().sectionId);
-            if (item) {
-              const ref = renditionRef(item);
-              const cached = await this.publicationCache.resource(book.id, ref);
-              if (!current()) return;
-              if (!cached?.byteLength) {
-                // Commit the new directory only after its landing chapter is usable offline.
-                const bytes = new Uint8Array(
-                  await (await this.options.api.asset(book.id, ref, { signal: run.signal })).arrayBuffer(),
-                );
-                if (!current()) return;
-                await this.publicationCache.putResource(book.id, ref, bytes);
-              }
-            }
-            if (!current()) return;
-            await this.publicationCache.putManifest(book.id, fresh);
-            if (!current() || !fresh.content || !isStagedKind(fresh.content.kind)) return;
-            // Publish the checked directory while keeping the current chapter and position intact.
-            this.view?.updateWindow(fresh.content);
-            this.manifest = manifest = fresh;
-            this.content = fresh.content;
-            this.patch({
-              toc: fresh.content.items.map((item) => ({ id: item.href, label: item.title, depth: 0, spine: item.seq })),
-              chapterCount: fresh.content.total,
-              chapterIndex: (this.view?.currentChapterPosition ?? 0) + 1,
-            });
-            if (this.chrome.tocOpen) await this.refreshTocCache();
-          })
-          .catch((error) => {
-            if (error instanceof ApiError && error.kind !== 'not_found') failed(error);
-          }),
-        this.options.api
-          .readingOverrides(book.id, { signal: run.signal })
-          .then(async (fresh) => {
-            if (
-              current() &&
-              this.overrides === overrides &&
-              Number.isSafeInteger(fresh?.version) &&
-              Array.isArray(fresh.corrections)
-            ) {
-              await this.publicationCache.putOverrides(book.id, fresh);
-            }
-          })
-          .catch(failed),
-        this.options.api
-          .getProgress(book.id, { signal: run.signal })
-          .then(async (progress) => {
-            if (current() && progress?.locator) await this.considerRemoteProgress(progress, openingProgress);
-          })
-          .catch(failed),
-      ]);
+      await revalidateCachedNovelBook({
+        book,
+        run,
+        openingProgress,
+        initialManifest: this.manifest,
+        initialOverrides: this.overrides,
+        api: this.options.api,
+        platform: this.options.platform,
+        publicationCache: this.publicationCache,
+        isStillOpen: (expected) => !this.disposed && token === this.loadingToken && this.manifest === expected,
+        isOverridesUnchanged: (expected) => this.overrides === expected,
+        currentSectionId: () => this.view?.position().sectionId,
+        onFatalError: (error) => {
+          this.stopPrefetch();
+          this.cancelPageTurns();
+          this.stopSpeech();
+          this.positionReady = false;
+          this.pendingPosition = null;
+          this.remoteProgress = null;
+          this.viewEpoch++;
+          for (const off of this.viewListeners.splice(0)) off();
+          this.view?.dispose();
+          this.view = null;
+          this.doc = null;
+          this.patch({ toc: [] });
+          this.handleLoadError(error);
+        },
+        onManifestUpdated: async (fresh, content, toc) => {
+          this.view?.updateWindow(content);
+          this.manifest = fresh;
+          this.content = content;
+          this.patch({
+            toc,
+            chapterCount: content.total,
+            chapterIndex: (this.view?.currentChapterPosition ?? 0) + 1,
+          });
+          if (this.chrome.tocOpen) await this.refreshTocCache();
+        },
+        onRemoteProgress: (progress, opening) => this.considerRemoteProgress(progress, opening),
+      });
     } finally {
       if (this.cacheRefresh === run) this.cacheRefresh = null;
     }
