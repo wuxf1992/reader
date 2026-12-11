@@ -715,7 +715,7 @@ body,
   border: 0.5px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
 }
 
-/* Chinese prose optical rhythm & restrained status/progress micro-bar */
+/* Chinese prose optical rhythm & restrained status readout */
 .reader-screen .book-host[data-layout="reflowable"] {
   -webkit-font-smoothing: antialiased;
   font-kerning: normal;
@@ -729,31 +729,6 @@ body,
 
 .reader-screen[data-chrome="hidden"] .reading-indicator {
   opacity: 0.78;
-}
-
-.reading-progress-track {
-  position: absolute;
-  inset-inline: max(1.25rem, var(--safe-left)) max(1.25rem, var(--safe-right));
-  bottom: max(2px, calc(var(--safe-bottom) * 0.35));
-  height: 2px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--reader-ink) 10%, transparent);
-  overflow: hidden;
-  pointer-events: none;
-  transition: opacity var(--motion-duration) var(--motion-ease);
-}
-
-.reading-progress-fill {
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  background: color-mix(in srgb, var(--reader-accent) 68%, transparent);
-  transform-origin: left center;
-  transition: transform var(--motion-duration) var(--motion-ease);
-}
-
-.reader-screen[data-chrome="visible"] .reading-progress-track {
-  opacity: 0;
 }
 
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -791,8 +766,6 @@ body,
 @media (prefers-reduced-motion: reduce) {
   .reader-screen .footer,
   .reader-screen .reading-indicator,
-  .reading-progress-track,
-  .reading-progress-fill,
   .reader-screen :where(.nav-chapter, .reader-book-heading, .reader-actions .top-button),
   .reader-screen .progress-scrubber::-webkit-slider-thumb,
   .reader-screen .progress-scrubber::-moz-range-thumb {
