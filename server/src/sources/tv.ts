@@ -8,8 +8,9 @@ import type { ExtensionForm, ExtensionPage } from './extensions.ts';
 import type { SourceContext, SourceProvider } from './types.ts';
 import { openPublicHttp, publicHttpUrl, readPublicText, upstreamError } from './public-http.ts';
 import { createLiveTv } from './tv-live.ts';
-import { createTvCatalog, type TvCatalog } from '../tv/config.ts';
+import { createTvCatalog, type TvCatalog, type TvRule } from '../tv/config.ts';
 import { tvRulePage } from '../tv/pages.ts';
+import type { runTvRule } from '../tv/runtime.ts';
 
 const sites = {
   bttwoo: { name: '比特', origin: 'https://www.bttwo.life' },
@@ -58,14 +59,18 @@ function nodes(root: AnyNode, tag: string, check: (el: Element) => boolean = () 
 const content = (node?: AnyNode) => (node ? DomUtils.textContent(node).replace(/\s+/g, ' ').trim() : '');
 const hasClass = (el: Element, name: string) => (el.attribs.class ?? '').split(/\s+/).includes(name);
 
-export function createTvProvider(options: { open?: typeof openPublicHttp } = {}): SourceProvider {
+export function createTvProvider(
+  options: { open?: typeof openPublicHttp; runRule?: typeof runTvRule; loadCatalog?: ReturnType<typeof createTvCatalog> } = {},
+): SourceProvider {
   const open = options.open ?? openPublicHttp;
-  const loadCatalog = createTvCatalog(open);
+  const runRule = options.runRule;
+  const loadCatalog = options.loadCatalog ?? createTvCatalog(open);
   const configUrls = (ctx: SourceContext): string[] => {
     const config = object(ctx.instance.config);
     return Array.isArray(config.configUrls) ? config.configUrls.filter((x: unknown) => typeof x === 'string') : [];
   };
-  const catalogFor = (ctx: SourceContext): Promise<TvCatalog> => loadCatalog(configUrls(ctx), ctx.signal);
+  const catalogFor = (ctx: SourceContext, forceRefresh = false): Promise<TvCatalog> =>
+    loadCatalog(configUrls(ctx), ctx.signal, forceRefresh ? { forceRefresh: true } : undefined);
   const livePage = createLiveTv(open, async (ctx) => (await catalogFor(ctx)).lives);
   const ruleCooldown = new Map<string, number>();
   const COOLDOWN_MS = 5 * 60_000;
@@ -385,37 +390,222 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
     async page(ctx, pageId, action, values) {
       if (pageId !== 'tv') throw badRequest('未知视频页面');
       const page = basePage();
-      const builtinAction = action && typeof values.site === 'string' && ['bttwoo', 'wencai'].includes(values.site);
+      const builtinAction =
+        action &&
+        action !== 'probe' &&
+        action !== 'refresh-config' &&
+        typeof values.site === 'string' &&
+        ['bttwoo', 'wencai'].includes(values.site);
       const catalog = builtinAction
         ? ({ rules: [], lives: [], errors: [], configCount: 0 } as TvCatalog)
-        : await catalogFor(ctx);
+        : await catalogFor(ctx, action === 'refresh-config');
       const playable = catalog.rules.filter((rule) => rule.type !== 'unsupported');
       const select = page.tabs![0]!.forms[0]!.fields.find((field) => field.key === 'site')!;
       select.options!.push(...playable.map((rule) => ({ value: rule.id, label: rule.name })));
-      if (catalog.configCount || catalog.errors.length) {
-        page.notice = `已读入 ${catalog.configCount} 份配置：${playable.length} 个已适配规则，${catalog.rules.length - playable.length} 个需进一步适配${catalog.errors.length ? `，${catalog.errors.length} 个配置无法读取` : ''}。规则适配不代表源站始终可用。`;
+      const ruleCategory = (rule: TvRule): 'supported' | 'non-vod' | 'unsupported' =>
+        rule.category ?? (rule.type !== 'unsupported' ? 'supported' : 'unsupported');
+      if (catalog.configCount || catalog.errors.length || action === 'refresh-config') {
+        const byType: Record<string, number> = {};
+        let supported = 0;
+        let nonVod = 0;
+        let unsupported = 0;
+        for (const rule of catalog.rules) {
+          const cat = ruleCategory(rule);
+          if (cat === 'supported') supported++;
+          else if (cat === 'non-vod') nonVod++;
+          else unsupported++;
+          byType[rule.type] = (byType[rule.type] ?? 0) + 1;
+        }
+        const summary = { total: catalog.rules.length, supported, nonVod, unsupported, byType };
+        const errors = catalog.errors.map((error) => ({ url: new URL(error.url).origin, message: error.message }));
+        const priority = { supported: 0, unsupported: 1, 'non-vod': 2 } as const;
+        const prioritized = catalog.rules
+          .map((rule, idx) => ({ rule, cat: ruleCategory(rule), idx }))
+          .sort((a, b) => priority[a.cat] - priority[b.cat] || a.idx - b.idx);
+        const STATUS_BUDGET = 60_000;
+        const baseOverhead = JSON.stringify({ summary, rules: [], errors, truncated: true }).length;
+        let used = baseOverhead;
+        const statusRules: Array<{
+          id: string;
+          name: string;
+          type: TvRule['type'];
+          category: 'supported' | 'non-vod' | 'unsupported';
+          reason?: string;
+        }> = [];
+        let truncated = false;
+        for (const { rule, cat } of prioritized) {
+          const entry = {
+            id: rule.id,
+            name: rule.name,
+            type: rule.type,
+            category: cat,
+            ...(cat === 'non-vod' || !rule.reason ? {} : { reason: rule.reason }),
+          };
+          const cost = JSON.stringify(entry).length + (statusRules.length ? 1 : 0);
+          if (used + cost > STATUS_BUDGET) {
+            truncated = true;
+            break;
+          }
+          used += cost;
+          statusRules.push(entry);
+        }
+        page.notice = `已读入 ${catalog.configCount} 份配置：${supported} 个已适配点播，${nonVod} 个非点播规则，${unsupported} 个暂未适配${catalog.errors.length ? `，${catalog.errors.length} 个配置无法读取` : ''}。规则适配不代表源站始终可用。`;
         page.outputs = [
           {
             title: '来源状态',
             format: 'json',
             text: JSON.stringify({
-              rules: catalog.rules.map((rule) => ({
-                id: rule.id,
-                name: rule.name,
-                type: rule.type,
-                reason: rule.reason,
-              })),
-              errors: catalog.errors.map((error) => ({ url: new URL(error.url).origin, message: error.message })),
+              summary,
+              rules: statusRules,
+              errors,
+              ...(truncated ? { truncated: true } : {}),
             }),
           },
         ];
       }
-      if (!action) return page;
+      if (!action || action === 'refresh-config') return page;
+      if (action === 'probe') {
+        type ProbeResult = {
+          id: string;
+          name: string;
+          type: string;
+          ok: boolean;
+          count: number;
+          latencyMs: number;
+          error?: string;
+        };
+        const targets: Array<{
+          id: string;
+          name: string;
+          type: string;
+          isDrpy?: boolean;
+          run: (probeCtx: SourceContext) => Promise<number>;
+        }> = [
+          ...(Object.keys(sites) as Site[]).map((site) => ({
+            id: site,
+            name: sites[site].name,
+            type: 'builtin',
+            run: async (probeCtx: SourceContext) => (await discover(probeCtx, site, '1', 1)).length,
+          })),
+          ...playable.map((rule) => ({
+            id: rule.id,
+            name: rule.name,
+            type: rule.type,
+            isDrpy: rule.type === 'drpy',
+            run: async (probeCtx: SourceContext) => {
+              const res = await tvRulePage(
+                probeCtx,
+                rule,
+                'discover',
+                { site: rule.id, category: rule.type === 'xbpq' || rule.type === 'appysv2' ? '' : '1', page: 1 },
+                runRule,
+                catalog.parses ?? [],
+                open,
+              );
+              return res.sections?.[0]?.items?.length ?? 0;
+            },
+          })),
+        ];
+        const PROBE_CONCURRENCY = 6;
+        const DRPY_PROBE_CONCURRENCY = 3;
+        const PROBE_SOURCE_TIMEOUT_MS = 6_000;
+        const PROBE_TOTAL_BUDGET_MS = 18_000;
+        const deadline = Date.now() + PROBE_TOTAL_BUDGET_MS;
+        const results: ProbeResult[] = new Array(targets.length);
+        let drpyActive = 0;
+        const drpyWaiters: Array<() => void> = [];
+        const withDrpySlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+          if (drpyActive >= DRPY_PROBE_CONCURRENCY) {
+            await new Promise<void>((resolve) => drpyWaiters.push(resolve));
+          }
+          drpyActive++;
+          try {
+            return await fn();
+          } finally {
+            drpyActive--;
+            drpyWaiters.shift()?.();
+          }
+        };
+        const executeTarget = async (target: (typeof targets)[number]): Promise<ProbeResult> => {
+          const remaining = deadline - Date.now();
+          if (ctx.signal.aborted || remaining <= 0) {
+            return {
+              id: target.id,
+              name: target.name,
+              type: target.type,
+              ok: false,
+              count: 0,
+              latencyMs: 0,
+              error: ctx.signal.aborted ? '已取消' : '测活总超时',
+            };
+          }
+          const started = Date.now();
+          const probeCtx: SourceContext = {
+            ...ctx,
+            signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(Math.min(PROBE_SOURCE_TIMEOUT_MS, remaining))]),
+          };
+          try {
+            const count = await target.run(probeCtx);
+            const latencyMs = Math.max(0, Date.now() - started);
+            return count > 0
+              ? { id: target.id, name: target.name, type: target.type, ok: true, count, latencyMs }
+              : {
+                  id: target.id,
+                  name: target.name,
+                  type: target.type,
+                  ok: false,
+                  count: 0,
+                  latencyMs,
+                  error: '无返回内容',
+                };
+          } catch (err) {
+            const latencyMs = Math.max(0, Date.now() - started);
+            const msg = err instanceof Error ? err.message : '访问失败';
+            return {
+              id: target.id,
+              name: target.name,
+              type: target.type,
+              ok: false,
+              count: 0,
+              latencyMs,
+              error: msg.slice(0, 80),
+            };
+          }
+        };
+        let cursor = 0;
+        const worker = async () => {
+          while (true) {
+            const index = cursor++;
+            if (index >= targets.length) return;
+            const target = targets[index]!;
+            results[index] = target.isDrpy
+              ? await withDrpySlot(() => executeTarget(target))
+              : await executeTarget(target);
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(PROBE_CONCURRENCY, targets.length) }, () => worker()));
+        const okCount = results.filter((r) => r.ok).length;
+        page.notice = `测活完成：${okCount}/${results.length} 个点播源可用。`;
+        page.outputs = [
+          ...(page.outputs ?? []),
+          {
+            title: '测活结果',
+            format: 'json',
+            text: JSON.stringify({
+              checkedAt: new Date().toISOString(),
+              total: results.length,
+              okCount,
+              results,
+            }),
+          },
+        ];
+        return page;
+      }
       if (typeof values.site === 'string' && values.site.startsWith('rule-')) {
         const rule = catalog.rules.find((rule) => rule.id === values.site);
         if (!rule) throw badRequest('规则已更新，请刷新来源后重试');
         if (rule.type === 'unsupported') throw badRequest(rule.reason || '此规则尚未适配');
-        const result = await tvRulePage(ctx, rule, action, values, undefined, catalog.parses ?? [], open);
+        const result = await tvRulePage(ctx, rule, action, values, runRule, catalog.parses ?? [], open);
         return { ...page, ...result };
       }
       if (action === 'search-page') return { ...page, activeTab: 'search' };
@@ -489,7 +679,7 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
               rule,
               action,
               { ...values, site: rule.id },
-              undefined,
+              runRule,
               catalog.parses ?? [],
               open,
             ),

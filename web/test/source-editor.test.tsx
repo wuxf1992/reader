@@ -184,3 +184,94 @@ it('keeps failed removal recoverable and prevents duplicate confirmations while 
     vi.clearAllMocks();
   }
 });
+
+it('uses source wording and edits array config fields line-by-line for TV sources', async () => {
+  const root = document.createElement('div');
+  document.body.append(root);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+  const api = {
+    baseUrl: 'http://fixture.test',
+    sources: async () => [
+      {
+        id: 'tv-1',
+        pluginId: 'reader.tv',
+        sourceType: 'video-tv',
+        name: '客厅电视',
+        config: {
+          configUrls: ['https://a.example/tv.json', 'https://b.example/tv.json'],
+          liveUrl: 'https://live.example/playlist.m3u',
+        },
+      },
+    ],
+    sourceTypes: async () => [
+      {
+        id: 'video-tv',
+        pluginId: 'reader.tv',
+        label: 'TV 影视',
+        capabilities: [],
+        configSchema: {
+          properties: {
+            configUrls: { type: 'array', title: '配置源地址' },
+            liveUrl: { type: 'string', title: '直播源地址' },
+          },
+        },
+      },
+    ],
+    saveSource: vi.fn().mockResolvedValue({}),
+  };
+  const button = (text: string) =>
+    [...document.querySelectorAll<HTMLButtonElement>('button')].find((item) => item.textContent === text)!;
+  try {
+    await act(async () =>
+      render(
+        <RuntimeContext value={{ api } as any}>
+          <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={['/sources/manage/tv-1']}>
+              <Routes>
+                <Route path="/sources/manage/:sourceId" element={<SourceEditorPage />} />
+                <Route path="/sources" element={<p>保存完成</p>} />
+              </Routes>
+            </MemoryRouter>
+          </QueryClientProvider>
+        </RuntimeContext>,
+        root,
+      ),
+    );
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    expect(root.textContent).toContain('编辑来源');
+    expect(root.textContent).not.toContain('编辑书源');
+
+    await act(async () => button('删除来源').click());
+    expect(document.querySelector('[role="alertdialog"]')?.textContent).toContain('确定删除来源「客厅电视」？');
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')].find((b) => b.textContent === '取消')!.click());
+
+    const textarea = root.querySelector('textarea')!;
+    expect(textarea.value).toBe('https://a.example/tv.json\nhttps://b.example/tv.json');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+        textarea,
+        ' https://a.example/tv.json \n\nhttps://c.example/tv.json\n',
+      );
+      textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    expect(api.saveSource).toHaveBeenCalledWith('tv-1', {
+      name: '客厅电视',
+      config: {
+        configUrls: ['https://a.example/tv.json', 'https://c.example/tv.json'],
+        liveUrl: 'https://live.example/playlist.m3u',
+      },
+    });
+    expect(notify).toHaveBeenCalledWith('来源已保存', { kind: 'success' });
+    expect(root.textContent).toContain('保存完成');
+  } finally {
+    act(() => render(null, root));
+    client.clear();
+    root.remove();
+    vi.clearAllMocks();
+  }
+});

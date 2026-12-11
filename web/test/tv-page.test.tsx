@@ -215,3 +215,310 @@ it('filters HTTPS-only live channels from the overflow menu and hands off cleanl
   await act(async () => root.querySelector<HTMLButtonElement>('.tv-live-main')!.click());
   await vi.waitFor(() => expect(root.querySelector('[data-player]')?.textContent).toBe('c1-https'));
 });
+
+it('renders layered source status defaulting to supported, probes availability, and jumps to vod on click', async () => {
+  const statusPayload = {
+    summary: { total: 4, supported: 2, nonVod: 1, unsupported: 1 },
+    truncated: true,
+    rules: [
+      { id: 'cms_1', name: '量子资源', type: 'cms-json', category: 'supported' },
+      { id: 'xbpq_1', name: '极速影视', type: 'xbpq' },
+      { id: 'pan_1', name: '玩偶网盘', type: 'unsupported', category: 'non-vod' },
+      { id: 'jar_1', name: '安卓爬虫源', type: 'unsupported', reason: '安卓 DEX/JAR 爬虫尚未移植' },
+    ],
+    errors: [],
+  };
+  const pageWithStatus = {
+    ...base,
+    tabs: [
+      {
+        id: 'search',
+        title: '搜索',
+        forms: [
+          {
+            id: 'search',
+            title: 'search',
+            submit: '搜索',
+            fields: [
+              {
+                key: 'site',
+                type: 'select',
+                label: '来源',
+                options: [
+                  { value: 'cms_1', label: '量子资源' },
+                  { value: 'xbpq_1', label: '极速影视' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { id: 'live', title: '直播', forms: [] },
+    ],
+    outputs: [{ title: '来源状态', kind: 'json', text: JSON.stringify(statusPayload) }],
+  };
+  const sourcePage = vi.fn(async (_id: string, _page: string, action?: string, values?: Record<string, unknown>) => {
+    if (!action || action === 'refresh-config') return pageWithStatus;
+    if (action === 'probe') {
+      return {
+        ...base,
+        outputs: [
+          {
+            title: '测活结果',
+            kind: 'json',
+            text: JSON.stringify({
+              checkedAt: Date.now(),
+              total: 4,
+              okCount: 2,
+              results: [
+                { id: 'bttwoo', name: '比特', type: 'builtin', ok: true, count: 12, latencyMs: 180 },
+                { id: 'wencai', name: '文采', type: 'builtin', ok: false, count: 0, latencyMs: 900, error: '超时' },
+                { id: 'cms_1', name: '量子资源', type: 'cms-json', ok: true, count: 20, latencyMs: 320 },
+                { id: 'xbpq_1', name: '极速影视', type: 'xbpq', ok: false, count: 0, latencyMs: 1500, error: '超时' },
+              ],
+            }),
+          },
+        ],
+      };
+    }
+    return {
+      ...pageWithStatus,
+      sections: [{ title: '点播', items: [{ title: `来自 ${String(values?.site)}`, forms: [] }] }],
+    };
+  });
+  const api = {
+    baseUrl: 'https://reader.test',
+    sources: vi.fn().mockResolvedValue([source]),
+    sourcePage,
+    saveSource: vi.fn().mockResolvedValue(source),
+  };
+  act(() =>
+    render(
+      <RuntimeContext.Provider value={{ api } as any}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/tv?tab=sources']}>
+            <TvPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </RuntimeContext.Provider>,
+      root,
+    ),
+  );
+
+  // Default filter is 可用: shows CMS JSON & XBPQ, hides unsupported/non-vod
+  await vi.waitFor(() => expect(root.textContent).toContain('可用 2 · 未移植 1 · 网盘/工具 1'));
+  expect(root.querySelector('.tv-rule-status')?.textContent).toContain('量子资源');
+  expect(root.querySelector('.tv-rule-status')?.textContent).toContain('CMS JSON');
+  expect(root.querySelector('.tv-rule-status')?.textContent).toContain('XBPQ');
+  expect(root.querySelector('.tv-rule-status')?.textContent).not.toContain('安卓爬虫源');
+
+  // Top-right refresh in sources mode calls refresh-config, not discover
+  await act(async () => root.querySelector<HTMLButtonElement>('button[aria-label="刷新"]')!.click());
+  await vi.waitFor(() => expect(sourcePage).toHaveBeenCalledWith('tv-video', 'tv', 'refresh-config', {}));
+  expect(sourcePage).not.toHaveBeenCalledWith('tv-video', 'tv', 'discover', expect.anything());
+
+  // Switch to 未移植 shows explanation and unsupported rule
+  const unsupportedTab = [...root.querySelectorAll('.tv-chip')].find((b) => b.textContent?.includes('未移植')) as HTMLButtonElement;
+  await act(async () => unsupportedTab.click());
+  expect(root.textContent).toContain('网页端不运行安卓 DEX/JAR 字节码');
+  expect(root.querySelector('.tv-rule-status')?.textContent).toContain('安卓爬虫源');
+
+  // Switch to 网盘/工具 shows fallback reason and truncated hint
+  const nonVodTab = [...root.querySelectorAll('.tv-chip')].find((b) => b.textContent?.includes('网盘/工具')) as HTMLButtonElement;
+  await act(async () => nonVodTab.click());
+  expect(root.querySelector('.tv-rule-status')?.textContent).toContain('网盘、配置、推送或专用直播规则，不参与网页点播');
+  expect(root.textContent).toContain('规则较多，已优先展示可用来源');
+
+  // Switch back to 可用, run probe, then click supported source to jump to VOD
+  const supportedTab = [...root.querySelectorAll('.tv-chip')].find((b) => b.textContent?.includes('可用')) as HTMLButtonElement;
+  await act(async () => supportedTab.click());
+  const probeBtn = [...root.querySelectorAll('button')].find((b) => b.textContent === '测试可用性') as HTMLButtonElement;
+  await act(async () => probeBtn.click());
+  await vi.waitFor(() => expect(root.textContent).toContain('可用 · 20 条 · 320ms'));
+  expect(root.textContent).toContain('不可用 · 超时');
+  expect(root.textContent).toContain('内置源：比特 可用 · 文采 不可用');
+
+  const sourceRow = [...root.querySelectorAll<HTMLButtonElement>('.tv-rule-status button')].find((b) =>
+    b.textContent?.includes('量子资源'),
+  )!;
+  await act(async () => sourceRow.click());
+  await vi.waitFor(() =>
+    expect(sourcePage).toHaveBeenCalledWith('tv-video', 'tv', 'discover', { site: 'cms_1', category: '1' }),
+  );
+  await vi.waitFor(() => expect(root.textContent).toContain('来自 cms_1'));
+});
+
+it('syncs configUrls after saveSource invalidation, defaults VOD site to first choice, and re-searches on site switch', async () => {
+  useAuthStore.setState({ verifiedUser: { id: 'admin', username: 'test', role: 'admin', mediaEnabled: true } as any });
+  let savedUrls = ['https://old.example.test/tv.json'];
+  const multiChoiceBase = {
+    ...base,
+    tabs: [
+      {
+        id: 'search',
+        title: '搜索',
+        forms: [
+          {
+            id: 'search',
+            title: 'search',
+            submit: '搜索',
+            fields: [
+              {
+                key: 'site',
+                type: 'select',
+                label: '来源',
+                options: [
+                  { value: 'cms_first', label: '首选源' },
+                  { value: 'cms_second', label: '备用源' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { id: 'live', title: '直播', forms: [] },
+    ],
+  };
+  const sourcePage = vi.fn(async (_id: string, _page: string, action?: string, values?: Record<string, unknown>) => {
+    if (!action) return multiChoiceBase;
+    return {
+      ...multiChoiceBase,
+      sections: [{ title: '结果', items: [{ title: `${String(values?.site)}:${String(values?.query ?? 'discover')}`, forms: [] }] }],
+    };
+  });
+  const api = {
+    baseUrl: 'https://reader.test',
+    sources: vi.fn(async () => [{ ...source, config: { configUrls: savedUrls } }]),
+    sourcePage,
+    saveSource: vi.fn(async (_id: string, body: { config: { configUrls: string[] } }) => {
+      savedUrls = body.config.configUrls;
+      return { ...source, config: { configUrls: savedUrls } };
+    }),
+  };
+  act(() =>
+    render(
+      <RuntimeContext.Provider value={{ api } as any}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/tv?tab=sources']}>
+            <TvPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </RuntimeContext.Provider>,
+      root,
+    ),
+  );
+
+  // Verify textarea reflects saved configUrls and updates after save + invalidation
+  await vi.waitFor(() => expect(root.querySelector('textarea')?.value).toBe('https://old.example.test/tv.json'));
+  await act(async () => {
+    const field = root.querySelector('textarea')!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(
+      field,
+      'https://new.example.test/tv.json\nhttps://new.example.test/tv.json',
+    );
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => root.querySelector<HTMLButtonElement>('.tv-source-settings button[type="submit"]')!.click());
+  await vi.waitFor(() => expect(api.sources).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(root.querySelector('textarea')?.value).toBe('https://new.example.test/tv.json'));
+
+  // Switch to VOD tab: should default to choices[0].value ('cms_first')
+  const vodTab = [...root.querySelectorAll('.tv-tab-btn')].find((b) => b.textContent === '点播') as HTMLButtonElement;
+  await act(async () => vodTab.click());
+  await vi.waitFor(() =>
+    expect(sourcePage).toHaveBeenCalledWith('tv-video', 'tv', 'discover', { site: 'cms_first', category: '1' }),
+  );
+
+  // Type a search query, then switch source dropdown -> should auto re-search with new site
+  await act(async () => {
+    const input = root.querySelector<HTMLInputElement>('input[placeholder="输入片名搜索"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '流浪地球');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    const select = root.querySelector<HTMLSelectElement>('select')!;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'cms_second');
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await vi.waitFor(() =>
+    expect(sourcePage).toHaveBeenCalledWith('tv-video', 'tv', 'search', { site: 'cms_second', query: '流浪地球' }),
+  );
+});
+
+it('allows selecting all-sources (value="") in VOD dropdown and searches across all sites', async () => {
+  const allChoicesBase = {
+    ...base,
+    tabs: [
+      {
+        id: 'search',
+        title: '搜索',
+        forms: [
+          {
+            id: 'search',
+            title: 'search',
+            submit: '搜索',
+            fields: [
+              {
+                key: 'site',
+                type: 'select',
+                label: '来源',
+                options: [
+                  { value: '', label: '全部来源' },
+                  { value: 'cms_first', label: '首选源' },
+                  { value: 'cms_second', label: '备用源' },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+      { id: 'live', title: '直播', forms: [] },
+    ],
+  };
+  const sourcePage = vi.fn(async (_id: string, _page: string, action?: string, values?: Record<string, unknown>) => {
+    if (!action) return allChoicesBase;
+    return {
+      ...allChoicesBase,
+      sections: [{ title: '结果', items: [{ title: `${String(values?.site)}:${String(values?.query ?? 'discover')}`, forms: [] }] }],
+    };
+  });
+  const api = {
+    baseUrl: 'https://reader.test',
+    sources: vi.fn().mockResolvedValue([source]),
+    sourcePage,
+    saveSource: vi.fn().mockResolvedValue(source),
+  };
+  act(() =>
+    render(
+      <RuntimeContext.Provider value={{ api } as any}>
+        <QueryClientProvider client={client}>
+          <MemoryRouter initialEntries={['/tv']}>
+            <TvPage />
+          </MemoryRouter>
+        </QueryClientProvider>
+      </RuntimeContext.Provider>,
+      root,
+    ),
+  );
+
+  // Initial discover skips empty option and uses first non-empty site
+  await vi.waitFor(() =>
+    expect(sourcePage).toHaveBeenCalledWith('tv-video', 'tv', 'discover', { site: 'cms_first', category: '1' }),
+  );
+
+  // Type query and switch to 全部来源 (value="") -> stays selected and triggers multi-source search
+  await act(async () => {
+    const input = root.querySelector<HTMLInputElement>('input[placeholder="输入片名搜索"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '三体');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const select = root.querySelector<HTMLSelectElement>('select')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, '');
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(select.value).toBe('');
+  await vi.waitFor(() =>
+    expect(sourcePage).toHaveBeenCalledWith('tv-video', 'tv', 'search', { site: '', query: '三体' }),
+  );
+});

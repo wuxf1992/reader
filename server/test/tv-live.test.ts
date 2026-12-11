@@ -415,3 +415,169 @@ test('live-pref writes prefs once per call and preserves concurrent favorites du
   assert.equal(prefs.customSources.length, 1);
   assert.equal(writes - writesBefore, 2);
 });
+test('TVBox catalog classifies csp_XBPQ, csp_AppYsV2, non-vod tools/pan/live, and genuine Android spiders', async () => {
+  const load = createTvCatalog(async (url) => {
+    if (url.href === 'https://cfg.example.test/xbpq-remote.json') {
+      return {
+        url,
+        response: message(JSON.stringify({ 主页url: 'https://remote-xbpq.example.test/', 分类url: 'https://remote-xbpq.example.test/list/{cateId}.html' })),
+      };
+    }
+    return {
+      url,
+      response: message(
+        JSON.stringify({
+          sites: [
+            { key: 'x1', name: 'XBPQ对象', type: 3, api: 'csp_XBPQ', ext: { 主页url: 'https://obj-xbpq.example.test/', 分类url: 'https://obj-xbpq.example.test/s/{cateId}-{catePg}.html;;ak' } },
+            { key: 'x2', name: 'XBPQ字符串', type: 3, api: 'csp_xbpq', ext: '{"分类url":"https://str-xbpq.example.test/c/{cateId}.html"}' },
+            { key: 'x3', name: 'XBPQ远程', type: 3, api: 'CSP_XBPQ', ext: 'https://cfg.example.test/xbpq-remote.json' },
+            { key: 'x4', name: 'XBPQ私网拒绝', type: 3, api: 'csp_XBPQ', ext: { 主页url: 'http://127.0.0.1/vod' } },
+            { key: 'a1', name: 'AppYs字符串', type: 3, api: 'csp_AppYsV2', ext: 'https://app1.example.test/api.php/app/' },
+            { key: 'a2', name: 'AppYs对象url', type: 3, api: 'csp_appysv2', ext: { url: 'https://app2.example.test/api.php/app/' } },
+            { key: 'a3', name: 'AppYs对象api', type: 3, api: 'CSP_APPYSV2', ext: { api: 'https://app3.example.test/api.php/app/' } },
+            { key: 'a4', name: 'AppYs私网拒绝', type: 3, api: 'csp_AppYsV2', ext: 'http://127.0.0.1/api.php/app/' },
+            { key: 'n1', name: '推送', type: 3, api: 'csp_PushAgent' },
+            { key: 'n2', name: '配置中心', type: 3, api: 'csp_WexConfig' },
+            { key: 'n3', name: 'AList网盘', type: 3, api: 'csp_AListGuard' },
+            { key: 'n4', name: '专用直播', type: 3, api: 'csp_BiliLive' },
+            { key: 'n5', name: '网盘搜索', type: 3, api: 'csp_PanSou' },
+            { key: 'n6', name: '空白网盘', type: 3, api: 'csp_kongbai' },
+            { key: 'n7', name: 'WEX网盘', type: 3, api: 'csp_ainewduoduo' },
+            { key: 'n8', name: 'FTY非点播', type: 3, api: 'csp_doubao' },
+            { key: 'u1', name: '未知安卓爬虫', type: 3, api: 'csp_CustomAndroidSpider' },
+          ],
+        }),
+      ),
+    };
+  });
+
+  const catalog = await load(['https://cfg.example.test/tv.json'], ctx.signal);
+  const byName = new Map(catalog.rules.map((r) => [r.name, r]));
+
+  assert.equal(byName.get('XBPQ对象')!.type, 'xbpq');
+  assert.equal(byName.get('XBPQ对象')!.category, 'supported');
+  assert.equal(byName.get('XBPQ对象')!.origin, 'https://obj-xbpq.example.test');
+  assert.ok(byName.get('XBPQ对象')!.xbpqConfig);
+
+  assert.equal(byName.get('XBPQ字符串')!.type, 'xbpq');
+  assert.equal(byName.get('XBPQ字符串')!.category, 'supported');
+  assert.equal(byName.get('XBPQ字符串')!.origin, 'https://str-xbpq.example.test');
+
+  assert.equal(byName.get('XBPQ远程')!.type, 'xbpq');
+  assert.equal(byName.get('XBPQ远程')!.category, 'supported');
+  assert.equal(byName.get('XBPQ远程')!.origin, 'https://remote-xbpq.example.test');
+
+  assert.equal(byName.get('XBPQ私网拒绝')!.type, 'unsupported');
+  assert.equal(byName.get('XBPQ私网拒绝')!.category, 'unsupported');
+
+  assert.equal(byName.get('AppYs字符串')!.type, 'appysv2');
+  assert.equal(byName.get('AppYs字符串')!.category, 'supported');
+  assert.equal(byName.get('AppYs字符串')!.appYsBaseUrl, 'https://app1.example.test/api.php/app/');
+
+  assert.equal(byName.get('AppYs对象url')!.type, 'appysv2');
+  assert.equal(byName.get('AppYs对象url')!.appYsBaseUrl, 'https://app2.example.test/api.php/app/');
+
+  assert.equal(byName.get('AppYs对象api')!.type, 'appysv2');
+  assert.equal(byName.get('AppYs对象api')!.appYsBaseUrl, 'https://app3.example.test/api.php/app/');
+
+  assert.equal(byName.get('AppYs私网拒绝')!.type, 'unsupported');
+  assert.equal(byName.get('AppYs私网拒绝')!.category, 'unsupported');
+
+  for (const name of ['推送', '配置中心', 'AList网盘', '专用直播', '网盘搜索', '空白网盘', 'WEX网盘', 'FTY非点播']) {
+    const rule = byName.get(name)!;
+    assert.equal(rule.category, 'non-vod', `${name} should be non-vod`);
+    assert.equal(rule.type, 'unsupported');
+    assert.doesNotMatch(rule.reason!, /安卓爬虫尚未移植|规则版本不兼容/);
+  }
+
+  const unknown = byName.get('未知安卓爬虫')!;
+  assert.equal(unknown.category, 'unsupported');
+  assert.equal(unknown.reason, '安卓爬虫尚未移植到 Web');
+});
+
+test('loadTvCatalog forceRefresh bypasses memory and disk caches', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const cacheDir = await mkdtemp(join(tmpdir(), 'reader-tv-refresh-'));
+  try {
+    let version = 1;
+    let fetches = 0;
+    const load = createTvCatalog(async (url) => {
+      fetches++;
+      return {
+        url,
+        response: message(
+          JSON.stringify({
+            sites: [{ key: 's', name: `源V${version}`, type: 1, api: `https://v${version}.example.test/vod` }],
+          }),
+        ),
+      };
+    }, cacheDir);
+
+    const first = await load(['https://cfg.example.test/tv.json'], ctx.signal);
+    assert.equal(first.rules[0]!.name, '源V1');
+    assert.equal(fetches, 1);
+
+    version = 2;
+    const cached = await load(['https://cfg.example.test/tv.json'], ctx.signal);
+    assert.equal(cached.rules[0]!.name, '源V1');
+    assert.equal(fetches, 1);
+
+    const refreshed = await load(['https://cfg.example.test/tv.json'], ctx.signal, { forceRefresh: true });
+    assert.equal(refreshed.rules[0]!.name, '源V2');
+    assert.equal(fetches, 2);
+  } finally {
+    await rm(cacheDir, { recursive: true, force: true });
+  }
+});
+test('config imports resolve relative site.ext JSON, reject media site.ext, and forceRefresh keeps old cache on upstream failure', async () => {
+  let failAll = false;
+  const load = createTvCatalog(async (url) => {
+    if (failAll) {
+      return {
+        url,
+        response: Object.assign(Readable.from(['down']), {
+          statusCode: 503,
+          headers: { 'content-type': 'text/plain' },
+        }) as IncomingMessage,
+      };
+    }
+    if (url.href === 'https://cfg.example.test/sub/xbpq.json') {
+      return {
+        url,
+        response: message(JSON.stringify({ 主页url: 'https://rel-ext.example.test', 分类url: '/list/{cateId}.html' })),
+      };
+    }
+    if (url.href === 'https://cfg.example.test/sub/media.json') {
+      return {
+        url,
+        response: Object.assign(Readable.from(['fake-mp4']), {
+          statusCode: 200,
+          headers: { 'content-type': 'video/mp4' },
+        }) as IncomingMessage,
+      };
+    }
+    return {
+      url,
+      response: message(
+        JSON.stringify({
+          sites: [
+            { key: 'rel', name: '相对ext', type: 3, api: 'csp_XBPQ', ext: './xbpq.json' },
+            { key: 'med', name: '媒体ext', type: 3, api: 'csp_XBPQ', ext: './media.json' },
+          ],
+        }),
+      ),
+    };
+  });
+
+  const first = await load(['https://cfg.example.test/sub/tv.json'], ctx.signal);
+  assert.equal(first.rules.find((r) => r.name === '相对ext')!.type, 'xbpq');
+  assert.equal(first.rules.find((r) => r.name === '相对ext')!.origin, 'https://rel-ext.example.test');
+  assert.equal(first.rules.find((r) => r.name === '媒体ext')!.type, 'unsupported');
+
+  failAll = true;
+  const preserved = await load(['https://cfg.example.test/sub/tv.json'], ctx.signal, { forceRefresh: true });
+  assert.equal(preserved.configCount, 1);
+  assert.equal(preserved.rules.length, 2);
+});

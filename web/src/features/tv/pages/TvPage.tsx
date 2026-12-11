@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ExtensionForm, ExtensionPage } from '../../../api/sources.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useMediaEnabled } from '../../../shared/stores/features.ts';
@@ -26,6 +26,62 @@ interface CachedPage {
   version: string;
   page: ExtensionPage;
   at?: number;
+}
+type RuleCategory = 'supported' | 'non-vod' | 'unsupported';
+type RuleFilter = RuleCategory | 'all';
+interface RuleStatusItem {
+  id: string;
+  name: string;
+  type: string;
+  reason?: string;
+  category?: RuleCategory;
+}
+interface RuleStatusSummary {
+  total: number;
+  supported: number;
+  nonVod: number;
+  unsupported: number;
+  byType?: Record<string, number>;
+}
+interface ProbeItem {
+  id: string;
+  name: string;
+  type: string;
+  ok: boolean;
+  count: number;
+  latencyMs: number;
+  error?: string;
+}
+interface ProbeReport {
+  checkedAt?: number | string;
+  total: number;
+  okCount: number;
+  results: ProbeItem[];
+}
+
+const RULE_TYPE_LABELS: Record<string, string> = {
+  'cms-json': 'CMS JSON',
+  'cms-xml': 'CMS XML',
+  xbpq: 'XBPQ',
+  appysv2: 'AppYsV2',
+  drpy: '已移植爬虫',
+};
+
+function ruleCategoryOf(rule: RuleStatusItem): RuleCategory {
+  return rule.category ?? (rule.type === 'unsupported' ? 'unsupported' : 'supported');
+}
+
+const NON_VOD_FALLBACK_REASON = '网盘、配置、推送或专用直播规则，不参与网页点播';
+
+function ruleTypeLabel(rule: RuleStatusItem): string {
+  const category = ruleCategoryOf(rule);
+  if (category === 'non-vod') {
+    const reason = rule.reason || NON_VOD_FALLBACK_REASON;
+    if (rule.type === 'unsupported' || rule.type === 'non-vod') return reason;
+    return `${RULE_TYPE_LABELS[rule.type] ?? rule.type} · ${reason}`;
+  }
+  if (rule.type === 'unsupported') return rule.reason || '未移植';
+  return RULE_TYPE_LABELS[rule.type] ?? rule.type;
 }
 
 const FAV_STORAGE_KEY = 'reader.tv.liveFavorites';
@@ -153,6 +209,7 @@ function prewarmPlayerAssets(baseUrl: string) {
 export function TvPage() {
   const { api } = useRuntime(),
     enabled = useMediaEnabled();
+  const queryClient = useQueryClient();
   const admin = useAuthStore((s) => s.verifiedUser?.role === 'admin');
   const [params, setParams] = useSearchParams();
   const mode = params.get('tab') === 'live' ? 'live' : params.get('tab') === 'sources' ? 'sources' : 'vod';
@@ -176,7 +233,7 @@ export function TvPage() {
     placeholderData: () => (bootstrapKey ? readJson<ExtensionPage>(bootstrapKey) : undefined),
     retry: false,
   });
-  const [site, setSite] = useState('bttwoo'),
+  const [site, setSite] = useState<string | undefined>(undefined),
     [query, setQuery] = useState(params.get('q') ?? '');
   const [category, setCategory] = useState('1');
   const [results, setResults] = useState<ExtensionPage>(),
@@ -207,6 +264,8 @@ export function TvPage() {
     [error, setError] = useState('');
   const [configText, setConfigText] = useState(''),
     [configNotice, setConfigNotice] = useState('');
+  const [ruleFilter, setRuleFilter] = useState<RuleFilter>('supported');
+  const [probeReport, setProbeReport] = useState<ProbeReport | undefined>();
   const generation = useRef(0);
   const m3uTimer = useRef<number | undefined>(undefined);
   const liveSearchTimer = useRef<number | undefined>(undefined);
@@ -217,9 +276,23 @@ export function TvPage() {
     [api.baseUrl, source?.id],
   );
 
+  const savedConfigUrls = Array.isArray(source?.config?.configUrls) ? source.config.configUrls.join('\n') : '';
+  const lastSyncedConfigRef = useRef<{ sourceId?: string | undefined; urls: string }>({
+    sourceId: undefined,
+    urls: '',
+  });
   useEffect(() => {
-    setConfigText(Array.isArray(source?.config?.configUrls) ? source.config.configUrls.join('\n') : '');
-  }, [source?.id]);
+    const prev = lastSyncedConfigRef.current;
+    if (prev.sourceId !== source?.id) {
+      lastSyncedConfigRef.current = { sourceId: source?.id, urls: savedConfigUrls };
+      setConfigText(savedConfigUrls);
+      return;
+    }
+    if (prev.urls !== savedConfigUrls) {
+      lastSyncedConfigRef.current = { sourceId: source?.id, urls: savedConfigUrls };
+      setConfigText((current) => (current === prev.urls ? savedConfigUrls : current));
+    }
+  }, [source?.id, savedConfigUrls]);
 
   useEffect(
     () => () => {
@@ -363,6 +436,10 @@ export function TvPage() {
     [liveCacheKey, run],
   );
 
+  const choices = siteChoices(bootstrap.data);
+  const firstSite = choices.find((c) => c.value)?.value || 'bttwoo';
+  const activeSite = site ?? firstSite;
+
   useEffect(() => {
     generation.current++;
     setError('');
@@ -371,17 +448,20 @@ export function TvPage() {
     setEpisodes(undefined);
     setActiveChannelTitle('');
     setLiveMenuOpen(false);
-    if (source && enabled) {
-      if (mode === 'live') loadLive(liveSource, group, channelQuery, false, false, onlyFavorites);
-      else if (mode === 'vod' && !results)
-        void (params.get('q')?.trim()
-          ? run('search', { site, query }, '正在搜索点播…')
-          : run('discover', { site: site || 'bttwoo', category }, '正在加载点播…'));
+    if (source && enabled && mode === 'live') {
+      loadLive(liveSource, group, channelQuery, false, false, onlyFavorites);
     }
     return () => {
       generation.current++;
     };
   }, [mode, source?.id, enabled]);
+
+  useEffect(() => {
+    if (mode !== 'vod' || !source || !enabled || results || bootstrap.isPending) return;
+    void (params.get('q')?.trim()
+      ? run('search', { site: activeSite, query }, '正在搜索点播…')
+      : run('discover', { site: activeSite || firstSite, category }, '正在加载点播…'));
+  }, [mode, source?.id, enabled, bootstrap.isPending, results]);
 
   // Clear stale handoff bar when returning via browser Back (bfcache).
   useEffect(() => {
@@ -495,15 +575,33 @@ export function TvPage() {
   const liveForm = live?.tabs?.find((t) => t.id === 'live')?.forms[0];
   const liveSources = liveForm?.fields.find((f) => f.key === 'source')?.options ?? [];
   const groups = liveForm?.fields.find((f) => f.key === 'group')?.options ?? [];
-  const choices = siteChoices(bootstrap.data);
-
-  let ruleStatus: Array<{ id: string; name: string; type: string; reason?: string }> = [];
+  let ruleStatus: RuleStatusItem[] = [];
+  let ruleSummary: RuleStatusSummary | undefined;
+  let rulesTruncated = false;
   let configErrors: Array<{ url: string; message: string }> = [];
   try {
     const status = JSON.parse(bootstrap.data?.outputs?.find((o) => o.title === '来源状态')?.text ?? '{}');
-    ruleStatus = status.rules ?? [];
-    configErrors = status.errors ?? [];
+    ruleStatus = Array.isArray(status.rules) ? status.rules : [];
+    if (status.summary && typeof status.summary === 'object') ruleSummary = status.summary as RuleStatusSummary;
+    rulesTruncated = Boolean(status.truncated);
+    configErrors = Array.isArray(status.errors) ? status.errors : [];
   } catch {}
+
+  const supportedCount = ruleSummary?.supported ?? ruleStatus.filter((r) => ruleCategoryOf(r) === 'supported').length;
+  const unsupportedCount =
+    ruleSummary?.unsupported ?? ruleStatus.filter((r) => ruleCategoryOf(r) === 'unsupported').length;
+  const nonVodCount = ruleSummary?.nonVod ?? ruleStatus.filter((r) => ruleCategoryOf(r) === 'non-vod').length;
+  const totalRules = ruleSummary?.total ?? ruleStatus.length;
+  const filteredRules =
+    ruleFilter === 'all' ? ruleStatus : ruleStatus.filter((r) => ruleCategoryOf(r) === ruleFilter);
+  const probeById = useMemo(
+    () => new Map((probeReport?.results ?? []).map((item) => [item.id, item])),
+    [probeReport],
+  );
+  const builtinProbes = useMemo(
+    () => (probeReport?.results ?? []).filter((item) => item.type === 'builtin'),
+    [probeReport],
+  );
 
   let liveSubUrl = '';
   let liveUpdatedAt = 0;
@@ -644,7 +742,7 @@ export function TvPage() {
       if (episodes) {
         recordVodHistory({
           title: episodes.title,
-          site: String(form.values?.site ?? site),
+          site: String(form.values?.site ?? (activeSite || firstSite)),
           ref: String(form.values?.ref ?? ''),
           episodeTitle: item.title,
           poster: activeVodPoster,
@@ -652,8 +750,68 @@ export function TvPage() {
       }
       void run('play', form.values ?? {}, `正在解析 ${item.title}…`);
     },
-    [episodes, site, activeVodPoster, recordVodHistory, run],
+    [episodes, activeSite, firstSite, activeVodPoster, recordVodHistory, run],
   );
+
+  async function refreshTvConfig() {
+    if (!source) return;
+    const n = ++generation.current;
+    setBusy('正在刷新配置…');
+    setError('');
+    setConfigNotice('');
+    try {
+      const next = await api.sourcePage(source.id, 'tv', 'refresh-config', {});
+      if (generation.current !== n) return;
+      if (next?.outputs?.some((o) => o.title === '来源状态') || next?.tabs?.length) {
+        queryClient.setQueryData(['tv-page', api.baseUrl, source.id], next);
+        if (bootstrapKey) writeJson(bootstrapKey, next);
+      } else {
+        const refreshed = await bootstrap.refetch();
+        if (refreshed.error) throw refreshed.error;
+      }
+      setSite(undefined);
+      setResults(undefined);
+      setProbeReport(undefined);
+      setConfigNotice('已刷新 TVBox 配置与来源状态。');
+    } catch (reason) {
+      if (generation.current === n)
+        setError(reason instanceof Error ? reason.message : '配置刷新失败，请稍后重试。');
+    } finally {
+      if (generation.current === n) setBusy('');
+    }
+  }
+
+  async function probeSources() {
+    if (!source) return;
+    const n = ++generation.current;
+    setBusy('正在测试可用性…');
+    setError('');
+    try {
+      const next = await api.sourcePage(source.id, 'tv', 'probe', {});
+      if (generation.current !== n) return;
+      const raw = next?.outputs?.find((o) => o.title === '测活结果')?.text;
+      if (!raw) throw new Error('未返回测活结果');
+      const parsed = JSON.parse(raw) as ProbeReport;
+      setProbeReport({
+        ...parsed,
+        results: Array.isArray(parsed.results) ? parsed.results : [],
+      });
+    } catch (reason) {
+      if (generation.current === n)
+        setError(reason instanceof Error ? reason.message : '测活失败，请稍后重试。');
+    } finally {
+      if (generation.current === n) setBusy('');
+    }
+  }
+
+  function openVodSource(ruleId: string) {
+    setSite(ruleId);
+    setQuery('');
+    setEpisodes(undefined);
+    setPlayback(undefined);
+    setResults(undefined);
+    tab('vod');
+  }
 
   if (!enabled)
     return (
@@ -752,7 +910,11 @@ export function TvPage() {
               className="tv-icon-btn"
               aria-label="刷新"
               disabled={!!busy}
-              onClick={() => void run('discover', { site: site || 'bttwoo', category }, '正在刷新点播…')}
+              onClick={() =>
+                mode === 'sources'
+                  ? void refreshTvConfig()
+                  : void run('discover', { site: activeSite || firstSite, category }, '正在刷新点播…')
+              }
             >
               <Icon name="refresh" size={18} />
             </button>
@@ -775,18 +937,21 @@ export function TvPage() {
           onSubmit={(event: FormEvent) => {
             event.preventDefault();
             setPlayback(undefined);
-            void run('search', { site, query }, '正在搜索点播…');
+            void run('search', { site: activeSite, query }, '正在搜索点播…');
           }}
         >
           <label>
             点播来源
             <Select
-              value={site}
+              value={activeSite}
               onChange={(e) => {
                 const nextSite = e.currentTarget.value;
                 setSite(nextSite);
-                if (!episodes && !query.trim() && nextSite) {
-                  setPlayback(undefined);
+                setPlayback(undefined);
+                setEpisodes(undefined);
+                if (query.trim()) {
+                  void run('search', { site: nextSite, query }, '正在搜索点播…');
+                } else if (nextSite) {
                   void run('discover', { site: nextSite, category }, '正在加载点播…');
                 }
               }}
@@ -824,7 +989,7 @@ export function TvPage() {
               onChange={(e) => {
                 setCategory(e.currentTarget.value);
                 setPlayback(undefined);
-                void run('discover', { site: site || 'bttwoo', category: e.currentTarget.value }, '正在加载分类…');
+                void run('discover', { site: activeSite || firstSite, category: e.currentTarget.value }, '正在加载分类…');
               }}
             >
               <option value="1">电影</option>
@@ -843,6 +1008,7 @@ export function TvPage() {
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!source) return;
+                const n = ++generation.current;
                 setBusy('正在导入配置…');
                 setError('');
                 try {
@@ -855,15 +1021,25 @@ export function TvPage() {
                     throw new Error('没有可导入的配置地址；MD5 校验地址不能作为配置。');
                   const nextConfig: Record<string, unknown> = { ...source.config, configUrls };
                   await api.saveSource(source.id, { config: nextConfig });
+                  if (generation.current !== n) return;
+                  await queryClient.invalidateQueries({ queryKey: ['sources', api.baseUrl] });
+                  if (generation.current !== n) return;
                   const refreshed = await bootstrap.refetch();
+                  if (generation.current !== n) return;
                   if (refreshed.error) throw refreshed.error;
+                  const normalizedText = configUrls.join('\n');
+                  lastSyncedConfigRef.current = { sourceId: source.id, urls: normalizedText };
+                  setConfigText(normalizedText);
+                  setSite(undefined);
+                  setResults(undefined);
+                  setProbeReport(undefined);
                   setConfigNotice(
                     '已保存配置，来源列表已刷新。' + (skipped ? `已跳过 ${skipped} 个 MD5 校验地址。` : ''),
                   );
                 } catch (reason) {
-                  setError(reason instanceof Error ? reason.message : '配置导入失败');
+                  if (generation.current === n) setError(reason instanceof Error ? reason.message : '配置导入失败');
                 } finally {
-                  setBusy('');
+                  if (generation.current === n) setBusy('');
                 }
               }}
             >
@@ -892,17 +1068,103 @@ export function TvPage() {
             </p>
           ))}
           {ruleStatus.length > 0 && (
-            <details>
-              <summary>查看 {ruleStatus.length} 个来源的适配状态</summary>
-              <ul className="tv-rule-status">
-                {ruleStatus.map((rule) => (
-                  <li key={rule.id}>
-                    <strong>{rule.name}</strong>
-                    <span>{rule.type === 'unsupported' ? rule.reason : '已适配，实际可用性以搜索结果为准'}</span>
-                  </li>
+            <section aria-label="来源适配状态">
+              <header className="tv-live-section-head">
+                <h2>
+                  来源状态
+                  <span className="tv-live-count">
+                    可用 {supportedCount} · 未移植 {unsupportedCount} · 网盘/工具 {nonVodCount}
+                  </span>
+                </h2>
+                {supportedCount > 0 && (
+                  <div className="tv-live-head-tools">
+                    <button
+                      type="button"
+                      className="tv-filter-pill"
+                      disabled={!!busy}
+                      onClick={() => void probeSources()}
+                    >
+                      测试可用性
+                    </button>
+                  </div>
+                )}
+              </header>
+              <div className="tv-group-chips" role="group" aria-label="来源状态筛选">
+                {(
+                  [
+                    ['supported', `可用 ${supportedCount}`],
+                    ['unsupported', `未移植 ${unsupportedCount}`],
+                    ['non-vod', `网盘/工具 ${nonVodCount}`],
+                    ['all', `全部 ${totalRules}`],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className="tv-chip"
+                    aria-pressed={ruleFilter === key}
+                    onClick={() => setRuleFilter(key)}
+                  >
+                    {label}
+                  </button>
                 ))}
-              </ul>
-            </details>
+              </div>
+              {ruleFilter === 'unsupported' && (
+                <p className="tv-custom-notice">
+                  网页端不运行安卓 DEX/JAR 字节码，仅自动运行 CMS / XBPQ / AppYsV2 及已移植规则，其他规则请直接在「可用」列表选源或换用带 CMS/XBPQ 的配置。
+                </p>
+              )}
+              {probeReport && (
+                <p className="tv-custom-notice" role="status">
+                  测活完成：可用 {probeReport.okCount} / {probeReport.total}
+                  {builtinProbes.length > 0
+                    ? `（内置源：${builtinProbes.map((item) => `${item.name} ${item.ok ? '可用' : '不可用'}`).join(' · ')}）`
+                    : ''}
+                </p>
+              )}
+              {filteredRules.length === 0 ? (
+                <p className="tv-live-empty">当前分组暂无来源。</p>
+              ) : (
+                <ul className="tv-rule-status">
+                  {filteredRules.map((rule) => {
+                    const isSupported = ruleCategoryOf(rule) === 'supported';
+                    const probe = probeById.get(rule.id);
+                    const probeText = probe
+                      ? probe.ok
+                        ? `可用 · ${probe.count} 条 · ${probe.latencyMs}ms`
+                        : `不可用${probe.error ? ` · ${probe.error}` : ''}`
+                      : '';
+                    return (
+                      <li key={rule.id}>
+                        {isSupported ? (
+                          <button
+                            type="button"
+                            className="tv-live-main"
+                            disabled={!!busy}
+                            onClick={() => openVodSource(rule.id)}
+                          >
+                            <span className="tv-live-name-wrap">
+                              <strong>{rule.name}</strong>
+                              <span>
+                                {ruleTypeLabel(rule)}
+                                {probeText ? ` · ${probeText}` : ''}
+                              </span>
+                            </span>
+                            <Icon name="chevron-right" size={16} />
+                          </button>
+                        ) : (
+                          <>
+                            <strong>{rule.name}</strong>
+                            <span>{ruleTypeLabel(rule)}</span>
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {rulesTruncated && <p className="tv-custom-notice">规则较多，已优先展示可用来源。</p>}
+            </section>
           )}
         </section>
       )}

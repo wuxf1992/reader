@@ -5,6 +5,16 @@ import { badRequest } from '../lib/errors.ts';
 import { openPublicHttp, publicHttpUrl, readPublicText } from '../sources/public-http.ts';
 import { runTvRule } from './runtime.ts';
 import { record, type TvRule, type TvObject, type TvParse } from './config.ts';
+import {
+  appYsV2Discover,
+  appYsV2Episodes,
+  appYsV2Play,
+  appYsV2Search,
+  xbpqDiscover,
+  xbpqEpisodes,
+  xbpqPlay,
+  xbpqSearch,
+} from './xbpq.ts';
 const array = (v: unknown): TvObject[] =>
   Array.isArray(v) ? v.map(record) : v && typeof v === 'object' ? [record(v)] : [];
 const text = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
@@ -73,6 +83,21 @@ export async function tvRulePage(
   if (!Number.isInteger(pn) || pn < 1 || pn > 500) throw badRequest('无效页码');
   async function call(method: string, args: unknown[]): Promise<TvObject> {
     if (rule.type === 'drpy') return runRule(ctx, rule, method, args);
+    if (rule.type === 'xbpq' || rule.type === 'appysv2') {
+      const opts = { page: pn, signal: ctx.signal, open };
+      if (rule.type === 'xbpq') {
+        if (method === 'category') return xbpqDiscover(rule, String(args[0] ?? '') || undefined, opts);
+        if (method === 'search') return xbpqSearch(rule, String(args[0] ?? ''), opts);
+        if (method === 'detail') return xbpqEpisodes(rule, String(args[0] ?? ''), opts);
+        if (method === 'play') return xbpqPlay(rule, String(args[0] ?? ''), String(args[1] ?? ''), opts);
+      } else {
+        if (method === 'category') return appYsV2Discover(rule, String(args[0] ?? '') || undefined, opts);
+        if (method === 'search') return appYsV2Search(rule, String(args[0] ?? ''), opts);
+        if (method === 'detail') return appYsV2Episodes(rule, String(args[0] ?? ''), opts);
+        if (method === 'play') return appYsV2Play(rule, String(args[0] ?? ''), String(args[1] ?? ''), opts);
+      }
+      throw badRequest('不支持的视频操作');
+    }
     if (!rule.api) throw badRequest(rule.reason || '此来源尚未适配');
     const url = publicHttpUrl(rule.api);
     url.searchParams.set('ac', 'detail');
@@ -126,7 +151,7 @@ export async function tvRulePage(
   if (action === 'search' || action === 'discover') {
     const query = typeof values.query === 'string' ? values.query.trim() : '';
     if (action === 'search' && (!query || query.length > 200)) throw badRequest('请输入片名');
-    const category = values.category === 'animation' ? '3' : String(values.category || '1');
+    const category = rule.type === 'xbpq' || rule.type === 'appysv2' ? (values.category ? String(values.category) : '') : values.category === 'animation' ? '3' : String(values.category || '1');
     const result = await call(
       action === 'search' ? 'search' : 'category',
       action === 'search' ? [query, false, pn] : [category, pn, true, {}],
@@ -204,7 +229,7 @@ export async function tvRulePage(
     const index = Number(values.episode),
       ep = episodes[index];
     if (!Number.isInteger(index) || !ep) throw badRequest('无效剧集');
-    const play = rule.type === 'drpy' ? await call('play', [ep.flag, ep.id, []]) : { parse: 0, url: ep.id };
+    const play = rule.type === 'drpy' || rule.type === 'xbpq' || rule.type === 'appysv2' ? await call('play', [ep.flag, ep.id, []]) : { parse: 0, url: ep.id };
     let url: URL;
     const headers: Record<string, string> = {};
     if (Number(play.parse || 0) !== 0) {

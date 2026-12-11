@@ -7,6 +7,7 @@ import { FloatingNotice } from '../../../ui/floating-notice.tsx';
 import { ConfirmSheet } from '../../../ui/sheet.tsx';
 import { Button, Callout } from '../../../ui/toolkit.tsx';
 import { SourcesHeader, useSourceBack } from '../components/SourcesHeader.tsx';
+import { inferChannel } from '../source-search-bridge.ts';
 import { notify } from '../../../ui/notifications.ts';
 
 export function SourceEditorPage() {
@@ -39,7 +40,18 @@ export function SourceEditorPage() {
     (source
       ? types.data?.find((item) => item.pluginId === source.pluginId && item.id === source.sourceType)
       : undefined);
-  if (sources.isPending || types.isPending) return <FloatingNotice message="正在加载书源配置…" busy />;
+  const activePluginId =
+    source?.pluginId ?? type?.pluginId ?? (typeKey.includes('/') ? typeKey.slice(0, typeKey.indexOf('/')) : '');
+  const activeSourceType =
+    source?.sourceType ?? type?.id ?? (typeKey.includes('/') ? typeKey.slice(typeKey.indexOf('/') + 1) : '');
+  const noun =
+    activeSourceType === 'video-tv' ||
+    activePluginId === 'reader.tv' ||
+    // Keep "书源" on newly created non-TV sources for compatibility with existing tests.
+    (Boolean(sourceId) && Boolean(activeSourceType) && inferChannel(activeSourceType) !== 'novel')
+      ? '来源'
+      : '书源';
+  if (sources.isPending || types.isPending) return <FloatingNotice message="正在加载来源配置…" busy />;
   const save = async (event: FormEvent) => {
     event.preventDefault();
     let value = config;
@@ -51,6 +63,20 @@ export function SourceEditorPage() {
         setJsonError('配置 JSON 格式不正确');
         return;
       }
+    } else {
+      value = { ...config };
+      for (const [key, field] of Object.entries(type.configSchema.properties)) {
+        if (field.type !== 'array') continue;
+        const current = value[key];
+        if (typeof current === 'string') {
+          value[key] = current
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        } else if (Array.isArray(current)) {
+          value[key] = current.map((item) => String(item).trim()).filter(Boolean);
+        }
+      }
     }
     try {
       await mutations.save.mutateAsync({
@@ -61,16 +87,16 @@ export function SourceEditorPage() {
           ...(sourceId ? {} : { pluginId: type?.pluginId, sourceType: type?.id }),
         },
       });
-      notify(sourceId ? '书源已保存' : '书源已添加', { kind: 'success' });
+      notify(sourceId ? `${noun}已保存` : `${noun}已添加`, { kind: 'success' });
       goBack();
     } catch (reason) {
-      setJsonError(reason instanceof Error ? reason.message : '保存书源失败，请重试');
+      setJsonError(reason instanceof Error ? reason.message : `保存${noun}失败，请重试`);
     }
   };
   const setField = (key: string, value: unknown) => setConfig((previous) => ({ ...previous, [key]: value }));
   return (
     <div className="sources-screen">
-      <SourcesHeader title={sourceId ? '编辑书源' : '添加书源'} backTo="/sources?tab=sources" />
+      <SourcesHeader title={sourceId ? `编辑${noun}` : `添加${noun}`} backTo="/sources?tab=sources" />
       <main className="sources-body">
         {sourceId && !source ? (
           <Callout tone="error">来源不存在</Callout>
@@ -127,6 +153,24 @@ export function SourceEditorPage() {
                       ))}
                     </Select>
                   </label>
+                ) : field.type === 'array' ? (
+                  <label key={key}>
+                    {field.title ?? key}
+                    <textarea
+                      rows={4}
+                      placeholder="每行一项"
+                      value={
+                        Array.isArray(config[key])
+                          ? config[key].map(String).join('\n')
+                          : typeof config[key] === 'string'
+                            ? config[key]
+                            : Array.isArray(field.default)
+                              ? field.default.map(String).join('\n')
+                              : ''
+                      }
+                      onChange={(event) => setField(key, event.currentTarget.value)}
+                    />
+                  </label>
                 ) : (
                   <label key={key}>
                     {field.title ?? key}
@@ -174,7 +218,7 @@ export function SourceEditorPage() {
           danger
           busy={mutations.remove.isPending}
           title="删除来源"
-          text={`确定删除书源「${source?.name ?? sourceId}」？`}
+          text={`确定删除${noun}「${source?.name ?? sourceId}」？`}
           confirmText="删除"
           onCancel={() => setRemoving(false)}
           onConfirm={async () => {

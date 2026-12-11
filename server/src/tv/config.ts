@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { badRequest } from '../lib/errors.ts';
 import { openPublicHttp, publicHttpUrl, readPublicBytes } from '../sources/public-http.ts';
+import { parseXbpqRule, xbpqOrigin } from './xbpq.ts';
 
 const require = createRequire(import.meta.url);
 const aliases: Record<string, string> = require('./vendor/adapter-map.json');
@@ -23,20 +24,44 @@ const vodFty = new Set([
   'ygp-v1',
   'jumitv-v1',
 ]);
-const nonVod = /pan|panso|seedhub|szps|kkss|uuss|tingshu|yueting|qingting|kuwo|kanqiu|sport|wwe/;
+const nonVod = /pan|panso|seedhub|szps|kkss|uuss|tingshu|yueting|qingting|kuwo|kanqiu|sport|wwe|live/;
+const nonVodApi = /^csp_(?:(?:push|alist|kongbai|webdav|localfile|market)|.*(?:config|live|push|alist|webdav)|(?!.*japan).*pan)/i;
+const NON_VOD_REASON = '网盘、配置、推送或专用直播规则，不参与网页点播';
 export type TvObject = Record<string, any>;
 export const record = (value: unknown): TvObject =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as TvObject) : {};
 export interface TvRule {
   id: string;
   name: string;
-  type: 'drpy' | 'cms-json' | 'cms-xml' | 'unsupported';
+  type: 'cms-json' | 'cms-xml' | 'drpy' | 'xbpq' | 'appysv2' | 'unsupported';
+  category?: 'supported' | 'non-vod' | 'unsupported';
   origin: string;
   api?: string;
   adapter?: string;
   manifest?: TvObject;
+  xbpqConfig?: Record<string, unknown>;
+  appYsBaseUrl?: string;
   reason?: string;
   searchable?: boolean;
+}
+
+function extractAppYsBaseUrl(rawExt: unknown): string | undefined {
+  let candidate = '';
+  if (typeof rawExt === 'string') {
+    const trimmed = rawExt.trim();
+    if (trimmed.startsWith('{')) {
+      const obj = record(JSON.parse(stripComments(trimmed)));
+      candidate = typeof obj.url === 'string' ? obj.url : typeof obj.api === 'string' ? obj.api : '';
+    } else {
+      candidate = trimmed;
+    }
+  } else if (rawExt && typeof rawExt === 'object' && !Array.isArray(rawExt)) {
+    const obj = record(rawExt);
+    candidate = typeof obj.url === 'string' ? obj.url : typeof obj.api === 'string' ? obj.api : '';
+  }
+  candidate = candidate.trim();
+  if (!/^https?:\/\//i.test(candidate)) return undefined;
+  return publicHttpUrl(candidate).href;
 }
 export interface TvLiveSource {
   id: string;
@@ -189,14 +214,19 @@ export function createTvCatalog(
     raw: string,
     signal: AbortSignal,
     limit = 4 * 1024 * 1024,
+    opts?: { rejectMedia?: boolean; timeoutMs?: number },
   ): Promise<{ bytes: Buffer; url: URL }> {
     if (/\.md5(?:[?#]|$)/i.test(raw)) throw badRequest('这是校验地址，不是配置地址', 'TV_CONFIG_CHECKSUM');
     const { response, url } = await open(
       publicHttpUrl(raw),
       { 'User-Agent': 'okhttp/4.12.0', 'accept-encoding': 'gzip, deflate' },
-      AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+      AbortSignal.any([signal, AbortSignal.timeout(opts?.timeoutMs ?? 10000)]),
     );
-    if (response.statusCode !== 200) {
+    const mime = String(response.headers['content-type'] ?? '');
+    if (
+      response.statusCode !== 200 ||
+      (opts?.rejectMedia && (/^(?:video|audio)\//i.test(mime) || /mpegurl|octet-stream/i.test(mime)))
+    ) {
       response.destroy();
       throw badRequest('配置或规则文件暂时无法访问', 'TV_CONFIG_UNAVAILABLE');
     }
@@ -204,6 +234,7 @@ export function createTvCatalog(
   }
   async function buildCatalog(urls: string[], signal: AbortSignal): Promise<TvCatalog> {
     const catalog: TvCatalog = { rules: [], lives: [], parses: [], errors: [], configCount: 0 };
+    const started = Date.now();
     let programBytes = 0;
     const seen = new Set<string>(),
       jars = new Map<string, Promise<Buffer>>(),
@@ -265,7 +296,7 @@ export function createTvCatalog(
           } catch {}
         }
         for (const site of Array.isArray(doc.sites) ? doc.sites.slice(0, 500) : []) {
-          if (catalog.rules.length >= 1000) break;
+          if (catalog.rules.length >= 1000 || signal.aborted || Date.now() - started > 40000) break;
           const api = String(site.api || ''),
             ext = typeof site.ext === 'string' ? site.ext : JSON.stringify(site.ext ?? {});
           const signature = JSON.stringify([api, ext, site.jar || doc.spider || doc.jar]);
@@ -278,36 +309,99 @@ export function createTvCatalog(
               .replace(/[\u0000-\u001f]/g, '')
               .slice(0, 160),
             type: 'unsupported',
+            category: 'unsupported',
             origin: result.url.origin,
             searchable,
           };
+          const apiLower = api.trim().toLowerCase();
           if ([0, 1].includes(Number(site.type)) && /^https?:\/\//i.test(api)) {
             try {
               rule.api = publicHttpUrl(api, result.url).href;
               rule.origin = new URL(rule.api).origin;
               rule.type = Number(site.type) === 0 ? 'cms-xml' : 'cms-json';
+              rule.category = 'supported';
             } catch {
+              rule.category = 'unsupported';
               rule.reason = '接口地址不支持网页';
             }
+          } else if (apiLower === 'csp_xbpq') {
+            try {
+              let xbpqRaw: unknown = {};
+              if (site.ext && typeof site.ext === 'object' && !Array.isArray(site.ext)) {
+                xbpqRaw = site.ext;
+              } else if (typeof site.ext === 'string') {
+                const trimmed = site.ext.trim();
+                if (
+                  trimmed &&
+                  !trimmed.startsWith('{') &&
+                  (/^https?:\/\//i.test(trimmed) || /\.json(?:[?#]|$)/i.test(trimmed) || /^(?:\.\.?\/|\/)/.test(trimmed))
+                ) {
+                  const extUrl = publicHttpUrl(trimmed, result.url).href;
+                  const extRes = await download(extUrl, signal, 512 * 1024, { rejectMedia: true, timeoutMs: 5000 });
+                  xbpqRaw = JSON.parse(stripComments(extRes.bytes.toString('utf8').replace(/^\uFEFF/, '')));
+                } else if (trimmed) {
+                  xbpqRaw = JSON.parse(stripComments(trimmed));
+                }
+              }
+              const parsed = parseXbpqRule(xbpqRaw);
+              if (!parsed) {
+                rule.category = 'unsupported';
+                rule.reason = 'XBPQ 规则缺少有效公开地址';
+              } else {
+                rule.type = 'xbpq';
+                rule.category = 'supported';
+                rule.origin = xbpqOrigin(parsed);
+                rule.xbpqConfig = parsed;
+              }
+            } catch {
+              rule.category = 'unsupported';
+              rule.reason = 'XBPQ 规则配置不可访问或格式无效';
+            }
+          } else if (apiLower === 'csp_appysv2') {
+            try {
+              const baseUrl = extractAppYsBaseUrl(site.ext);
+              if (!baseUrl) {
+                rule.category = 'unsupported';
+                rule.reason = 'AppYsV2 规则缺少有效公开接口地址';
+              } else {
+                rule.type = 'appysv2';
+                rule.category = 'supported';
+                rule.appYsBaseUrl = baseUrl;
+                rule.origin = new URL(baseUrl).origin;
+              }
+            } catch {
+              rule.category = 'unsupported';
+              rule.reason = 'AppYsV2 规则缺少有效公开接口地址';
+            }
           } else {
-            const adapter = aliases[api.toLowerCase()];
+            const adapter = aliases[apiLower];
             rule.adapter = adapter;
-            if (!adapter)
-              rule.reason = /\.js(?:[?#]|$)/i.test(api)
-                ? 'JS 依赖播放器专用运行时，尚未适配'
-                : '安卓爬虫尚未移植到 Web';
-            else if (nonVod.test(adapter)) rule.reason = '网盘、音频或专用直播规则，请使用直播频道列表';
-            else
+            if (!adapter) {
+              if (nonVodApi.test(api.trim())) {
+                rule.category = 'non-vod';
+                rule.reason = NON_VOD_REASON;
+              } else {
+                rule.category = 'unsupported';
+                rule.reason = /\.js(?:[?#]|$)/i.test(api)
+                  ? 'JS 依赖播放器专用运行时，尚未适配'
+                  : '安卓爬虫尚未移植到 Web';
+              }
+            } else if (
+              nonVod.test(adapter) ||
+              (WEX_ADAPTERS.includes(adapter) && !VOD_WEX_ADAPTERS.includes(adapter)) ||
+              (FTY_ADAPTERS.includes(adapter) && !vodFty.has(adapter))
+            ) {
+              rule.category = 'non-vod';
+              rule.reason = NON_VOD_REASON;
+            } else
               try {
                 const bytes = await jar(String(site.jar || doc.spider || doc.jar || ''), result.url);
                 let cfg: TvObject, factory: string;
                 if (WEX_ADAPTERS.includes(adapter)) {
                   cfg = extractWex(bytes, adapter, ext);
-                  if (!VOD_WEX_ADAPTERS.includes(adapter)) throw Error('网盘规则');
                   factory = 'drpy-wex-vod-adapter.cjs';
                 } else if (FTY_ADAPTERS.includes(adapter)) {
                   cfg = extractFty(bytes, adapter, ext);
-                  if (!vodFty.has(adapter)) throw Error('专用直播规则');
                   factory = 'drpy-fty-vod-adapter.cjs';
                 } else {
                   if (adapter === 't4-v1') cfg = require('./vendor/drpy-t4-extractor.cjs').extractT4(bytes, ext);
@@ -324,6 +418,7 @@ export function createTvCatalog(
                 programBytes += programSize;
                 rule.origin = publicHttpUrl(String(cfg.origin)).href;
                 rule.type = 'drpy';
+                rule.category = 'supported';
                 rule.manifest = {
                   kind: 'drpy',
                   version: 1,
@@ -335,6 +430,7 @@ export function createTvCatalog(
                   requestTimeoutMs: 8000,
                 };
               } catch {
+                rule.category = 'unsupported';
                 rule.reason = '规则版本不兼容或规则文件不可访问，暂不能使用';
               }
           }
@@ -344,45 +440,53 @@ export function createTvCatalog(
         catalog.errors.push({ url: url.href, message: error instanceof Error ? error.message : '配置不可访问' });
       }
     }
-    const started = Date.now();
     for (let index = 0; index < Math.min(urls.length, 32); index += 2) {
       if (signal.aborted || Date.now() - started > 40000) break;
       await Promise.all(urls.slice(index, index + 2).map((url) => config(url)));
     }
     return catalog;
   }
-  return async function load(urls: string[], signal: AbortSignal): Promise<TvCatalog> {
+  return async function loadTvCatalog(
+    urls: string[],
+    signal: AbortSignal,
+    options?: { forceRefresh?: boolean },
+  ): Promise<TvCatalog> {
     if (!urls.length) return { rules: [], lives: [], errors: [], configCount: 0 };
     const key = JSON.stringify(urls);
-    let hit = cached.get(key) ?? readDisk(key);
-    if (hit && !cached.has(key)) setCached(key, hit);
-    if (hit) {
-      if (hit.expires <= Date.now() && !hit.refreshing) {
-        const current = hit;
-        current.refreshing = buildCatalog(urls, AbortSignal.timeout(45_000))
-          .then((fresh) => {
-            if (fresh.configCount || !current.value.configCount) {
-              setCached(key, { expires: Date.now() + CATALOG_TTL_MS, value: fresh });
-              writeDisk(key, fresh);
-            } else {
+    const prev = cached.get(key) ?? readDisk(key);
+    if (!options?.forceRefresh) {
+      if (prev && !cached.has(key)) setCached(key, prev);
+      if (prev) {
+        if (prev.expires <= Date.now() && !prev.refreshing) {
+          const current = prev;
+          current.refreshing = buildCatalog(urls, AbortSignal.timeout(45_000))
+            .then((fresh) => {
+              if (fresh.configCount || !current.value.configCount) {
+                setCached(key, { expires: Date.now() + CATALOG_TTL_MS, value: fresh });
+                writeDisk(key, fresh);
+              } else {
+                current.expires = Date.now() + 10 * 60_000;
+                delete current.refreshing;
+              }
+            })
+            .catch(() => {
               current.expires = Date.now() + 10 * 60_000;
               delete current.refreshing;
-            }
-          })
-          .catch(() => {
-            current.expires = Date.now() + 10 * 60_000;
-            delete current.refreshing;
-          });
+            });
+        }
+        return prev.value;
       }
-      return hit.value;
+      const pending = inflight.get(key);
+      if (pending) return pending;
     }
-    const pending = inflight.get(key);
-    if (pending) return pending;
     const req = buildCatalog(urls, signal)
       .then((catalog) => {
-        setCached(key, { expires: Date.now() + CATALOG_TTL_MS, value: catalog });
-        writeDisk(key, catalog);
-        return catalog;
+        if (catalog.configCount || !prev?.value.configCount) {
+          setCached(key, { expires: Date.now() + CATALOG_TTL_MS, value: catalog });
+          writeDisk(key, catalog);
+          return catalog;
+        }
+        return prev.value;
       })
       .finally(() => {
         if (inflight.get(key) === req) inflight.delete(key);
