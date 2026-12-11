@@ -581,3 +581,49 @@ test('config imports resolve relative site.ext JSON, reject media site.ext, and 
   assert.equal(preserved.configCount, 1);
   assert.equal(preserved.rules.length, 2);
 });
+test('live TV sorts CCTV numerically, satellite channels by zh-CN pinyin with quality variants adjacent, and preserves non-CCTV/satellite order', async () => {
+  const live = createLiveTv(async (url) => ({
+    url,
+    response: message(
+      [
+        '央卫,#genre#',
+        '浙江卫视,https://cdn.example.test/zj.m3u8',
+        'CCTV-10,https://cdn.example.test/c10.m3u8',
+        'CCTV第一剧场,https://cdn.example.test/cfirst.m3u8',
+        '湖南卫视,https://cdn.example.test/hn.m3u8',
+        'CCTV-2,https://cdn.example.test/c2.m3u8',
+        '北京卫视4K,https://cdn.example.test/bj4k.m3u8',
+        'CCTV-5+,https://cdn.example.test/c5p.m3u8',
+        'CCTV1综合,https://cdn.example.test/c1zh.m3u8',
+        'CCTV1,https://cdn.example.test/c1.m3u8',
+        '北京卫视,https://cdn.example.test/bj.m3u8',
+        'CCTV5,https://cdn.example.test/c5.m3u8',
+        '安徽卫视,https://cdn.example.test/ah.m3u8',
+        '电影轮播,#genre#',
+        '港片经典,https://cdn.example.test/m1.m3u8',
+        '动作大片,https://cdn.example.test/m2.m3u8',
+        '科幻精选,https://cdn.example.test/m3.m3u8',
+      ].join('\n'),
+    ),
+  }));
+
+  const page = extensionPage(await live(ctx, {}, 'live'));
+  const titles = page.sections![0]!.items.map((item) => item.title);
+  assert.deepEqual(titles, [
+    'CCTV1',
+    'CCTV1综合',
+    'CCTV-2',
+    'CCTV5',
+    'CCTV-5+',
+    'CCTV-10',
+    'CCTV第一剧场',
+    '安徽卫视',
+    '北京卫视',
+    '北京卫视4K',
+    '湖南卫视',
+    '浙江卫视',
+    '港片经典',
+    '动作大片',
+    '科幻精选',
+  ]);
+});

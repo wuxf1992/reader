@@ -272,6 +272,52 @@ function writeDiskCache(dir: string | undefined, url: string, payload: DiskLiveC
   } catch {}
 }
 
+const zhCollator = new Intl.Collator('zh-CN', { numeric: true });
+const QUALITY_SUFFIX_RE = /[\s_-]*(?:[48]k|uhd|fhd|hd|sd|1080p|720p|480p|超高清|超清|高清|标清|蓝光)+$/i;
+
+function liveChannelSortKey(title: string, index: number) {
+  const t = title.trim();
+  const cctv = /^cctv[-\s]*(\d+)(\+)?(.*)$/i.exec(t);
+  if (cctv) {
+    const extra = cctv[3]!.trim();
+    return { tier: 0, num: Number(cctv[1]), plus: cctv[2] ? 1 : 0, hasExtra: extra ? 1 : 0, extra, base: t, t, index };
+  }
+  if (/^(?:cctv|cgtn|cetv)/i.test(t)) {
+    return { tier: 1, num: 0, plus: 0, hasExtra: 0, extra: '', base: t, t, index };
+  }
+  if (t.includes('卫视')) {
+    const base = t.replace(QUALITY_SUFFIX_RE, '').trim() || t;
+    return { tier: 2, num: 0, plus: 0, hasExtra: base !== t ? 1 : 0, extra: '', base, t, index };
+  }
+  return { tier: 3, num: 0, plus: 0, hasExtra: 0, extra: '', base: '', t, index };
+}
+
+function compareLiveChannels(
+  a: ReturnType<typeof liveChannelSortKey>,
+  b: ReturnType<typeof liveChannelSortKey>,
+): number {
+  if (a.tier !== b.tier) return a.tier - b.tier;
+  if (a.tier === 0) {
+    return (
+      a.num - b.num ||
+      a.plus - b.plus ||
+      a.hasExtra - b.hasExtra ||
+      zhCollator.compare(a.extra, b.extra) ||
+      a.index - b.index
+    );
+  }
+  if (a.tier === 1) return zhCollator.compare(a.t, b.t) || a.index - b.index;
+  if (a.tier === 2) {
+    return (
+      zhCollator.compare(a.base, b.base) ||
+      a.hasExtra - b.hasExtra ||
+      zhCollator.compare(a.t, b.t) ||
+      a.index - b.index
+    );
+  }
+  return a.index - b.index;
+}
+
 export function createLiveTv(
   open = openPublicHttp,
   imported?: (ctx: SourceContext) => Promise<Array<{ id: string; name: string; url: string; ua?: string }>>,
@@ -497,22 +543,34 @@ export function createLiveTv(
         (!query || c.title.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
     );
     const demotedSet = new Set(prefs.demoted);
-    const grouped: Array<{ title: string; group: string; lines: LiveChannel[] }> = [];
-    const byKey = new Map<string, { title: string; group: string; lines: LiveChannel[] }>();
+    const grouped: Array<{
+      title: string;
+      group: string;
+      lines: LiveChannel[];
+      sortKey: ReturnType<typeof liveChannelSortKey>;
+    }> = [];
+    const byKey = new Map<string, (typeof grouped)[number]>();
     for (const channel of filtered) {
       const normalizedTitle = channel.title.toLocaleLowerCase().replace(/^cctv[-\s]+(?=\d)/, 'cctv');
       const key = channel.group + '\0' + normalizedTitle;
       let bucket = byKey.get(key);
       if (!bucket) {
-        bucket = { title: channel.title, group: channel.group, lines: [] };
+        bucket = {
+          title: channel.title,
+          group: channel.group,
+          lines: [],
+          sortKey: liveChannelSortKey(channel.title, grouped.length),
+        };
         byKey.set(key, bucket);
         grouped.push(bucket);
       }
       bucket.lines.push(channel);
     }
-    if (!group && cctvGroups.size > 0 && rawGroups.length > 1 && !cctvGroups.has(rawGroups[0]!)) {
-      grouped.sort((a, b) => (groupOrder.get(a.group) ?? 0) - (groupOrder.get(b.group) ?? 0));
-    }
+    grouped.sort(
+      (a, b) =>
+        (groupOrder.get(a.group) ?? 0) - (groupOrder.get(b.group) ?? 0) ||
+        compareLiveChannels(a.sortKey, b.sortKey),
+    );
     // Keep line numbering stable (HTTPS domain -> HTTPS IP -> HTTP domain -> HTTP IP -> demoted);
     // domain CDNs generally send CORS headers while bare-IP ISP relays rarely do.
     const lineScore = (channel: LiveChannel) => {
