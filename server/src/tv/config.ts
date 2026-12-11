@@ -1,5 +1,6 @@
 import { createDecipheriv, createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readdir, stat, unlink } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { badRequest } from '../lib/errors.ts';
@@ -129,12 +130,39 @@ const digest = (value: string) => createHash('sha256').update(value).digest('hex
 
 const CATALOG_TTL_MS = 60 * 60_000;
 
+export async function pruneTvDiskCache(dir: string, prefix: string, limit: number): Promise<void> {
+  try {
+      const names = (await readdir(dir)).filter((n) => n.startsWith(prefix) && n.endsWith('.json'));
+      if (names.length <= limit) return;
+      const entries = await Promise.all(
+        names.map(async (name) => {
+          const file = join(dir, name);
+          try {
+            return { file, mtimeMs: (await stat(file)).mtimeMs };
+          } catch {
+            return undefined;
+          }
+        }),
+      );
+      const stale = entries
+        .filter((x): x is { file: string; mtimeMs: number } => !!x)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(limit);
+      await Promise.all(stale.map((x) => unlink(x.file).catch(() => {})));
+  } catch {}
+}
+
 export function createTvCatalog(
   open = openPublicHttp,
   cacheDir = process.env.DATA_DIR ? join(process.env.DATA_DIR, 'tv-cache') : undefined,
 ) {
   const cached = new Map<string, { expires: number; value: TvCatalog; refreshing?: Promise<void> }>();
   const inflight = new Map<string, Promise<TvCatalog>>();
+  const setCached = (key: string, entry: { expires: number; value: TvCatalog; refreshing?: Promise<void> }) => {
+    if (cached.has(key)) cached.delete(key);
+    else if (cached.size >= 4) cached.delete(cached.keys().next().value!);
+    cached.set(key, entry);
+  };
   function readDisk(key: string): { expires: number; value: TvCatalog; refreshing?: Promise<void> } | undefined {
     if (!cacheDir) return undefined;
     try {
@@ -154,6 +182,7 @@ export function createTvCatalog(
       const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
       writeFileSync(tmp, JSON.stringify({ savedAt: Date.now(), value }));
       renameSync(tmp, file);
+      pruneTvDiskCache(cacheDir, 'catalog-', 8);
     } catch {}
   }
   async function download(
@@ -326,14 +355,14 @@ export function createTvCatalog(
     if (!urls.length) return { rules: [], lives: [], errors: [], configCount: 0 };
     const key = JSON.stringify(urls);
     let hit = cached.get(key) ?? readDisk(key);
-    if (hit && !cached.has(key)) cached.set(key, hit);
+    if (hit && !cached.has(key)) setCached(key, hit);
     if (hit) {
       if (hit.expires <= Date.now() && !hit.refreshing) {
         const current = hit;
         current.refreshing = buildCatalog(urls, AbortSignal.timeout(45_000))
           .then((fresh) => {
             if (fresh.configCount || !current.value.configCount) {
-              cached.set(key, { expires: Date.now() + CATALOG_TTL_MS, value: fresh });
+              setCached(key, { expires: Date.now() + CATALOG_TTL_MS, value: fresh });
               writeDisk(key, fresh);
             } else {
               current.expires = Date.now() + 10 * 60_000;
@@ -351,8 +380,7 @@ export function createTvCatalog(
     if (pending) return pending;
     const req = buildCatalog(urls, signal)
       .then((catalog) => {
-        if (cached.size >= 4) cached.delete(cached.keys().next().value!);
-        cached.set(key, { expires: Date.now() + CATALOG_TTL_MS, value: catalog });
+        setCached(key, { expires: Date.now() + CATALOG_TTL_MS, value: catalog });
         writeDisk(key, catalog);
         return catalog;
       })

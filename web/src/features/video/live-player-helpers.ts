@@ -9,7 +9,8 @@ export type LineProbe =
   | { state: 'dead'; status: number; at: number }
   | { state: 'cors'; at: number }
   | { state: 'timeout'; at: number }
-  | { state: 'mixed'; at: number };
+  | { state: 'mixed'; at: number }
+  | { state: 'skipped'; at: number };
 
 export const FIT_KEY = 'reader.live.videoFit';
 export const STATS_PIN_KEY = 'reader.live.alwaysShowStats';
@@ -68,15 +69,6 @@ export function readLocalFavs(key: string): string[] {
   }
 }
 
-export function buildLiveHash(title: string, url: string, kind: 'hls' | 'file'): string {
-  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
-  params.set('url', url);
-  params.set('title', title.slice(0, 300));
-  params.set('kind', kind);
-  params.set('mode', 'live');
-  return '#' + params.toString();
-}
-
 export function parseLineLabel(submit: string, idx: number): { name: string; meta: string; bad: boolean } {
   const match = /^([^(]+?)(?:\s*\(([^)]+)\))?$/.exec(submit.trim());
   const rawName = match?.[1]?.trim() || `线路 ${idx + 1}`;
@@ -109,7 +101,7 @@ export function formatResolution(w: number, h: number): string {
 }
 
 export function formatLatency(probe?: LineProbe): { text: string; tone: string } | null {
-  if (!probe) return null;
+  if (!probe || probe.state === 'skipped') return null;
   if (probe.state === 'testing') return { text: '测速中', tone: '' };
   if (probe.state === 'mixed') return { text: 'HTTP 源', tone: '' };
   if (probe.state === 'dead') return { text: `${probe.status} 不可用`, tone: 'is-slow' };
@@ -119,7 +111,14 @@ export function formatLatency(probe?: LineProbe): { text: string; tone: string }
   return { text: `${probe.ms}ms`, tone: probe.ms < 320 ? 'is-fast' : 'is-mid' };
 }
 
-export async function measureLineLatency(url: string, signal: AbortSignal): Promise<LineProbe> {
+export async function measureLineLatency(url: string, signal: AbortSignal, activeUrl?: string): Promise<LineProbe> {
+  if (activeUrl) {
+    try {
+      if (new URL(url).host === new URL(activeUrl).host) {
+        return { state: 'skipped', at: Date.now() };
+      }
+    } catch {}
+  }
   if (typeof window !== 'undefined' && window.location.protocol === 'https:' && url.startsWith('http:')) {
     return { state: 'mixed', at: Date.now() };
   }

@@ -199,29 +199,6 @@
   --reader-indicator-inset: max(var(--reader-page-margin), var(--reader-page-padding-inline));
 }
 
-:where(*) {
-  scrollbar-color: var(--reader-muted, var(--color-muted)) transparent;
-  scrollbar-width: thin;
-}
-@supports not (scrollbar-color: auto) {
-  :where(*)::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-  }
-  :where(*)::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  :where(*)::-webkit-scrollbar-thumb {
-    background: var(--reader-muted, var(--color-muted));
-    border-radius: var(--radius-sm);
-  }
-}
-@media (forced-colors: active) {
-  :where(*) {
-    scrollbar-color: auto !important;
-  }
-}
-
 *,
 *::before,
 *::after {
@@ -1000,59 +977,6 @@ book-content {
     color var(--motion-duration) var(--motion-ease),
     transform var(--motion-duration) var(--motion-ease),
     opacity var(--motion-duration) var(--motion-ease);
-}
-
-:where(.button, .icon-button, .top-button, .pager-step, .pager-page, .toc-list button):active:not(:disabled) {
-  transform: scale(0.97);
-}
-.button,
-.icon-button {
-  position: relative;
-}
-.busy-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--reader-muted);
-  font-size: var(--text-ui);
-}
-.busy-spinner {
-  display: inline-block;
-  flex: 0 0 auto;
-  width: 1rem;
-  height: 1rem;
-  border: 2px solid currentColor;
-  border-inline-end-color: transparent;
-  border-radius: 50%;
-  animation: spin 700ms linear infinite;
-}
-.button-busy {
-  color: transparent !important;
-  cursor: progress;
-}
-.button-busy > :not(.busy-spinner) {
-  visibility: hidden;
-}
-.button-busy > .busy-spinner {
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  color: var(--reader-ink);
-}
-.button.primary.button-busy > .busy-spinner {
-  color: var(--reader-paper);
-}
-.toc-list .busy-indicator {
-  margin-inline-start: auto;
-  white-space: nowrap;
-}
-@media (prefers-reduced-motion: reduce) {
-  .busy-spinner {
-    animation: none;
-  }
-  :where(.button, .icon-button, .top-button, .pager-step, .pager-page, .toc-list button):active {
-    transform: none;
-  }
 }
 
 /*
@@ -1864,36 +1788,6 @@ book-content {
   );
 }
 
-.book-card .chapter-update-badge,
-.home-resume-cover .chapter-update-badge {
-  position: absolute;
-  inset-block-start: 6px;
-  inset-inline-end: 6px;
-  min-width: 22px;
-  min-height: 22px;
-  padding: 2px 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-pill);
-  background: var(--color-brand);
-  color: var(--color-on-brand);
-  font-size: var(--text-meta);
-  font-weight: 650;
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
-.home-resume-cover .chapter-update-badge {
-  inset-block-start: 3px;
-  inset-inline-end: 3px;
-  min-width: 20px;
-  min-height: 20px;
-  padding: 2px 4px;
-  font-size: var(--text-micro);
-}
-
 .book-card .format-badge {
   position: absolute;
   inset-block-end: 0.3rem;
@@ -2164,68 +2058,6 @@ book-content {
  * Sheet (ui/sheet.tsx, styles/sheet.css). On a phone it stops at 62% of the screen
  * so the page being adjusted stays visible above it.
  */
-
-.scrim {
-  position: absolute;
-  inset: 0;
-  z-index: var(--reader-layer-panel);
-  background: color-mix(in srgb, var(--color-black) 42%, transparent);
-  animation: scrim-in var(--motion-duration) var(--motion-ease);
-}
-
-.reader-screen .scrim {
-  background: color-mix(in srgb, var(--reader-scrim-color) calc(var(--reader-scrim-opacity) * 100%), transparent);
-  /* Keep the system-bar tint and the painted backdrop on the same frame. */
-  animation: none;
-}
-
-@keyframes scrim-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.panel {
-  position: absolute;
-  inset-inline: 0;
-  bottom: 0;
-  z-index: var(--reader-layer-panel);
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  /* Half the reading area, and never more than three quarters of it: the reader
-     has to be able to see the page they are adjusting, and a sheet that covers
-     everything is the full-screen panel this replaced. */
-  height: min(62%, 34rem);
-  max-height: 78%;
-  background: var(--reader-surface);
-  border-top: 1px solid var(--reader-line);
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  box-shadow: var(--shadow-chrome-up);
-  animation: sheet-in var(--motion-duration) var(--motion-ease);
-}
-
-@keyframes sheet-in {
-  from {
-    transform: translateY(100%);
-  }
-  to {
-    transform: translateY(0);
-  }
-}
-
-.panel[hidden] {
-  display: none;
-}
-
-/* The grab handle. Decorative, so it is `aria-hidden` in the markup. */
-
-/* The count beside the title. Right-aligned against the ✕ rather than next to the
-   title, so the header reads as "title … count … close" and the closing control
-   stays exactly where the reader's thumb expects it. */
 
 .toc-list {
   list-style: none;
@@ -4687,30 +4519,6 @@ svg.icon {
   flex-shrink: 0;
   vertical-align: middle;
 }
-.reader-system-edge,
-.app-system-edge {
-  display: none;
-}
-@supports (-webkit-touch-callout: none) {
-  /* WebKit samples 4px inside the edge; 11px clears its 10px color-read threshold.
-     https://zenn.dev/uakihir0/articles/260920-ios27-pwa-blur
-     shortcut: private WebKit sampling behavior; revisit when iOS changes it. */
-  .reader-system-edge,
-  .app-system-edge {
-    display: block;
-    position: fixed;
-    inset: 0 0 auto;
-    height: 11px;
-    z-index: 2147483647;
-    pointer-events: none;
-    background-color: var(--reader-browser-paper, var(--reader-paper));
-    -webkit-background-clip: text;
-    background-clip: text;
-  }
-  .app-system-edge {
-    background-color: var(--color-bg);
-  }
-}
 .reader-screen {
   --reader-footer-height: calc(8.5rem + var(--safe-bottom));
 }
@@ -5393,25 +5201,6 @@ svg.icon {
   align-items: center;
   padding-top: calc(1.25rem + var(--safe-top));
   padding-bottom: var(--space-3);
-}
-.shelf-screen .shelf-title {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.shelf-screen .shelf-links {
-  flex: 0 0 auto;
-  max-width: none;
-  gap: 0.3rem;
-  margin: 0;
-  padding: 0;
-}
-.shelf-screen .shelf-links .collection-link.button {
-  flex: 0 0 auto;
-  min-width: 0;
-  padding-inline: 0.5rem;
-}
-.shelf-screen .shelf-links .collection-link.button > span {
-  flex: 0 0 auto;
 }
 .shelf-head-actions {
   margin-top: 0;

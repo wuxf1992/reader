@@ -92,9 +92,10 @@ afterEach(async () => {
 });
 
 it('shows tap-to-play prompt, opens manual line sheet, sends one atomic demote request, and queries cross-group favorites', async () => {
-  vi.spyOn(HTMLMediaElement.prototype, 'play').mockRejectedValue(
-    Object.assign(new Error('blocked'), { name: 'NotAllowedError' }),
-  );
+  vi.mocked(playSourceVideo).mockImplementationOnce((_el, _url, _kind, _live, _fail, _mode, _tracks, _stats, onBlocked) => {
+    void Promise.resolve().then(() => onBlocked?.());
+    return () => {};
+  });
   const action = vi.fn(async () => ({
     ...baseWorkspace,
     playback: { title: 'CCTV1', url: 'http://cdn.test/2.m3u8', kind: 'hls' as const, mode: 'live' as const, path: '/p' },
@@ -256,7 +257,7 @@ it('ignores NotSupportedError from premature play() before MSE attaches and flag
                 title: 'CCTV1',
                 forms: [
                   { id: 'live-play', title: 'CCTV1', submit: '线路 1 (HTTP)', fields: [], values: { channel: 'line-1', probe: 'http://cdn.test/1.m3u8' } },
-                  { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP)', fields: [], values: { channel: 'line-2', probe: 'http://cdn.test/2.m3u8' } },
+                  { id: 'live-play', title: 'CCTV1', submit: '线路 2 (HTTP)', fields: [], values: { channel: 'line-2', probe: 'http://cdn2.test/2.m3u8' } },
                 ],
               },
             ],

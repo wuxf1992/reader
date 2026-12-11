@@ -89,7 +89,8 @@ export class OfflineDownload {
   async clear(): Promise<void> {
     await this.pause(true);
     await this.cache.removeBook(this.manifest.book.id);
-    await this.update({ status: 'idle', completed: 0, total: 0, from: 1, to: 1, message: '' });
+    this.state = { ...this.state, status: 'idle', completed: 0, total: 0, from: 1, to: 1, message: '' };
+    this.emit();
   }
   private assertCurrent(signal: AbortSignal): void {
     signal.throwIfAborted();

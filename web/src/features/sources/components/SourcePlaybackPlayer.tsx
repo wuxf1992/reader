@@ -54,7 +54,8 @@ export function SourcePlaybackPlayer({
           src={playback.kind === 'hls' ? undefined : url}
           autoPlay
           controls
-          onError={() => setAudioError('无法直连音频源，请换线路或打开源地址。')}
+          onPlaying={() => setAudioError('')}
+          onError={playback.kind === 'hls' ? undefined : () => setAudioError('无法直连音频源，请换线路或打开源地址。')}
         />
         {audioError && <p role="alert">{audioError}</p>}
       </section>

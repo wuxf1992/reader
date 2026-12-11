@@ -337,8 +337,6 @@ describe('ReaderChrome', () => {
           theme,
           settingsOpen: true,
           settingsTab: 'appearance',
-          lastDayTheme: 'rose-pine-dawn-day',
-          lastNightTheme: 'nord-night',
         }),
         stage: document.createElement('div'),
         handlers: callbacks,

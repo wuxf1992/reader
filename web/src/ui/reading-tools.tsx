@@ -142,6 +142,14 @@ export function ReadingTools(props: ReadingToolsProps) {
   }
   useEffect(() => {
     alive.current = true;
+    return () => {
+      alive.current = false;
+      searchRun.current?.abort();
+      props.stopPreview();
+    };
+  }, []);
+
+  useEffect(() => {
     let unsubscribe: (() => void) | undefined,
       active = true;
     void action(async () => {
@@ -150,7 +158,7 @@ export function ReadingTools(props: ReadingToolsProps) {
       setTask(task);
       setDownloadReady(true);
       unsubscribe = task.onChange((state) => {
-        if (!alive.current) return;
+        if (!active || !alive.current) return;
         setDownload(state);
         if (state.status !== 'running') void storage().catch(() => undefined);
       });
@@ -162,12 +170,9 @@ export function ReadingTools(props: ReadingToolsProps) {
     });
     return () => {
       active = false;
-      alive.current = false;
       unsubscribe?.();
-      searchRun.current?.abort();
-      props.stopPreview();
     };
-  }, []);
+  }, [props.manifest.book.id, props.manifest.content?.revision]);
 
   async function search() {
     searchRun.current?.abort();
@@ -359,7 +364,7 @@ export function ReadingTools(props: ReadingToolsProps) {
                 setRemoveId('');
                 void action(async () => {
                   await props.onClearCache(id);
-                  setDownload(null);
+                  if (id === bookId) setDownload(null);
                   await storage();
                 });
               }}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
 import { describeError } from '../../../api/errors.ts';
-import type { SourceEntry, SourcePage } from '../../../api/sources.ts';
+import type { SourcePage } from '../../../api/sources.ts';
 import { newId } from '../../../core/id.ts';
 import { LazyCover } from '../../../ui/lazy-cover.tsx';
 import { notify } from '../../../ui/notifications.ts';
@@ -11,6 +11,7 @@ import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { Icon } from '../../../ui/icon.tsx';
 import {
   defaultPoolOptions,
+  sourceCoverUrl,
   sourceExploreLink,
   sourceSearchLink,
   type BridgeSource,
@@ -18,11 +19,6 @@ import {
 } from '../source-search-bridge.ts';
 
 const COMPACT_LIMIT = 8;
-
-const sourceCoverUrl = (sourceId: string, entry: SourceEntry) =>
-  entry.coverRef
-    ? `/api/v1/sources/${encodeURIComponent(sourceId)}/cover?entryRef=${encodeURIComponent(entry.ref)}&coverRef=${encodeURIComponent(entry.coverRef)}`
-    : null;
 
 export function CatalogSourcePanel({
   item,

@@ -1,4 +1,4 @@
-import type { ExtensionForm, ExtensionPage, SourceInstance } from '../../api/sources.ts';
+import type { ExtensionForm, ExtensionPage, SourceEntry, SourceInstance } from '../../api/sources.ts';
 import type { MediaChannel } from '../media/api/media-api.ts';
 
 export type BridgeChannel = 'novel' | 'comic' | 'video' | 'audiobook' | 'music';
@@ -62,7 +62,7 @@ export function classifySource(
   }
 
   const pageId = source.descriptor.extensions?.pages?.[0]?.id;
-  if (isMedia && (options.admin || source.pluginId === 'reader.tv') && pageId) {
+  if (isMedia && options.admin && pageId) {
     return {
       source,
       channel,
@@ -240,4 +240,10 @@ export function extractExtensionSearchView(page: ExtensionPage, pool: string): E
     isEpisodesView,
     suggestBackupPool,
   };
+}
+
+export function sourceCoverUrl(sourceId: string, entry: Pick<SourceEntry, 'ref' | 'coverRef'>): string | null {
+  return entry.coverRef
+    ? `/api/v1/sources/${encodeURIComponent(sourceId)}/cover?entryRef=${encodeURIComponent(entry.ref)}&coverRef=${encodeURIComponent(entry.coverRef)}`
+    : null;
 }

@@ -7,7 +7,7 @@ import { assertSafeRel, normalizeRel, resolveInside } from '../../lib/paths.ts';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import {
   capabilities,
   contentTypeFor,
@@ -576,14 +576,14 @@ export function registerLibraryRoutes(app: FastifyInstance, ctx: AppContext): vo
               ? 'image/webp'
               : 'image/jpeg';
     reply.header('content-type', mime);
-    const bytes = await readFile(abs);
-    const etag = '"' + createHash('md5').update(bytes).digest('hex') + '"';
+    const info = await stat(abs);
+    const etag = `"${info.size}-${Math.trunc(info.mtimeMs)}"`;
     reply.header('etag', etag);
     reply.header('cache-control', 'private, no-cache');
     reply.header('vary', 'origin, authorization');
     const validators = request.headers['if-none-match']?.split(',').map((value) => value.trim().replace(/^W\//, ''));
     if (validators?.some((value) => value === '*' || value === etag)) return reply.status(304).send();
-    return reply.send(bytes);
+    return reply.send(createReadStream(abs));
   });
 
   /**

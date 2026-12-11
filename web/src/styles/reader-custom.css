@@ -96,141 +96,14 @@ body,
   background-size: 768px 768px;
 }
 
-.source-book-detail-heading {
-  display: flex;
-  align-items: flex-start;
-  gap: 1rem;
-}
-.source-book-detail-cover {
-  flex: 0 0 clamp(70px, 20vw, 100px);
-  aspect-ratio: 2 / 3;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  border-radius: var(--radius-sm);
-  background: var(--reader-paper);
-  border: 1px solid var(--reader-line);
-  color: var(--reader-muted);
-  font-size: var(--text-label);
-}
-.source-book-detail-cover img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-.source-book-detail-title {
-  min-width: 0;
-}
-.source-book-detail-title .book-detail-author {
-  margin-block: 0.65rem;
-  overflow-wrap: anywhere;
-}
-.source-book-detail h4 {
-  margin-bottom: 0.5rem;
-}
-.source-book-detail .book-detail-description {
-  margin-block: 0.5rem;
-}
-
-.source-directory-trigger {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  width: 100%;
-  min-height: 48px;
-  margin-block: 1rem;
-  padding: 0.75rem 0;
-  border: 0;
-  border-block: 1px solid var(--reader-line);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
-}
-.source-directory-trigger > span {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--reader-muted);
-  font-size: var(--text-body);
-}
-.source-directory-trigger:focus-visible {
-  outline: 2px solid var(--reader-accent);
-  outline-offset: 2px;
-}
-.source-directory-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-shrink: 0;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px solid var(--reader-line);
-}
-.source-directory-heading > div:first-child {
-  min-width: 0;
-}
-.source-directory-heading .segmented {
-  flex-shrink: 0;
-}
-.source-directory-heading h3 {
-  margin: 0;
-  font-size: var(--text-title);
-  overflow-wrap: anywhere;
-}
-.source-directory-heading p {
-  margin: 0.4rem 0 0;
-  color: var(--reader-muted);
-  font-size: var(--text-body);
-}
-.source-directory-modal {
-  display: flex;
-  flex-direction: column;
-  max-height: 75dvh;
-}
-.source-directory-modal .sheet-header {
-  flex-shrink: 0;
-}
-.source-directory-modal .sheet-body {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-.source-book-directory {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.source-book-directory ol {
-  margin-bottom: 0;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0;
-  list-style: none;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-.source-book-directory ol:focus-visible {
-  outline: 2px solid var(--reader-accent);
-  outline-offset: -2px;
-}
-.source-book-directory li {
-  padding: 0.55rem 0.5rem;
-  border-bottom: 1px solid var(--reader-line);
-}
-
 /* Native dialogs enter the top layer above the screen's brightness overlay. */
 .reader-screen .sheet {
   filter: brightness(var(--reader-brightness, 1));
 }
 
 /* The same compact palette picker appears in settings and the reader. */
-.theme-chips {
+.reader-screen .theme-chips,
+.theme-settings .theme-chips {
   display: flex;
   gap: 3px;
   padding: 3px;
@@ -272,6 +145,7 @@ body,
   font: inherit;
 }
 .reader-screen .theme-chips button,
+.media-screen .theme-settings .theme-chips button,
 .theme-settings .theme-chips button {
   flex: 1;
   min-height: 44px;
@@ -284,10 +158,12 @@ body,
   cursor: pointer;
 }
 .reader-screen .theme-chips button[aria-pressed="true"],
+.media-screen .theme-settings .theme-chips button[aria-pressed="true"],
 .theme-settings .theme-chips button[aria-pressed="true"] {
   background: var(--color-surface);
   color: var(--color-ink);
   font-weight: 600;
+  box-shadow: none;
   outline: 1px solid var(--color-brand-text);
   outline-offset: -1px;
 }
@@ -558,4 +434,156 @@ body,
   .theme-settings .theme-chips button:active {
     transform: none;
   }
+}
+
+/* Moved from reader.css: custom scrollbar, busy indicator, update badge, system edge & shelf topbar */
+:where(*) {
+  scrollbar-color: var(--reader-muted, var(--color-muted)) transparent;
+  scrollbar-width: thin;
+}
+@supports not (scrollbar-color: auto) {
+  :where(*)::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  :where(*)::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  :where(*)::-webkit-scrollbar-thumb {
+    background: var(--reader-muted, var(--color-muted));
+    border-radius: var(--radius-sm);
+  }
+}
+@media (forced-colors: active) {
+  :where(*) {
+    scrollbar-color: auto !important;
+  }
+}
+
+:where(.button, .icon-button, .top-button, .pager-step, .pager-page, .toc-list button):active:not(:disabled) {
+  transform: scale(0.97);
+}
+.button,
+.icon-button {
+  position: relative;
+}
+.busy-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--reader-muted);
+  font-size: var(--text-ui);
+}
+.busy-spinner {
+  display: inline-block;
+  flex: 0 0 auto;
+  width: 1rem;
+  height: 1rem;
+  border: 2px solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+.button-busy {
+  color: transparent !important;
+  cursor: progress;
+}
+.button-busy > :not(.busy-spinner) {
+  visibility: hidden;
+}
+.button-busy > .busy-spinner {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--reader-ink);
+}
+.button.primary.button-busy > .busy-spinner {
+  color: var(--reader-paper);
+}
+.toc-list .busy-indicator {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .busy-spinner {
+    animation: none;
+  }
+  :where(.button, .icon-button, .top-button, .pager-step, .pager-page, .toc-list button):active {
+    transform: none;
+  }
+}
+
+.book-card .chapter-update-badge,
+.home-resume-cover .chapter-update-badge {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: 6px;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-pill);
+  background: var(--color-brand);
+  color: var(--color-on-brand);
+  font-size: var(--text-meta);
+  font-weight: 650;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.home-resume-cover .chapter-update-badge {
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 2px 4px;
+  font-size: var(--text-micro);
+}
+
+.reader-system-edge,
+.app-system-edge {
+  display: none;
+}
+@supports (-webkit-touch-callout: none) {
+  /* WebKit samples 4px inside the edge; 11px clears its 10px color-read threshold.
+     https://zenn.dev/uakihir0/articles/260920-ios27-pwa-blur
+     shortcut: private WebKit sampling behavior; revisit when iOS changes it. */
+  .reader-system-edge,
+  .app-system-edge {
+    display: block;
+    position: fixed;
+    inset: 0 0 auto;
+    height: 11px;
+    z-index: 2147483647;
+    pointer-events: none;
+    background-color: var(--reader-browser-paper, var(--reader-paper));
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  .app-system-edge {
+    background-color: var(--color-bg);
+  }
+}
+
+.shelf-screen .shelf-title {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.shelf-screen .shelf-links {
+  flex: 0 0 auto;
+  max-width: none;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+}
+.shelf-screen .shelf-links .collection-link.button {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding-inline: 0.5rem;
+}
+.shelf-screen .shelf-links .collection-link.button > span {
+  flex: 0 0 auto;
 }

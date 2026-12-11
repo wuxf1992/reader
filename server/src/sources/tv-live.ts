@@ -7,6 +7,7 @@ import type { ExtensionPage } from './extensions.ts';
 import type { SourceContext } from './types.ts';
 import type { PlaybackRequest } from './source-playback.ts';
 import { openPublicHttp, publicHttpUrl, readPublicText, upstreamError } from './public-http.ts';
+import { pruneTvDiskCache } from '../tv/config.ts';
 
 const DEFAULT_LIVE_SOURCE = 'iptv';
 const lists: Array<{ id: string; name: string; url: string; ua?: string }> = [
@@ -267,6 +268,7 @@ function writeDiskCache(dir: string | undefined, url: string, payload: DiskLiveC
     const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
     writeFileSync(tmp, JSON.stringify(payload));
     renameSync(tmp, file);
+    pruneTvDiskCache(dir, 'live-', 24);
   } catch {}
 }
 
@@ -277,6 +279,11 @@ export function createLiveTv(
 ) {
   const cache = new Map<string, LiveCacheEntry>();
   const inflight = new Map<string, Promise<LiveCacheEntry>>();
+  const setCached = (key: string, entry: LiveCacheEntry) => {
+    if (cache.has(key)) cache.delete(key);
+    else if (cache.size >= 16) cache.delete(cache.keys().next().value!);
+    cache.set(key, entry);
+  };
 
   async function fetchLiveSource(
     source: { url: string; ua?: string },
@@ -295,7 +302,7 @@ export function createLiveTv(
       response.destroy();
       const renewed: LiveCacheEntry = { ...previous, updatedAt: now, expires: now + LIVE_CACHE_TTL_MS };
       delete renewed.refreshing;
-      cache.set(source.url, renewed);
+      setCached(source.url, renewed);
       return renewed;
     }
     if (response.statusCode !== 200 || /^video\//i.test(String(response.headers['content-type'] ?? ''))) {
@@ -313,7 +320,7 @@ export function createLiveTv(
         expires: now + LIVE_CACHE_TTL_MS,
       };
       delete renewed.refreshing;
-      cache.set(source.url, renewed);
+      setCached(source.url, renewed);
       writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: now });
       return renewed;
     }
@@ -326,8 +333,7 @@ export function createLiveTv(
       updatedAt: now,
       expires: now + LIVE_CACHE_TTL_MS,
     };
-    if (cache.size >= 16) cache.delete(cache.keys().next().value!);
-    cache.set(source.url, entry);
+    setCached(source.url, entry);
     writeDiskCache(cacheDir, source.url, { body, finalUrl: url.href, hash, ...(etag ? { etag } : {}), savedAt: now });
     return entry;
   }
@@ -423,7 +429,7 @@ export function createLiveTv(
     }
 
     let entry = cache.get(source.url) ?? readDiskCache(cacheDir, source.url);
-    if (entry && !cache.has(source.url)) cache.set(source.url, entry);
+    if (entry && !cache.has(source.url)) setCached(source.url, entry);
     const forceRefresh = values.refresh === true;
     if (!entry || forceRefresh) {
       const pending = !forceRefresh ? inflight.get(source.url) : undefined;

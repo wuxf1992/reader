@@ -1,3 +1,6 @@
+import { mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable } from 'node:stream';
@@ -8,6 +11,8 @@ import { createTvProvider } from '../src/sources/tv.ts';
 import { extensionPage } from '../src/sources/extensions.ts';
 import type { SourceContext } from '../src/sources/types.ts';
 import { publicHttpUrl, readPublicText } from '../src/sources/public-http.ts';
+import { decodeTvText } from '../src/tv/runtime.ts';
+import { pruneTvDiskCache } from '../src/tv/config.ts';
 
 function response(body: string, type = 'application/json') {
   return Object.assign(Readable.from([body]), {
@@ -134,4 +139,37 @@ test('metadata decompression limits the expanded body', async () => {
     }) as IncomingMessage;
   assert.equal(await readPublicText(compressed('metadata')), 'metadata');
   await assert.rejects(readPublicText(compressed('x'.repeat(10000)), 100));
+});
+
+test('decodeTvText strips quoted charsets and falls back to utf-8 on unknown encodings', () => {
+  const utf8 = Buffer.from('你好世界', 'utf8');
+  assert.equal(decodeTvText(utf8, 'text/html; charset="utf-8"'), '你好世界');
+  assert.equal(decodeTvText(utf8, "text/html; charset='utf-8'"), '你好世界');
+  assert.equal(decodeTvText(utf8, 'text/html; charset="not-a-real-charset"'), '你好世界');
+});
+
+test('pruneTvDiskCache deletes only oldest excess files matching prefix and keeps .tmp and other prefixes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'reader-tv-cache-'));
+  try {
+    const names = ['catalog-1.json', 'catalog-2.json', 'catalog-3.json', 'catalog-4.json'];
+    for (let i = 0; i < names.length; i += 1) {
+      const file = join(dir, names[i]!);
+      await writeFile(file, '{}');
+      const ts = new Date(1_700_000_000_000 + i * 10_000);
+      await utimes(file, ts, ts);
+    }
+    await writeFile(join(dir, 'catalog-inflight.json.tmp'), '{}');
+    await writeFile(join(dir, 'live-other.json'), '{}');
+
+    await pruneTvDiskCache(dir, 'catalog-', 2);
+    const remaining = (await readdir(dir)).sort();
+    assert.deepEqual(remaining, [
+      'catalog-3.json',
+      'catalog-4.json',
+      'catalog-inflight.json.tmp',
+      'live-other.json',
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

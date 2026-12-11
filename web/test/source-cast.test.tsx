@@ -43,7 +43,6 @@ it('Google Cast sends the original HLS URL and current position, without Reader 
           url="https://cdn.test/master.m3u8?token=keep"
           kind="hls"
           title="样片"
-          relaying={false}
         />,
         root,
       ),
@@ -61,13 +60,6 @@ it('Google Cast sends the original HLS URL and current position, without Reader 
     expect(pause).toHaveBeenCalledOnce();
     await act(async () => [...root.querySelectorAll('button')].find((b) => b.textContent === '停止投屏')!.click());
     expect(endSession).toHaveBeenCalledWith(true);
-    await act(async () =>
-      render(
-        <SourceCastControls media={media} url="https://cdn.test/master.m3u8" kind="hls" title="样片" relaying />,
-        root,
-      ),
-    );
-    expect(root.querySelector('button')).toBeNull();
   } finally {
     await act(async () => render(null, root));
     root.remove();

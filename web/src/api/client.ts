@@ -86,7 +86,7 @@ export interface ListQuery {
    * `title`. The list is the server's own `ListOptions.sort`, so the two cannot
    * drift.
    */
-  sort?: 'title' | 'author' | 'added' | 'updated' | 'recent';
+  sort?: 'title' | 'author' | 'added' | 'updated';
   order?: 'asc' | 'desc';
   /**
    * Restrict the list to books with a file inside this folder.
@@ -605,7 +605,7 @@ export class ReaderApi {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query)) {
       if (value === undefined || value === null || value === '') continue;
-      params.set(key, String(key === 'sort' && value === 'recent' ? 'updated' : value));
+      params.set(key, String(value));
     }
     const suffix = params.size > 0 ? `?${params.toString()}` : '';
     return this.get<BookListPage>(`/api/v1/books${suffix}`, options);
@@ -1320,7 +1320,7 @@ export class ReaderApi {
         // always revalidated, so an explicit refresh reaches the server.
         ...(options.fresh ||
         (/^\/api\/v1\/books\?/.test(path) &&
-          ['recent', 'updated'].includes(new URLSearchParams(path.split('?')[1]).get('sort') ?? '')) ||
+          new URLSearchParams(path.split('?')[1]).get('sort') === 'updated') ||
         isLiveNavigationQuery(path)
           ? { staleTime: 0 }
           : {}),

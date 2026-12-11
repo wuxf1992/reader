@@ -38,7 +38,7 @@ export function sourceVideoFormat(head: Uint8Array, mime: string): VideoFormat |
     .trimStart();
   if (text.startsWith('#EXTM3U')) return 'hls';
   if (head[0] === 0x46 && head[1] === 0x4c && head[2] === 0x56) return 'flv';
-  if (head[0] === 0x47) return 'mpegts';
+  if (head[0] === 0x47 && !/text\/html|text\/plain|application\/json/i.test(mime)) return 'mpegts';
   if (new TextDecoder().decode(head.subarray(4, 8)) === 'ftyp' || /video\/mp4/i.test(mime)) return 'file';
   if (/mpegurl/i.test(mime)) return 'hls';
   if (/mp2t/i.test(mime)) return 'mpegts';
@@ -182,10 +182,18 @@ export function playSourceVideo(
       video.addEventListener('error', decodeError);
       destroyEngine = () => {
         video.removeEventListener('error', decodeError);
-        player.pause();
-        player.unload();
-        player.detachMediaElement();
-        player.destroy();
+        try {
+          player.pause();
+        } catch {}
+        try {
+          player.unload();
+        } catch {}
+        try {
+          player.detachMediaElement();
+        } catch {}
+        try {
+          player.destroy();
+        } catch {}
       };
       player.on(mpegts.Events.ERROR, () =>
         fail('设备端播放失败，源站可能禁止跨域读取，或音视频编码不兼容。请换线路或使用本机播放器。'),
@@ -238,7 +246,11 @@ export function playSourceVideo(
       backBufferLength: live ? 15 : 60,
       ...(live ? { liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6 } : {}),
     });
-    destroyEngine = () => player.destroy();
+    destroyEngine = () => {
+      try {
+        player.destroy();
+      } catch {}
+    };
     let mediaRecoveries = 0;
     player.on(Hls.Events.ERROR, (_event, data) => {
       if (disposed) return;

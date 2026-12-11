@@ -123,7 +123,7 @@ export async function revalidateCachedNovelBook(params: {
   isOverridesUnchanged: (expected: ReadingOverrides) => boolean;
   currentSectionId: () => string | undefined;
   onFatalError: (error: ApiError) => void;
-  onManifestUpdated: (fresh: Manifest, content: BookContent, toc: ChromeTocEntry[]) => Promise<void>;
+  onManifestUpdated: (fresh: Manifest, content: BookContent, toc: ChromeTocEntry[]) => Promise<boolean>;
   onRemoteProgress: (progress: Progress, openingProgress: Progress | undefined) => Promise<void>;
 }): Promise<void> {
   const { book, run, openingProgress, initialOverrides, api, platform, publicationCache } = params;
@@ -171,14 +171,13 @@ export async function revalidateCachedNovelBook(params: {
         await publicationCache.putManifest(book.id, fresh);
         if (!current() || !fresh.content || !isStagedKind(fresh.content.kind)) return;
         // Publish the checked directory while keeping the current chapter and position intact.
-        manifest = fresh;
         const toc: ChromeTocEntry[] = fresh.content.items.map((item) => ({
           id: item.href,
           label: item.title,
           depth: 0,
           spine: item.seq,
         }));
-        await params.onManifestUpdated(fresh, fresh.content, toc);
+        if (await params.onManifestUpdated(fresh, fresh.content, toc)) manifest = fresh;
       })
       .catch((error) => {
         if (error instanceof ApiError && error.kind !== 'not_found') failed(error);

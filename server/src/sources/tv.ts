@@ -353,13 +353,13 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
         type: 'object',
         properties: {
           liveUrl: { type: 'string', title: '自定义直播列表地址（M3U / TXT，可留空）' },
-          relayProxyUrl: { type: 'string', title: '外部 HTTPS 转发代理前缀（选填，例如 https://proxy.example/?url=）' },
         },
       },
       extensions: { pages: [{ id: 'tv', title: 'TV 视频' }] },
     },
     validateConfig(config) {
       const value = object(config);
+      // Keep 'relayProxyUrl' in the allowlist so legacy saved configs can still be updated (ignored at runtime).
       if (Object.keys(value).some((key) => !['liveUrl', 'configUrls', 'relayProxyUrl'].includes(key)))
         throw badRequest('未知 TV 配置');
       if (value.configUrls !== undefined) {
@@ -374,12 +374,6 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       if (value.liveUrl !== undefined && value.liveUrl !== '') {
         if (typeof value.liveUrl !== 'string') throw badRequest('直播列表地址无效');
         publicHttpUrl(value.liveUrl);
-      }
-      if (value.relayProxyUrl !== undefined && value.relayProxyUrl !== '') {
-        if (typeof value.relayProxyUrl !== 'string' || value.relayProxyUrl.length > 512)
-          throw badRequest('外部转发地址无效');
-        const parsed = publicHttpUrl(value.relayProxyUrl);
-        if (parsed.protocol !== 'https:') throw badRequest('外部转发地址必须使用 HTTPS');
       }
     },
     async detail() {
@@ -398,18 +392,13 @@ export function createTvProvider(options: { open?: typeof openPublicHttp } = {})
       const playable = catalog.rules.filter((rule) => rule.type !== 'unsupported');
       const select = page.tabs![0]!.forms[0]!.fields.find((field) => field.key === 'site')!;
       select.options!.push(...playable.map((rule) => ({ value: rule.id, label: rule.name })));
-      const relayProxyUrl = typeof object(ctx.instance.config).relayProxyUrl === 'string'
-        ? String(object(ctx.instance.config).relayProxyUrl).trim()
-        : '';
-      if (catalog.configCount || catalog.errors.length || relayProxyUrl) {
-        if (catalog.configCount || catalog.errors.length)
-          page.notice = `已读入 ${catalog.configCount} 份配置：${playable.length} 个已适配规则，${catalog.rules.length - playable.length} 个需进一步适配${catalog.errors.length ? `，${catalog.errors.length} 个配置无法读取` : ''}。规则适配不代表源站始终可用。`;
+      if (catalog.configCount || catalog.errors.length) {
+        page.notice = `已读入 ${catalog.configCount} 份配置：${playable.length} 个已适配规则，${catalog.rules.length - playable.length} 个需进一步适配${catalog.errors.length ? `，${catalog.errors.length} 个配置无法读取` : ''}。规则适配不代表源站始终可用。`;
         page.outputs = [
           {
             title: '来源状态',
             format: 'json',
             text: JSON.stringify({
-              relayProxyUrl,
               rules: catalog.rules.map((rule) => ({
                 id: rule.id,
                 name: rule.name,

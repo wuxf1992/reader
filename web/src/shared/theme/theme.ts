@@ -553,12 +553,6 @@ export function localPaper(paper: ReaderPaper): ReaderPalette | null {
   const id = paper.startsWith('local-') ? paper.slice(6) : '';
   return Object.hasOwn(PALETTES, id) ? (id as ReaderPalette) : null;
 }
-export function paperColors(paper: Exclude<ReaderPaper, 'theme'>) {
-  const id = localPaper(paper);
-  if (!id) return readerPapers[paper as PaperId];
-  const p = PALETTES[id];
-  return { dark: p.scheme === 'dark', bg: p.background, ink: p.text, muted: p.muted, line: p.line };
-}
 export const paperIds = Object.keys(readerPapers) as PaperId[];
 export const validReaderPaper = (value: unknown): ReaderPaper =>
   value === 'theme' ||

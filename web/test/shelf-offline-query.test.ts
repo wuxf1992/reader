@@ -32,7 +32,7 @@ async function load(value: AppRuntime, sort: 'recent' | 'title' = 'recent', sear
 it('persists the online shelf for offline reopening', async () => {
   const value = runtime();
   await load(value);
-  expect(value.api.listBooks).toHaveBeenCalledWith(expect.objectContaining({ sort: 'recent' }), expect.anything());
+  expect(value.api.listBooks).toHaveBeenCalledWith(expect.objectContaining({ sort: 'updated' }), expect.anything());
   expect(shelfQuery(value).staleTime).toBe(0);
   expect(value.offline.replaceBooks).toHaveBeenCalledWith(books);
 });
@@ -96,7 +96,7 @@ it('passes combined filters without changing the per-account recent sort', async
   const options = shelfQuery(value, 2, 'recent', '甲', { status: 'reading', series: '系列', tag: '标签' });
   await (options.queryFn as Function)({ signal: new AbortController().signal });
   expect(value.api.listBooks).toHaveBeenCalledWith(
-    expect.objectContaining({ page: 2, sort: 'recent', search: '甲', status: 'reading', series: '系列', tag: '标签' }),
+    expect.objectContaining({ page: 2, sort: 'updated', search: '甲', status: 'reading', series: '系列', tag: '标签' }),
     expect.anything(),
   );
   expect(options.queryKey).toContain('one');

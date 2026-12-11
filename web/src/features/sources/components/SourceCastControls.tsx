@@ -63,13 +63,11 @@ export function SourceCastControls({
   url,
   kind,
   title,
-  relaying,
 }: {
   media: RefObject<HTMLVideoElement | null>;
   url: string;
   kind: string;
   title: string;
-  relaying: boolean;
 }) {
   const [airplay, setAirplay] = useState(false);
   const [remote, setRemote] = useState(false);
@@ -86,11 +84,11 @@ export function SourceCastControls({
     setRemote(typeof video?.remote?.prompt === 'function');
     setMessage('');
     setConnected(false);
-  }, [media, url, relaying]);
+  }, [media, url]);
   const failed = () => setMessage('未能连接电视。请确认手机和电视在同一局域网，且电视支持对应协议。');
   return (
     <div className="source-cast-controls">
-      {!relaying && airplay && (
+      {airplay && (
         <Button
           onClick={() => {
             try {
@@ -103,7 +101,7 @@ export function SourceCastControls({
           AirPlay 投屏
         </Button>
       )}
-      {!relaying && !airplay && google && (
+      {!airplay && google && (
         <Button
           disabled={busy}
           onClick={() => {
@@ -151,7 +149,7 @@ export function SourceCastControls({
           {busy ? '正在连接…' : ready ? 'Google Cast 投屏' : '准备 Google Cast'}
         </Button>
       )}
-      {!relaying && !airplay && !google && remote && (
+      {!airplay && !google && remote && (
         <Button
           onClick={() => {
             const video = media.current as RemoteVideo | null;
@@ -183,11 +181,7 @@ export function SourceCastControls({
           iPhone 请用 Safari 和支持 AirPlay 的电视；安卓请用 Chrome 和支持 Google Cast
           的电视。手机与电视需在同一局域网。仅支持 DLNA 的电视需要本地投屏应用。
         </p>
-        <p>
-          {relaying
-            ? '当前已确认使用服务器转发，网页投屏入口暂不可用。可恢复直连后再投屏。'
-            : '投屏向电视发送视频源地址，由电视连接视频源。源站限制或格式不兼容仍可能导致电视无法播放。'}
-        </p>
+        <p>投屏向电视发送视频源地址，由电视连接视频源。源站限制或格式不兼容仍可能导致电视无法播放。</p>
       </details>
     </div>
   );

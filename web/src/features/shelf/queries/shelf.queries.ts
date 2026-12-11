@@ -71,7 +71,7 @@ export function shelfQuery(
               scope: 'shelf',
               page,
               pageSize: 60,
-              sort,
+              sort: sort === 'recent' ? 'updated' : sort,
               order: sort === 'title' || sort === 'author' ? 'asc' : 'desc',
               search: search.trim(),
               ...(filters.status ? { status: filters.status } : {}),

@@ -60,7 +60,6 @@ export interface AppSettings extends ViewSettings {
   pageInsets: Record<'top' | 'bottom' | 'left' | 'right', number>;
   lastDayTheme: ViewSettings['theme'];
   lastNightTheme: ViewSettings['theme'];
-  readerSections: Record<'readout' | 'text' | 'theme' | 'paging', boolean>;
   readoutTopLeft: ReadoutMode;
   readoutTopRight: ReadoutMode;
   readoutBottomLeft: ReadoutMode;
@@ -135,7 +134,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'light',
   lastDayTheme: 'light',
   lastNightTheme: 'dark',
-  readerSections: { readout: true, text: true, theme: false, paging: true },
   fit: 'contain',
   direction: 'ltr',
   fontFamily: 'inherit',
@@ -203,11 +201,6 @@ export class SettingsStore {
             this.settings[key] = DEFAULT_APP_SETTINGS[key];
           }
           if (!parsed[key] && PALETTES[this.settings.theme].scheme === scheme) this.settings[key] = this.settings.theme;
-        }
-        this.settings.readerSections = { ...DEFAULT_APP_SETTINGS.readerSections };
-        for (const key of Object.keys(this.settings.readerSections) as Array<keyof AppSettings['readerSections']>) {
-          if (typeof parsed.readerSections?.[key] === 'boolean')
-            this.settings.readerSections[key] = parsed.readerSections[key];
         }
         if (typeof this.settings.autoCache !== 'boolean') this.settings.autoCache = DEFAULT_APP_SETTINGS.autoCache;
         if (

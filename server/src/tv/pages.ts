@@ -84,7 +84,7 @@ export async function tvRulePage(
       url.searchParams.set('t', String(args[0]));
       url.searchParams.set('pg', String(pn));
     }
-    const { response } = await openPublicHttp(
+    const { response } = await open(
       url,
       { 'User-Agent': 'okhttp/4.12.0', 'accept-encoding': 'gzip, deflate' },
       ctx.signal,

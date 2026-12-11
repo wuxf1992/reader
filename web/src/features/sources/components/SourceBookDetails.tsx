@@ -8,7 +8,9 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { sourceChapterCount } from '../../../ui/source-results.ts';
 import type { SourceEntry } from '../../../api/sources.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
+import { sourceCoverUrl } from '../source-search-bridge.ts';
 import { SourceOriginLinks } from './SourceOriginLinks.tsx';
+import '../styles/book-detail.css';
 
 export function SourceBookDetails({
   entry,
@@ -34,11 +36,7 @@ export function SourceBookDetails({
   const [descending, setDescending] = useState(true);
   const directoryOpen = location.state?.sourceDirectory === sourceId + ':' + entry.ref;
   const bookCover = entry.coverUrl?.startsWith('/api/v1/books/');
-  const coverPath = bookCover
-    ? entry.coverUrl
-    : entry.coverRef
-      ? `/api/v1/sources/${encodeURIComponent(sourceId)}/cover?entryRef=${encodeURIComponent(entry.ref)}&coverRef=${encodeURIComponent(entry.coverRef)}`
-      : null;
+  const coverPath = bookCover ? entry.coverUrl : sourceCoverUrl(sourceId, entry);
   const userId = api.currentSession()?.user.id;
   const cover = useCover(api, coverPath, bookCover || !directoryOpen);
   useEffect(() => {

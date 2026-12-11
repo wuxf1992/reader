@@ -10,11 +10,10 @@ import { LazyCover } from '../../../ui/lazy-cover.tsx';
 import { notify } from '../../../ui/notifications.ts';
 import { SearchableSelect } from '../../../ui/searchable-select.tsx';
 import { Button, Callout, Icon } from '../../../ui/toolkit.tsx';
-import { SourceBookDetails } from './SourceBookDetails.tsx';
-import { Sheet } from '../../../ui/sheet.tsx';
+import { SourceBookDetailSheet } from './SourceBookDetailSheet.tsx';
 import { BookMetadataSheet } from '../../../ui/book-metadata-sheet.tsx';
 import { ChangeCoverSheet, type CoverBook } from '../../../ui/change-cover-sheet.tsx';
-import { safeHttpUrl } from '../source-search-bridge.ts';
+import { safeHttpUrl, sourceCoverUrl } from '../source-search-bridge.ts';
 
 /** What a scan found, in the words of ui.md §4: what changed, or that nothing did. */
 export function describeScan(result: LibraryScanResult): string {
@@ -32,11 +31,6 @@ interface Crumb {
   ref?: string;
   title: string;
 }
-
-const coverUrl = (sourceId: string, entry: SourceEntry) =>
-  entry.coverRef
-    ? `/api/v1/sources/${encodeURIComponent(sourceId)}/cover?entryRef=${encodeURIComponent(entry.ref)}&coverRef=${encodeURIComponent(entry.coverRef)}`
-    : null;
 
 /**
  * 发现: walk what a source offers without a keyword.
@@ -407,7 +401,7 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
                     aria-label={`${entry.title} 详情`}
                     onClick={() => setDetail(entry)}
                   >
-                    <LazyCover url={coverUrl(selectedId, entry)} title={entry.title} />
+                    <LazyCover url={sourceCoverUrl(selectedId, entry)} title={entry.title} />
                     <strong>{entry.title}</strong>
                     <small>{entry.authors?.join(' / ') || '作者未知'}</small>
                   </button>
@@ -419,7 +413,7 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
             <div className="explore-books">
               {page.items.map((entry) => (
                 <article className="explore-book" key={entry.ref}>
-                  <LazyCover url={coverUrl(selectedId, entry)} title={entry.title} />
+                  <LazyCover url={sourceCoverUrl(selectedId, entry)} title={entry.title} />
                   <div className="explore-book-text">
                     <strong>{entry.title}</strong>
                     <small>
@@ -457,55 +451,34 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
         )}
       </section>
       {detail && (
-        <Sheet title={detail.title || '书籍详情'} onClose={() => setDetail(null)}>
-          <div className="sheet-form">
-            {detailQuery.isPending && <p>正在读取书籍详情…</p>}
-            {detailQuery.error && <Callout tone="error">{detailQuery.error.message}</Callout>}
-            <SourceBookDetails
-              key={selectedId + ':' + detail.ref}
-              entry={detail}
-              sourceId={selectedId}
-              sourceName={selected?.name}
-              inShelf={!!(acquired[detail.ref] || detail.shelfBookId || detail.metadata?.publicationId)}
-              canPreview={!!selected?.descriptor?.capabilities.includes('acquire.chapters') && !detailQuery.isFetching}
-              onChapterCount={(ref, count) =>
-                setDetail((previous) =>
-                  previous?.ref === ref
-                    ? { ...previous, metadata: { ...previous.metadata, chapterCount: count } }
-                    : previous,
-                )
+        <SourceBookDetailSheet
+          detail={detail}
+          sourceId={selectedId}
+          sourceName={selected?.name}
+          inShelf={!!(acquired[detail.ref] || detail.shelfBookId || detail.metadata?.publicationId)}
+          canPreview={!!selected?.descriptor?.capabilities.includes('acquire.chapters') && !detailQuery.isFetching}
+          onChapterCount={(ref, count) =>
+            setDetail((previous) =>
+              previous?.ref === ref
+                ? { ...previous, metadata: { ...previous.metadata, chapterCount: count } }
+                : previous,
+            )
+          }
+          pending={detailQuery.isPending}
+          error={detailQuery.error}
+          acquiring={acquire.isPending}
+          onAcquire={acquireEntry}
+          onClose={() => setDetail(null)}
+          {...(local && admin
+            ? {
+                onEdit: () => {
+                  setEditing(detail.ref);
+                  setDetail(null);
+                },
+                onChangeCover: () => void changeCover(detail.ref),
               }
-            />
-            {(detail.options?.length ? detail.options : [{ id: '', label: '加入书架' }]).map((option) => (
-              <Button
-                key={option.id}
-                disabled={
-                  !!(acquired[detail.ref] || detail.shelfBookId || detail.metadata?.publicationId) ||
-                  option.available === false
-                }
-                busy={acquire.isPending}
-                onClick={() => acquireEntry(detail, option.id)}
-              >
-                {acquired[detail.ref] || detail.shelfBookId || detail.metadata?.publicationId
-                  ? '已加入书架'
-                  : option.label}
-              </Button>
-            ))}
-            {local && admin && (
-              <div className="book-detail-manage">
-                <Button
-                  onClick={() => {
-                    setEditing(detail.ref);
-                    setDetail(null);
-                  }}
-                >
-                  编辑信息
-                </Button>
-                <Button onClick={() => void changeCover(detail.ref)}>更换封面</Button>
-              </div>
-            )}
-          </div>
-        </Sheet>
+            : {})}
+        />
       )}
       {editing && <BookMetadataSheet bookId={editing} onClose={() => setEditing(null)} onSaved={changed} />}
       {covering && <ChangeCoverSheet book={covering} onClose={() => setCovering(null)} onChanged={changed} />}

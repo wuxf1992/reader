@@ -8,6 +8,8 @@ import { playerEndpoint } from '../sources/device-playback.ts';
 import {
   LibraryPlayerClient,
   SourcePlayerClient,
+  buildPlayerHash,
+  resolveHttpsFallback,
   workspaceItems,
   type Video,
   type VideoItem,
@@ -39,14 +41,6 @@ const readRate = () => {
   return playbackRates.includes(value) ? value : 1;
 };
 const resumeKey = (key: string) => 'reader.video.resume:' + key;
-function buildVodHash(title: string, url: string, kind: 'hls' | 'file'): string {
-  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
-  params.set('url', url);
-  params.set('title', title.slice(0, 300));
-  params.set('kind', kind);
-  params.set('mode', 'vod');
-  return '#' + params.toString();
-}
 const sameItem = (video: Video | undefined, item: VideoItem) =>
   Boolean(
     video &&
@@ -158,7 +152,7 @@ export function VodPlayerView({
     if (changed || !active.current) {
       const next = await sourceClient!.video(state, signal);
       if (signal.aborted) return;
-      const nextHash = buildVodHash(next.title, next.url, next.kind);
+      const nextHash = buildPlayerHash(next.title, next.url, next.kind, 'vod');
       if (next.url.startsWith('http:') && location.protocol === 'https:') {
         const target = playerEndpoint(next.url, sourceClient!.base);
         if (!target) throw new Error('尚未配置 HTTP 播放入口，请从 Reader 更新后重试。');
@@ -283,6 +277,8 @@ export function VodPlayerView({
     alive.current = true;
     const abort = new AbortController();
     if (sourceClient) {
+      operation.current?.abort();
+      operation.current = abort;
       void sourceClient
         .load(abort.signal)
         .then((state) => accept(state, abort.signal, !video))
@@ -418,37 +414,11 @@ export function VodPlayerView({
         resolvedRedirectRef.current !== video.url
       ) {
         resolvedRedirectRef.current = video.url;
-        void sourceClient.resolveInfo(infoAbort.signal).then((resolved) => {
+        void resolveHttpsFallback(sourceClient, video, infoAbort.signal).then((result) => {
           if (disposed || failed) return;
-          if (resolved && resolved !== video.url) {
-            const nextKind: 'hls' | 'file' = /\.mp4(?:[?#]|$)/i.test(resolved) ? 'file' : 'hls';
-            const nextHash = buildVodHash(video.title, resolved, nextKind);
-            if (resolved.startsWith('http:')) {
-              const target = playerEndpoint(resolved, sourceClient.base);
-              if (target) {
-                location.replace(target + nextHash);
-                return;
-              }
-            }
-            try {
-              history.replaceState(null, '', nextHash);
-            } catch {}
-            setVideo((prev) => (prev ? { ...prev, url: resolved, kind: nextKind } : prev));
+          if (result.handled) {
+            if (result.next) setVideo((prev) => (prev ? { ...prev, ...result.next } : prev));
             return;
-          }
-          const pathname = (() => {
-            try {
-              return new URL(video.url).pathname;
-            } catch {
-              return '';
-            }
-          })();
-          if (!/\.(?:m3u8|mp4|flv|ts)$/i.test(pathname)) {
-            const httpPlayer = playerEndpoint('http://compat.invalid/', sourceClient.base);
-            if (httpPlayer) {
-              location.replace(httpPlayer + buildVodHash(video.title, video.url, video.kind));
-              return;
-            }
           }
           commitFailure(message);
         });
@@ -458,7 +428,11 @@ export function VodPlayerView({
     };
     const wait = (force = false) => {
       clearTimeout(timeout);
-      if (force || !element.paused) timeout = setTimeout(() => failure('缓冲超时，请重试或切换线路。'), 15_000);
+      if (force || !element.paused)
+        timeout = setTimeout(() => {
+          if (!force && element.paused) return;
+          failure('缓冲超时，请重试或切换线路。');
+        }, 15_000);
     };
     const playing = () => {
       started = true;
@@ -549,8 +523,12 @@ export function VodPlayerView({
       if (library) void library.renew().catch(() => setNotice('播放授权续期失败，请返回 Reader 重新打开。'));
     }, 10_000);
     const leave = () => void persist();
+    const onPause = () => {
+      clearTimeout(timeout);
+      void persist();
+    };
     window.addEventListener('pagehide', leave);
-    element.addEventListener('pause', leave);
+    element.addEventListener('pause', onPause);
     return () => {
       if (active.current === video) void persist();
       disposed = true;
@@ -558,7 +536,7 @@ export function VodPlayerView({
       clearTimeout(timeout);
       clearInterval(timer);
       window.removeEventListener('pagehide', leave);
-      element.removeEventListener('pause', leave);
+      element.removeEventListener('pause', onPause);
       element.removeEventListener('ended', ended);
       element.removeEventListener('timeupdate', boundary);
       element.removeEventListener('play', onPlayEvent);
@@ -983,7 +961,7 @@ export function VodPlayerView({
             )}
           </div>
           {video && !media.current?.disableRemotePlayback && (
-            <SourceCastControls media={media} url={video.url} kind={video.kind} title={video.title} relaying={false} />
+            <SourceCastControls media={media} url={video.url} kind={video.kind} title={video.title} />
           )}
           {video && (
             <div className="vod-external">

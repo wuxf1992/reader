@@ -420,12 +420,12 @@ export class ReaderScreen {
   }
 
   private applyReadingTheme(): void {
-    const surface = this.readerSurface();
+    const preference = this.readingPreference();
+    const dark = systemPrefersDark();
+    const surface = resolveReaderSurface(preference, dark);
     this.element.dataset['theme'] = surface.theme;
     this.element.dataset['mode'] = surface.mode;
-    this.element.dataset['readingTheme'] = selectedTheme(this.readingPreference(), systemPrefersDark());
-    if (surface.paper) this.element.dataset['paper'] = surface.paper;
-    else delete this.element.dataset['paper'];
+    this.element.dataset['readingTheme'] = selectedTheme(preference, dark);
     for (const key of ['ink', 'paper', 'surface', 'muted', 'line', 'accent', 'on-accent'])
       this.element.style.removeProperty(`--reader-${key}`);
     const tokens = themeTokens(surface);
@@ -1710,15 +1710,16 @@ export class ReaderScreen {
           this.handleLoadError(error);
         },
         onManifestUpdated: async (fresh, content, toc) => {
-          this.view?.updateWindow(content);
+          if (!this.view?.updateWindow(content)) return false;
           this.manifest = fresh;
           this.content = content;
           this.patch({
             toc,
             chapterCount: content.total,
-            chapterIndex: (this.view?.currentChapterPosition ?? 0) + 1,
+            chapterIndex: (this.view.currentChapterPosition ?? 0) + 1,
           });
           if (this.chrome.tocOpen) await this.refreshTocCache();
+          return true;
         },
         onRemoteProgress: (progress, opening) => this.considerRemoteProgress(progress, opening),
       });
@@ -3440,7 +3441,6 @@ export class ReaderScreen {
             'autoCacheChapters',
             'lastDayTheme',
             'lastNightTheme',
-            'readerSections',
           ].includes(key) && !READOUT_FIELDS.some((field) => field.key === key),
       )
     ) {
@@ -3925,9 +3925,6 @@ function settingsView(
     fontScale: settings.fontScale,
     lineHeight: settings.lineHeight,
     theme: settings.theme,
-    lastDayTheme: settings.lastDayTheme,
-    lastNightTheme: settings.lastNightTheme,
-    readerSections: settings.readerSections,
     fit: settings.fit,
     fontFamily: settings.fontFamily,
     pageInsets: settings.pageInsets,

@@ -345,7 +345,7 @@ it('keeps new chapter digits on the recent books without changing their order', 
   ).toEqual(recent.slice(0, 8).map((book) => book.id));
   expect(root.querySelector('[data-shelf-book-id="read-2"] .chapter-update-badge')?.textContent).toBe('3');
   expect(runtime.api.listBooks).toHaveBeenCalledWith(
-    expect.objectContaining({ sort: 'recent', order: 'desc' }),
+    expect.objectContaining({ sort: 'updated', order: 'desc' }),
     expect.anything(),
   );
   expect(root.querySelector('.home-section a[href="/shelf"]')?.textContent).toBe('查看书架');

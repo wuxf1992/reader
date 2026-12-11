@@ -8,13 +8,26 @@ import { openPublicHttp, publicHttpUrl, readPublicBytes } from '../sources/publi
 import type { TvRule, TvObject } from './config.ts';
 import { record } from './config.ts';
 
+export function decodeTvText(bytes: Uint8Array, contentType: string, fallbackEncoding?: unknown): string {
+  const raw =
+    /charset=([^;\s]+)/i.exec(contentType)?.[1] ||
+    (typeof fallbackEncoding === 'string' ? fallbackEncoding : '') ||
+    'utf-8';
+  const charset = raw.trim().replace(/^["']|["']$/g, '') || 'utf-8';
+  try {
+    return new TextDecoder(charset).decode(bytes);
+  } catch {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+}
+
 let activeWorkers = 0;
 export async function runTvRule(ctx: SourceContext, rule: TvRule, method: string, args: unknown[]): Promise<TvObject> {
   if (rule.type !== 'drpy' || !rule.manifest) throw badRequest(rule.reason || '此来源未适配');
   if (activeWorkers >= 5) throw new AppError(429, 'TV_BUSY', 'TV 正在解析其他来源，请稍后重试');
   activeWorkers++;
   let worker: Worker | undefined, state: string | undefined;
-  const pending = new Set<AbortController>();
+  const pending = new Map<number, AbortController>();
   try {
     state = await mkdtemp(join(tmpdir(), 'reader-tv-rule-'));
     const storageKey = 'drpy:' + rule.id,
@@ -40,17 +53,30 @@ export async function runTvRule(ctx: SourceContext, rule: TvRule, method: string
         } else if (message.kind === 'fatal') {
           clearTimeout(timer);
           reject(badRequest('规则无法启动', 'TV_RULE_FAILED'));
+        } else if (message.kind === 'cancel') {
+          const id = Number(message.id);
+          const controller = pending.get(id);
+          if (controller) {
+            pending.delete(id);
+            controller.abort();
+          }
         } else if (message.kind === 'http') {
+          const id = Number(message.id);
           const controller = new AbortController();
-          pending.add(controller);
+          pending.set(id, controller);
           const signal = AbortSignal.any([ctx.signal, controller.signal, AbortSignal.timeout(8000)]);
           const answer = (ok: boolean, value: unknown) => {
-            const bytes = Buffer.from(JSON.stringify(value)),
-              control = new Int32Array(message.buffer, 0, 4);
-            if (bytes.length > message.buffer.byteLength - 16) return;
+            const control = new Int32Array(message.buffer, 0, 4);
+            let status = ok ? 1 : 2;
+            let bytes = Buffer.from(JSON.stringify(value));
+            if (bytes.length > message.buffer.byteLength - 16) {
+              status = 2;
+              bytes = Buffer.from(JSON.stringify({ error: 'drpy_http_response' }));
+              if (bytes.length > message.buffer.byteLength - 16) return;
+            }
             Buffer.from(message.buffer, 16, bytes.length).set(bytes);
             Atomics.store(control, 1, bytes.length);
-            Atomics.store(control, 0, ok ? 1 : 2);
+            Atomics.store(control, 0, status);
             Atomics.notify(control, 0);
           };
           void (async () => {
@@ -93,18 +119,19 @@ export async function runTvRule(ctx: SourceContext, rule: TvRule, method: string
               const resultHeaders = Object.fromEntries(
                 Object.entries(response.headers).filter(([, value]) => typeof value === 'string'),
               );
-              const charset = /charset=([^;\s]+)/i.exec(type)?.[1] || message.sourceEncoding || 'utf-8';
               answer(true, {
                 code: response.statusCode,
                 content:
-                  message.options?.buffer === 2 ? bytes.toString('base64') : new TextDecoder(charset).decode(bytes),
+                  message.options?.buffer === 2
+                    ? bytes.toString('base64')
+                    : decodeTvText(bytes, type, message.sourceEncoding),
                 headers: resultHeaders,
                 url: finalUrl.href,
               });
             } catch {
               answer(false, { error: 'drpy_source_unavailable' });
             } finally {
-              pending.delete(controller);
+              if (pending.get(id) === controller) pending.delete(id);
             }
           })();
         }
@@ -144,7 +171,7 @@ export async function runTvRule(ctx: SourceContext, rule: TvRule, method: string
     } catch {}
     return result;
   } finally {
-    for (const controller of pending) controller.abort();
+    for (const controller of pending.values()) controller.abort();
     await worker?.terminate();
     if (state) await rm(state, { recursive: true, force: true });
     activeWorkers--;

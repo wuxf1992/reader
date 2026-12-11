@@ -1,7 +1,6 @@
 import { Select } from '../../../ui/select.tsx';
 import { notify } from '../../../ui/notifications.ts';
 import { Button, Callout } from '../../../ui/toolkit.tsx';
-import { Sheet } from '../../../ui/sheet.tsx';
 import { SourcesHeader } from '../components/SourcesHeader.tsx';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -9,7 +8,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { SourceEntry, SourcePage } from '../../../api/sources.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useSources } from '../hooks/sourceQueries.ts';
-import { SourceBookDetails } from '../components/SourceBookDetails.tsx';
+import { SourceBookDetailSheet } from '../components/SourceBookDetailSheet.tsx';
 import { mergePages, sourceChapterLabel, withChapterCount } from '../../../ui/source-results.ts';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
 import { newId } from '../../../core/id.ts';
@@ -284,44 +283,19 @@ export function SourceCatalogPage() {
         </section>
         {page && !busy && page.items.length === 0 && <Callout>没有找到匹配书籍。</Callout>}
         {detail && (
-          <Sheet onClose={() => setDetail(null)} title={detail.title || '书籍详情'}>
-            <div className="sheet-form">
-              {detailQuery.isPending && <FloatingNotice message="正在读取书籍详情…" busy />}
-              {detailQuery.error && <Callout tone="error">{detailQuery.error.message}</Callout>}
-              {detail && (
-                <>
-                  <SourceBookDetails
-                    key={sourceId + ':' + detail.ref}
-                    entry={detail}
-                    sourceId={sourceId}
-                    sourceName={source?.name}
-                    inShelf={detail.shelfBookId === undefined ? undefined : !!detail.shelfBookId}
-                    canPreview={hasChapters && !detailQuery.isFetching}
-                    onChapterCount={updateChapterCount}
-                  />
-                  {detail.options?.map((option) => (
-                    <Button
-                      key={option.id}
-                      disabled={!!detail.shelfBookId || option.available === false}
-                      busy={acquire.isPending}
-                      onClick={() => acquireEntry(detail, option.id)}
-                    >
-                      {detail.shelfBookId ? '已加入书架' : option.label}
-                    </Button>
-                  ))}
-                  {(!detail.options || detail.options.length === 0) && (
-                    <Button
-                      disabled={!!detail.shelfBookId}
-                      busy={acquire.isPending}
-                      onClick={() => acquireEntry(detail)}
-                    >
-                      {detail.shelfBookId ? '已加入书架' : '加入书架'}
-                    </Button>
-                  )}
-                </>
-              )}
-            </div>
-          </Sheet>
+          <SourceBookDetailSheet
+            detail={detail}
+            sourceId={sourceId}
+            sourceName={source?.name}
+            inShelf={detail.shelfBookId === undefined ? undefined : !!detail.shelfBookId}
+            canPreview={hasChapters && !detailQuery.isFetching}
+            onChapterCount={updateChapterCount}
+            pending={detailQuery.isPending}
+            error={detailQuery.error}
+            acquiring={acquire.isPending}
+            onAcquire={acquireEntry}
+            onClose={() => setDetail(null)}
+          />
         )}
       </main>
     </div>

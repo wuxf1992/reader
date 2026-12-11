@@ -1,7 +1,7 @@
 import { combineAbortSignals } from '../../core/abort.ts';
 import type { ExtensionPage, ExtensionForm } from '../../api/sources.ts';
 import type { Playback, Progress } from '../media/api/media-api.ts';
-import { libraryPlaybackUrl, readDevicePlayback } from '../sources/device-playback.ts';
+import { libraryPlaybackUrl, playerEndpoint, readDevicePlayback } from '../sources/device-playback.ts';
 import { safeHttpUrl } from '../sources/source-search-bridge.ts';
 
 export type Video = {
@@ -96,6 +96,57 @@ export function workspaceItems(page: ExtensionPage): VideoItem[] {
       forms: item.forms ?? [],
       id: JSON.stringify(item.forms?.[0]?.values ?? item.title),
     }));
+}
+export function buildPlayerHash(title: string, url: string, kind: 'hls' | 'file', mode: 'live' | 'vod'): string {
+  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+  params.set('url', url);
+  params.set('title', title.slice(0, 300));
+  params.set('kind', kind);
+  params.set('mode', mode);
+  return '#' + params.toString();
+}
+export async function resolveHttpsFallback(
+  client: SourcePlayerClient,
+  video: Pick<Video, 'title' | 'url' | 'kind' | 'mode'>,
+  signal: AbortSignal,
+): Promise<{ handled: true; next?: { url: string; kind: 'hls' | 'file' } } | { handled: false }> {
+  const playbackUrl = client.state?.playback?.url ?? client.initial?.url;
+  const resolved =
+    playbackUrl === video.url && typeof client.resolveInfo === 'function'
+      ? await client.resolveInfo(signal)
+      : undefined;
+  if (signal.aborted) return { handled: true };
+  if (resolved && resolved !== video.url) {
+    const nextKind: 'hls' | 'file' = /\.mp4(?:[?#]|$)/i.test(resolved) ? 'file' : 'hls';
+    const nextHash = buildPlayerHash(video.title, resolved, nextKind, video.mode);
+    if (resolved.startsWith('http:')) {
+      const target = playerEndpoint(resolved, client.base);
+      if (target) {
+        location.replace(target + nextHash);
+        return { handled: true };
+      }
+      return { handled: false };
+    }
+    try {
+      history.replaceState(null, '', nextHash);
+    } catch {}
+    return { handled: true, next: { url: resolved, kind: nextKind } };
+  }
+  const pathname = (() => {
+    try {
+      return new URL(video.url).pathname;
+    } catch {
+      return '';
+    }
+  })();
+  if (!/\.(?:m3u8|mp4|flv|ts)$/i.test(pathname)) {
+    const httpPlayer = playerEndpoint('http://compat.invalid/', client.base);
+    if (httpPlayer) {
+      location.replace(httpPlayer + buildPlayerHash(video.title, video.url, video.kind, video.mode));
+      return { handled: true };
+    }
+  }
+  return { handled: false };
 }
 export function videoFromWorkspace(state: Workspace): Video {
   const playback = state.playback;

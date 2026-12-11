@@ -23,18 +23,6 @@ export class MediaPlayer extends EventTarget {
   readonly videoControlsHost = document.createElement('div');
   private readonly videoWorkspace = document.createElement('div');
   private customVideoControls = false;
-  private webVideo: { destroy?: () => void } | null = null;
-  private webVideoLoading: Promise<void> | null = null;
-  private ensureWebVideo() {
-    return (this.webVideoLoading ??= import('../components/web-video.ts')
-      .then(({ enhanceVideo }) => {
-        this.webVideo = enhanceVideo(this.video, () => this.toggle());
-      })
-      .catch(() => {
-        this.webVideoLoading = null;
-        this.video.controls = true;
-      }));
-  }
   private readonly mini = document.createElement('div');
   private readonly miniTitle = document.createElement('button');
   private readonly miniToggle = document.createElement('button');
@@ -270,7 +258,7 @@ export class MediaPlayer extends EventTarget {
     this.chapterSeek.setAttribute('aria-label', '视频播放进度');
     return () => {
       this.customVideoControls = false;
-      this.video.controls = !this.webVideo && !this.playbackBlocked;
+      this.video.controls = !this.playbackBlocked;
       this.audioControls.prepend(this.chapterSeek);
       this.mini.insertBefore(this.miniTime, this.miniProgress);
       this.chapterSeek.setAttribute('aria-label', '当前章节播放位置');
@@ -621,7 +609,7 @@ export class MediaPlayer extends EventTarget {
     this.miniToggle.setAttribute('aria-label', (this.paused ? '继续' : '暂停') + (audio ? '音频' : '视频'));
     this.miniToggle.disabled = this.playbackBlocked;
     this.audio.controls = false;
-    this.video.controls = !this.webVideo && !this.playbackBlocked && !this.customVideoControls;
+    this.video.controls = !this.playbackBlocked && !this.customVideoControls;
     this.videoWorkspace.hidden = !this.isWebVideo;
     const volume = this.volumeLabel.querySelector('input');
     if (volume) volume.value = String(this.media.muted ? 0 : this.media.volume);
@@ -905,10 +893,6 @@ export class MediaPlayer extends EventTarget {
       ? this.api.playback(selected.part.id, options.signal)
       : this.api.playback(selected.part.id));
     if (generation !== this.generation || options.signal?.aborted) return;
-    if (selected.video && !nativeVideo) {
-      await this.ensureWebVideo();
-      if (generation !== this.generation || options.signal?.aborted) return;
-    }
     if (parts !== this.queue || !this.shuffleTrail.length) this.shuffleTrail = [index];
     else if (!this.trailBack && this.shuffleTrail.at(-1) !== index)
       this.shuffleTrail = [...this.shuffleTrail, index].slice(-200);

@@ -1591,7 +1591,7 @@ test('book covers use content hashes to avoid retransmitting unchanged images', 
     const initial = await app.inject({ url, headers: auth(user.token) });
     assert.equal(initial.statusCode, 200);
     assert.deepEqual(initial.rawPayload, bytes);
-    assert.match(String(initial.headers.etag), /^"[a-f0-9]{32}"$/);
+    assert.match(String(initial.headers.etag), /^"\d+-\d+"$/);
     assert.equal(initial.headers['cache-control'], 'private, no-cache');
     assert.match(String(initial.headers.vary), /authorization/);
     assert.match(String(initial.headers['access-control-expose-headers']), /(?:^|,\s*)etag(?:,|$)/);
@@ -1604,7 +1604,7 @@ test('book covers use content hashes to avoid retransmitting unchanged images', 
     }
     const unauthorized = await app.inject({ url, headers: { 'if-none-match': etag } });
     assert.equal(unauthorized.statusCode, 401);
-    const changedBytes = Buffer.from([0xff, 0xd8, 3, 4]);
+    const changedBytes = Buffer.from([0xff, 0xd8, 3, 4, 5]);
     await writeFile(coverFile, changedBytes);
     const changed = await app.inject({ url, headers: { ...auth(user.token), 'if-none-match': etag } });
     assert.equal(changed.statusCode, 200);

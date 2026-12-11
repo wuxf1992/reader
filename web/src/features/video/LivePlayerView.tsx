@@ -5,7 +5,9 @@ import { Select } from '../../ui/select.tsx';
 import { playSourceVideo, preloadVideoEngines, type SourceTracks } from '../sources/source-video.ts';
 import { playerEndpoint } from '../sources/device-playback.ts';
 import {
+  buildPlayerHash,
   parseLivePrefs,
+  resolveHttpsFallback,
   workspaceItems,
   type SourcePlayerClient,
   type Video,
@@ -20,7 +22,6 @@ import {
   FIT_SHORT,
   LAST_LIVE_KEY,
   STATS_PIN_KEY,
-  buildLiveHash,
   extractResolutionHint,
   findChannelItem,
   formatLatency,
@@ -177,8 +178,9 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       window.clearTimeout(hudTimer.current);
       setHudVisible(false);
     }
-    if (!drawerOpen && !query) {
-      setSearchOpen(false);
+    if (!drawerOpen) {
+      window.clearTimeout(searchTimer.current);
+      if (!query) setSearchOpen(false);
     }
   }, [anySheetOpen, locked, drawerOpen, query]);
 
@@ -310,6 +312,13 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       probeAbort.current?.abort();
       if (!lines.length) return;
       const now = Date.now();
+      const activeHost = (() => {
+        try {
+          return video.url ? new URL(video.url).host : '';
+        } catch {
+          return '';
+        }
+      })();
       const targets = lines
         .map((entry, idx) => ({
           id: String(entry.values?.channel ?? idx),
@@ -317,6 +326,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         }))
         .filter((t) => {
           if (!t.url) return false;
+          if (activeHost) {
+            try {
+              if (new URL(t.url).host === activeHost) return false;
+            } catch {}
+          }
           if (force) return true;
           const cached = lineLatenciesRef.current[t.id];
           return !cached || cached.state === 'testing' || now - cached.at > 45_000;
@@ -334,7 +348,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       const worker = async () => {
         while (cursor < targets.length && !abort.signal.aborted) {
           const current = targets[cursor++]!;
-          const result = await measureLineLatency(current.url, abort.signal);
+          const result = await measureLineLatency(current.url, abort.signal, video.url);
           if (abort.signal.aborted || !alive.current) return;
           setLineLatencies((prev) => {
             const next = { ...prev, [current.id]: result };
@@ -343,8 +357,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           });
         }
       };
-      const concurrency = Math.min(2, targets.length);
-      for (let i = 0; i < concurrency; i++) void worker();
+      void worker();
     },
     [lines, currentLineIdx, video.url],
   );
@@ -396,7 +409,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       if (switchStream && state.playback?.url) {
         const nextUrl = state.playback.url;
         const nextKind: 'hls' | 'file' = state.playback.kind === 'file' ? 'file' : 'hls';
-        const nextHash = buildLiveHash(state.playback.title, nextUrl, nextKind);
+        const nextHash = buildPlayerHash(state.playback.title, nextUrl, nextKind, 'live');
         if (nextUrl.startsWith('http:') && location.protocol === 'https:') {
           const target = playerEndpoint(nextUrl, client.base);
           if (target) {
@@ -429,7 +442,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       operation.current?.abort();
       const abort = new AbortController();
       operation.current = abort;
-      if (options?.label && !options.silent) setBusy(options.label);
+      setBusy(options?.label && !options.silent ? options.label : '');
       if (!options?.silent) setError('');
       try {
         const state = await client.action(form, abort.signal);
@@ -440,7 +453,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           setError(e instanceof Error ? e.message : '操作失败，请重试');
         }
       } finally {
-        if (alive.current && operation.current === abort && !options?.silent) setBusy('');
+        if (alive.current && operation.current === abort) setBusy('');
       }
     },
     [client, applyWorkspace],
@@ -450,7 +463,9 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   useEffect(() => {
     alive.current = true;
     preloadVideoEngines();
+    operation.current?.abort();
     const abort = new AbortController();
+    operation.current = abort;
     void client
       .load(abort.signal)
       .then((state) => {
@@ -547,7 +562,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         // 0ms instant switch: jump directly to the already-known stream URL, then persist state in background.
         if (targetChannelId) setActiveChannelId(targetChannelId);
         const nextKind: 'hls' | 'file' = /\.mp4(?:[?#]|$)/i.test(probeUrl) ? 'file' : 'hls';
-        const nextHash = buildLiveHash(opts.title, probeUrl, nextKind);
+        const nextHash = buildPlayerHash(opts.title, probeUrl, nextKind, 'live');
         try {
           if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
         } catch {}
@@ -915,39 +930,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         resolvedRedirectRef.current !== video.url
       ) {
         resolvedRedirectRef.current = video.url;
-        void client.resolveInfo(infoAbort.signal).then((resolved) => {
+        void resolveHttpsFallback(client, video, infoAbort.signal).then((result) => {
           if (disposed || failed) return;
-          if (resolved && resolved !== video.url) {
-            const nextKind: 'hls' | 'file' = /\.mp4(?:[?#]|$)/i.test(resolved) ? 'file' : 'hls';
-            const nextHash = buildLiveHash(video.title, resolved, nextKind);
-            if (resolved.startsWith('http:')) {
-              const target = playerEndpoint(resolved, client.base);
-              if (target) {
-                location.replace(target + nextHash);
-                return;
-              }
-            }
-            try {
-              history.replaceState(null, '', nextHash);
-            } catch {}
-            setVideo((prev) => ({ ...prev, url: resolved, kind: nextKind }));
+          if (result.handled) {
+            if (result.next) setVideo((prev) => ({ ...prev, ...result.next }));
             return;
-          }
-          // Extensionless HTTPS redirectors (e.g. Huya/Ottiptv) often reject HEAD and 302 to HTTP,
-          // which HTTPS pages block as mixed content; hand off once to the HTTP player if configured.
-          const pathname = (() => {
-            try {
-              return new URL(video.url).pathname;
-            } catch {
-              return '';
-            }
-          })();
-          if (!/\.(?:m3u8|mp4|flv|ts)$/i.test(pathname)) {
-            const httpPlayer = playerEndpoint('http://compat.invalid/', client.base);
-            if (httpPlayer) {
-              location.replace(httpPlayer + buildLiveHash(video.title, video.url, video.kind));
-              return;
-            }
           }
           commitFailure(msg);
         });
@@ -1126,21 +1113,6 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       onBlocked,
     );
     armStall('当前线路连接超时，可重试或手动切换线路', true);
-    const playAttempt = element.play();
-    if (playAttempt && typeof playAttempt.then === 'function') {
-      void playAttempt.then(
-        () => {
-          if (!disposed && !hasPlayed && element.readyState < 3) {
-            armStall('当前线路连接超时，可重试或手动切换线路');
-          }
-        },
-        (err: unknown) => {
-          const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name) : '';
-          // Only prompt tap-to-play on actual browser autoplay policy blocks; ignore NotSupportedError/AbortError while MSE attaches.
-          if (name === 'NotAllowedError') onBlocked();
-        },
-      );
-    }
 
     return () => {
       disposed = true;

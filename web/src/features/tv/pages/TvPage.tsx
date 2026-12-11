@@ -25,6 +25,7 @@ interface VodHistoryEntry {
 interface CachedPage {
   version: string;
   page: ExtensionPage;
+  at?: number;
 }
 
 const FAV_STORAGE_KEY = 'reader.tv.liveFavorites';
@@ -32,6 +33,7 @@ const VOD_HISTORY_KEY = 'reader.tv.vodHistory';
 const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
 const BOOTSTRAP_CACHE_PREFIX = 'reader.tv.bootstrap:';
 const LIVE_CACHE_PREFIX = 'reader.tv.live:';
+const MAX_LIVE_CACHE_ENTRIES = 6;
 const DEFAULT_LIVE_SOURCE_KEY = 'reader.tv.defaultLiveSource.v2';
 
 function readJson<T>(key: string): T | undefined {
@@ -47,6 +49,27 @@ function writeJson(key: string, value: unknown): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {}
+}
+
+function writeLiveCache(key: string, entry: CachedPage): void {
+  const stamped: CachedPage = { ...entry, at: entry.at ?? Date.now() };
+  try {
+    const others: Array<{ key: string; at: number }> = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(LIVE_CACHE_PREFIX) && k !== key) {
+        const item = readJson<CachedPage>(k);
+        others.push({ key: k, at: typeof item?.at === 'number' ? item.at : 0 });
+      }
+    }
+    if (others.length >= MAX_LIVE_CACHE_ENTRIES) {
+      others.sort((a, b) => a.at - b.at);
+      for (const old of others.slice(0, others.length - MAX_LIVE_CACHE_ENTRIES + 1)) {
+        window.localStorage.removeItem(old.key);
+      }
+    }
+  } catch {}
+  writeJson(key, stamped);
 }
 
 function pageSignature(page: ExtensionPage): string {
@@ -219,7 +242,7 @@ export function TvPage() {
     return () => window.clearTimeout(timer);
   }, [enabled, api.baseUrl]);
 
-  const applyLivePage = useCallback((next: ExtensionPage, cacheKey?: string) => {
+  const applyLivePage = useCallback((next: ExtensionPage, cacheKey?: string, persistCache = true) => {
     const sig = pageSignature(next);
     const prefs = parseLivePrefs(next);
     if (prefs?.favorites) {
@@ -235,9 +258,9 @@ export function TvPage() {
     }
     if (cacheKey) {
       const prev = liveMemoryCache.current.get(cacheKey);
-      const entry = { version: sig, page: next };
+      const entry: CachedPage = { version: sig, page: next, at: Date.now() };
       liveMemoryCache.current.set(cacheKey, entry);
-      writeJson(cacheKey, entry);
+      if (persistCache) writeLiveCache(cacheKey, entry);
       if (prev && prev.version === sig) return;
     }
     setLive(next);
@@ -255,16 +278,21 @@ export function TvPage() {
   }, []);
 
   const run = useCallback(
-    async (action: string, values: Record<string, unknown>, label: string, options?: { silent?: boolean; cacheKey?: string }) => {
+    async (
+      action: string,
+      values: Record<string, unknown>,
+      label: string,
+      options?: { silent?: boolean; cacheKey?: string; persistCache?: boolean },
+    ) => {
       if (!source) return;
       const n = ++generation.current;
-      if (!options?.silent) setBusy(label);
+      setBusy(options?.silent ? '' : label);
       setError('');
       try {
         const next = await api.sourcePage(source.id, 'tv', action, values);
         if (generation.current !== n) return;
         if (action === 'live' || action === 'live-play' || action === 'live-pref') {
-          applyLivePage(next, action === 'live' ? options?.cacheKey : undefined);
+          applyLivePage(next, action === 'live' ? options?.cacheKey : undefined, options?.persistCache ?? true);
         } else if (action === 'episodes' || action === 'play') {
           setEpisodes(next);
           if (action === 'episodes') {
@@ -293,7 +321,7 @@ export function TvPage() {
         if (generation.current === n && !options?.silent)
           setError(reason instanceof Error ? reason.message : '来源访问失败，请换源后重试。');
       } finally {
-        if (generation.current === n && !options?.silent) setBusy('');
+        if (generation.current === n) setBusy('');
       }
     },
     [api, source, applyLivePage],
@@ -301,8 +329,9 @@ export function TvPage() {
 
   const loadLive = useCallback(
     (src: string, grp: string, q: string, force = false, saveSource = false, favoritesOnlyMode = false) => {
+      const persistCache = !q.trim();
       const key = liveCacheKey(src || 'default', favoritesOnlyMode ? '__fav__' : grp, q);
-      const cached = liveMemoryCache.current.get(key) ?? readJson<CachedPage>(key);
+      const cached = liveMemoryCache.current.get(key) ?? (persistCache ? readJson<CachedPage>(key) : undefined);
       const payload: Record<string, unknown> = {
         limit: 200,
         ...(src ? { source: src } : {}),
@@ -320,6 +349,7 @@ export function TvPage() {
         void run('live', payload, '', {
           silent: true,
           cacheKey: key,
+          persistCache,
         });
         return;
       }
@@ -327,7 +357,7 @@ export function TvPage() {
         'live',
         { ...payload, ...(force ? { refresh: true } : {}) },
         force ? '正在刷新频道…' : '正在加载直播频道…',
-        favoritesOnlyMode ? undefined : { cacheKey: key },
+        favoritesOnlyMode ? undefined : { cacheKey: key, persistCache },
       );
     },
     [liveCacheKey, run],
@@ -342,7 +372,7 @@ export function TvPage() {
     setActiveChannelTitle('');
     setLiveMenuOpen(false);
     if (source && enabled) {
-      if (mode === 'live') loadLive(liveSource, group, channelQuery, false);
+      if (mode === 'live') loadLive(liveSource, group, channelQuery, false, false, onlyFavorites);
       else if (mode === 'vod' && !results)
         void (params.get('q')?.trim()
           ? run('search', { site, query }, '正在搜索点播…')
@@ -402,9 +432,9 @@ export function TvPage() {
               group: opt.value,
             });
             if (cancelled) return;
-            const entry = { version: pageSignature(page), page };
+            const entry: CachedPage = { version: pageSignature(page), page, at: Date.now() };
             liveMemoryCache.current.set(key, entry);
-            writeJson(key, entry);
+            writeLiveCache(key, entry);
           } catch {}
         }
       })();
@@ -571,7 +601,7 @@ export function TvPage() {
         limit: 200,
       },
       targetLabel ? `正在更新「${targetLabel}」…` : '正在更新当前直播源…',
-      { cacheKey: key },
+      { cacheKey: key, persistCache: !activeQ.trim() },
     ).then((next) => {
       if (next) {
         const count = next.sections?.[0]?.items?.length ?? 0;

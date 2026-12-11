@@ -6,11 +6,7 @@ import { ActionMenu } from '../../../ui/action-menu.tsx';
 import { notify } from '../../../ui/notifications.ts';
 import { LazyCover } from '../../../ui/lazy-cover.tsx';
 import { SourceExplore } from '../components/SourceExplore.tsx';
-
-const sourceCoverUrl = (sourceId: string, entry: SourceEntry) =>
-  entry.coverRef
-    ? `/api/v1/sources/${encodeURIComponent(sourceId)}/cover?entryRef=${encodeURIComponent(entry.ref)}&coverRef=${encodeURIComponent(entry.coverRef)}`
-    : null;
+import { sourceCoverUrl } from '../source-search-bridge.ts';
 import { Button, Callout, IconTextButton } from '../../../ui/toolkit.tsx';
 import { SourcesHeader } from '../components/SourcesHeader.tsx';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
@@ -29,7 +25,7 @@ import {
   sourceChapterLabel,
   withChapterCount,
 } from '../../../ui/source-results.ts';
-import { SourceBookDetails } from '../components/SourceBookDetails.tsx';
+import { SourceBookDetailSheet } from '../components/SourceBookDetailSheet.tsx';
 import { CatalogFeedback } from '../../../ui/catalog-feedback.tsx';
 import { SourceManagement } from '../components/SourceManagement.tsx';
 import { PluginManager } from '../components/PluginManager.tsx';
@@ -717,40 +713,19 @@ export function SourcesPage() {
         </Sheet>
       )}
       {detail && (
-        <Sheet onClose={() => setDetail(null)} title={detail.title || '书籍详情'}>
-          <div className="sheet-form">
-            {detailQuery.isPending && <FloatingNotice message="正在读取书籍详情…" busy />}
-            {detailQuery.error && <Callout tone="error">{detailQuery.error.message}</Callout>}
-            {detail && (
-              <>
-                <SourceBookDetails
-                  key={selectedSourceId + ':' + detail.ref}
-                  entry={detail}
-                  sourceId={selectedSourceId}
-                  sourceName={selectedSource?.name}
-                  inShelf={detailInShelf ? true : detail.shelfBookId === null ? false : undefined}
-                  canPreview={hasChapters && !detailQuery.isFetching}
-                  onChapterCount={updateChapterCount}
-                />
-                {detail.options?.map((option) => (
-                  <Button
-                    key={option.id}
-                    disabled={detailInShelf || option.available === false}
-                    busy={acquire.isPending}
-                    onClick={() => acquireEntry(detail, option.id)}
-                  >
-                    {detailInShelf ? '已加入书架' : option.label}
-                  </Button>
-                ))}
-                {(!detail.options || detail.options.length === 0) && (
-                  <Button disabled={detailInShelf} busy={acquire.isPending} onClick={() => acquireEntry(detail)}>
-                    {detailInShelf ? '已加入书架' : '加入书架'}
-                  </Button>
-                )}
-              </>
-            )}
-          </div>
-        </Sheet>
+        <SourceBookDetailSheet
+          detail={detail}
+          sourceId={selectedSourceId}
+          sourceName={selectedSource?.name}
+          inShelf={detailInShelf ? true : detail.shelfBookId === null ? false : undefined}
+          canPreview={hasChapters && !detailQuery.isFetching}
+          onChapterCount={updateChapterCount}
+          pending={detailQuery.isPending}
+          error={detailQuery.error}
+          acquiring={acquire.isPending}
+          onAcquire={acquireEntry}
+          onClose={() => setDetail(null)}
+        />
       )}
     </div>
   );

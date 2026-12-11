@@ -199,7 +199,7 @@ it('refreshes shelf navigation after sync while retaining the library index', as
     };
   });
   const api = await apiWith(transport);
-  await api.listBooks({ sort: 'recent' });
+  await api.listBooks({ sort: 'updated' });
   await api.listBooks({ sort: 'added' });
   await api.listBooks({ scope: 'library', sort: 'added' });
   await api.putProgress({
@@ -210,7 +210,7 @@ it('refreshes shelf navigation after sync while retaining the library index', as
     device: 'test',
     updatedAt: 300,
   });
-  expect((await api.listBooks({ sort: 'recent' })).items.map((book) => book.id)).toEqual(['b', 'a']);
+  expect((await api.listBooks({ sort: 'updated' })).items.map((book) => book.id)).toEqual(['b', 'a']);
   await api.listBooks({ sort: 'added' });
   await api.listBooks({ scope: 'library', sort: 'added' });
   expect(transport.countMatching((request) => request.method === 'GET' && request.url.includes('sort=updated'))).toBe(
