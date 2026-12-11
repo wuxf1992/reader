@@ -39,7 +39,7 @@ export interface GestureHandlers {
   /** Fires continuously while a pointer is down and moving, for page feedback. */
   onDragDelta(deltaX: number, deltaY: number, pointerType: string): void;
   /** Return true when a followed drag consumed the release. */
-  onRelease?(deltaX: number, deltaY: number, duration: number, cancelled: boolean): boolean;
+  onRelease?(deltaX: number, deltaY: number, duration: number, cancelled: boolean, velocityX: number): boolean;
   onLongPress(x: number, y: number): void;
   /**
    * A tap, offered with what it landed on before it is read as a zone.
@@ -64,7 +64,7 @@ const SWIPE_MIN_DISTANCE = 48;
 const SWIPE_MAX_OFF_AXIS = 0.8;
 const FLICK_MIN_DISTANCE = 32;
 const FLICK_MIN_VELOCITY = 0.55;
-const VELOCITY_WINDOW_MS = 100;
+const VELOCITY_WINDOW_MS = 120;
 const LONG_PRESS_MS = 500;
 
 /**
@@ -267,21 +267,26 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
     samples = [];
 
     if (suppressClick || handlers.hasSelection()) {
-      handlers.onRelease?.(deltaX, deltaY, duration, true);
-      return;
-    }
-    if (handlers.onRelease?.(deltaX, deltaY, duration, false)) {
-      suppressClick = true;
+      handlers.onRelease?.(deltaX, deltaY, duration, true, 0);
       return;
     }
 
     let velocity = 0;
+    let velocityX = 0;
     if (lastSample && now - lastSample.t <= VELOCITY_WINDOW_MS) {
       recentSamples.push({ x: event.clientX, y: event.clientY, t: now });
       while (recentSamples.length > 2 && now - recentSamples[0]!.t > VELOCITY_WINDOW_MS) recentSamples.shift();
       const first = recentSamples[0]!;
       const dt = now - first.t;
-      if (dt > 0) velocity = Math.hypot(event.clientX - first.x, event.clientY - first.y) / dt;
+      if (dt > 0) {
+        velocityX = (event.clientX - first.x) / dt;
+        velocity = Math.hypot(event.clientX - first.x, event.clientY - first.y) / dt;
+      }
+    }
+
+    if (handlers.onRelease?.(deltaX, deltaY, duration, false, velocityX)) {
+      suppressClick = true;
+      return;
     }
 
     const horizontal =
@@ -351,7 +356,7 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
   };
 
   const onPointerCancel = (): void => {
-    if (tracking && !owned) handlers.onRelease?.(0, 0, 0, true);
+    if (tracking && !owned) handlers.onRelease?.(0, 0, 0, true, 0);
     tracking = false;
     owned = false;
     axis = 'none';

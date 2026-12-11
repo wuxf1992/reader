@@ -285,12 +285,17 @@ export class ReaderView {
   private resizeObserver: ResizeObserver | null = null;
   private currentObjectUrl: string | null = null;
   private animationTimer: ReturnType<typeof setTimeout> | null = null;
+  private pageAnimation: Animation | null = null;
   private fadingPage: HTMLElement | null = null;
   private drag: {
     overlay: HTMLDivElement;
     current: HTMLDivElement;
     preview: HTMLDivElement | null;
     width: number;
+    height: number;
+    total: number;
+    stride: number;
+    usesColumns: boolean;
     page: number;
     neighbour: number;
     x: number;
@@ -678,7 +683,24 @@ export class ReaderView {
     this.fadingPage = this.snapshotPage('reader-page-fade');
   }
 
-  private snapshotPage(className: string): HTMLDivElement {
+  private hostFrameBox(): { left: string; top: string; width: string; height: string } {
+    const parent = this.container.getBoundingClientRect(),
+      page = this.host.getBoundingClientRect();
+    const scaleX = this.container.offsetWidth > 0 ? parent.width / this.container.offsetWidth : 1;
+    const scaleY = this.container.offsetHeight > 0 ? parent.height / this.container.offsetHeight : 1;
+    return {
+      left: `${(page.left - parent.left) / scaleX - this.container.clientLeft + this.container.scrollLeft}px`,
+      top: `${(page.top - parent.top) / scaleY - this.container.clientTop + this.container.scrollTop}px`,
+      width: `${page.width / scaleX}px`,
+      height: `${page.height / scaleY}px`,
+    };
+  }
+
+  private snapshotPage(
+    className: string,
+    box: { left: string; top: string; width: string; height: string } = this.hostFrameBox(),
+    mount: HTMLElement | null = this.container,
+  ): HTMLDivElement {
     const frame = document.createElement('div');
     for (const attribute of this.host.attributes) {
       if (!['class', 'style', 'data-animating', 'id'].includes(attribute.name))
@@ -688,22 +710,15 @@ export class ReaderView {
     frame.setAttribute('aria-hidden', 'true');
     frame.setAttribute('inert', '');
     frame.style.cssText = this.host.style.cssText;
-    const parent = this.container.getBoundingClientRect(),
-      page = this.host.getBoundingClientRect();
-    const scaleX = this.container.offsetWidth > 0 ? parent.width / this.container.offsetWidth : 1;
-    const scaleY = this.container.offsetHeight > 0 ? parent.height / this.container.offsetHeight : 1;
-    Object.assign(frame.style, {
-      left: `${(page.left - parent.left) / scaleX - this.container.clientLeft + this.container.scrollLeft}px`,
-      top: `${(page.top - parent.top) / scaleY - this.container.clientTop + this.container.scrollTop}px`,
-      width: `${page.width / scaleX}px`,
-      height: `${page.height / scaleY}px`,
-    });
+    Object.assign(frame.style, box);
     const shadow = frame.attachShadow({ mode: 'open' });
     shadow.append(...[...this.host.shadow.childNodes].map((node) => node.cloneNode(true)));
-    this.container.append(frame);
-    frame.scrollTop = this.host.scrollTop;
-    const flow = shadow.querySelector<HTMLElement>('.book-flow');
-    if (flow) flow.scrollLeft = this.host.flow.scrollLeft;
+    if (mount) {
+      mount.append(frame);
+      frame.scrollTop = this.host.scrollTop;
+      const flow = shadow.querySelector<HTMLElement>('.book-flow');
+      if (flow) flow.scrollLeft = this.host.flow.scrollLeft;
+    }
     return frame;
   }
 
@@ -712,6 +727,9 @@ export class ReaderView {
     if (this.settings.pageAnimation === 'none' || direction === 'none') {
       this.cancelDrag();
       this.animationRun++;
+      this.pageAnimation?.cancel();
+      this.pageAnimation = null;
+      this.host.flow.style.removeProperty('animation');
       if (this.animationTimer !== null) clearTimeout(this.animationTimer);
       this.animationTimer = null;
       this.host.removeAttribute('data-animating');
@@ -723,41 +741,50 @@ export class ReaderView {
       this.animatePage('none');
       return;
     }
-    // The *axis* is the mode's, and the attribute carries it.
-    //
-    // A page turn moves the reader along the axis the page is defined on: in paged
-    // mode a page is a column, so a turn is horizontal; in scroll mode a page is a
-    // screenful, so the same turn is vertical. Animating both with the horizontal
-    // keyframes meant a scroll-mode reader saw the text slide sideways and land
-    // where it always was — the animation described a movement that had not
-    // happened, which is exactly what "翻页的样式不对" looks like.
-    //
-    // Fixed layout has no page *positions* to animate between (each page is a
-    // different document), so it takes the horizontal pair: a comic page sliding in
-    // from the direction the reader turned is the convention the format has.
     const axis = this.doc.layout === 'fixed' || this.settings.mode === 'paged' ? 'x' : 'y';
-    // In scroll mode the flow is an entire chapter, so percentages of its height
-    // cannot describe a page turn. Use the actual displacement (including a short
-    // final screen), or one viewport when entering a different chapter.
-    this.host.style.setProperty('--reader-turn-distance', `${this.pageTurnDistance ?? this.host.clientHeight}px`);
+    const distance = axis === 'y' ? (this.pageTurnDistance ?? this.host.clientHeight) : 0;
     const value = `${this.settings.pageAnimation}-${direction}-${axis}`;
-    this.host.removeAttribute('data-animating');
-    // Force a style update between equal animation names; changing the timer alone
-    // does not restart a CSS animation on another next/previous tap.
-    void this.host.flow.offsetWidth;
-    this.host.setAttribute('data-animating', value);
-    this.fadingPage?.setAttribute('data-fading', 'true');
     if (this.animationTimer !== null) clearTimeout(this.animationTimer);
     const run = ++this.animationRun;
     const finished = () => {
       if (run !== this.animationRun) return;
       if (this.animationTimer !== null) clearTimeout(this.animationTimer);
       this.animationTimer = null;
+      this.pageAnimation = null;
+      this.host.flow.style.removeProperty('animation');
       this.host.removeAttribute('data-animating');
       this.fadingPage?.remove();
       this.fadingPage = null;
       this.syncPageMask();
     };
+
+    this.pageAnimation?.cancel();
+    this.pageAnimation = null;
+    if (this.settings.pageAnimation === 'slide' && typeof this.host.flow.animate === 'function') {
+      const sign = direction === 'next' ? 1 : -1;
+      const from = axis === 'x' ? `translate3d(${sign * 100}%, 0, 0)` : `translate3d(0, ${sign * distance}px, 0)`;
+      // Suppress CSS keyframes so WAAPI owns the GPU transform cleanly and interrupts without forced reflow.
+      this.host.flow.style.animation = 'none';
+      this.host.setAttribute('data-animating', value);
+      const anim = this.host.flow.animate([{ transform: from }, { transform: 'translate3d(0, 0, 0)' }], {
+        duration: 220,
+        easing: 'cubic-bezier(0.32, 0.72, 0, 1)',
+      });
+      this.pageAnimation = anim;
+      void anim.finished.then(finished, () => undefined);
+      this.animationTimer = setTimeout(finished, 1000);
+      return;
+    }
+
+    this.host.flow.style.removeProperty('animation');
+    if (axis === 'y') this.host.style.setProperty('--reader-turn-distance', `${distance}px`);
+    if (this.host.hasAttribute('data-animating')) {
+      this.host.removeAttribute('data-animating');
+      // Force a style update between equal CSS animation names when WAAPI is unavailable.
+      void this.host.flow.offsetWidth;
+    }
+    this.host.setAttribute('data-animating', value);
+    this.fadingPage?.setAttribute('data-fading', 'true');
     // CSS animations can start a frame late. Wait for both pages to finish instead
     // of cutting them off using wall-clock time measured before they began.
     const animated = [this.host.flow, ...(this.fadingPage ? [this.fadingPage] : [])];
@@ -825,28 +852,39 @@ export class ReaderView {
     )
       return false;
     if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
+    this.animatePage('none');
+    // Batch all layout reads before mutating the DOM to avoid layout thrashing.
     const width = this.host.clientWidth;
     if (width <= 0) return false;
-    this.animatePage('none');
-    const current = this.snapshotPage('reader-page-snapshot');
+    const height = this.host.clientHeight;
+    const usesColumns = this.usesColumns();
+    const total = usesColumns ? this.columnCount() : this.screenCount();
+    const stride = usesColumns ? this.columnStride(total) : 0;
+    const scrollTop = this.host.scrollTop;
+    const scrollLeft = this.host.flow.scrollLeft;
+    const page = usesColumns ? this.columnIndex(total, stride) : this.scrollPage();
+    const box = this.hostFrameBox();
     const overlay = document.createElement('div');
     overlay.className = 'reader-page-drag';
     overlay.setAttribute('aria-hidden', 'true');
     overlay.setAttribute('inert', '');
-    for (const key of ['left', 'top', 'width', 'height'] as const) overlay.style[key] = current.style[key];
-    this.container.append(overlay);
-    overlay.append(current);
-    current.style.left = '0';
-    current.style.top = '0';
+    Object.assign(overlay.style, box);
+    const current = this.snapshotPage('reader-page-snapshot', { left: '0', top: '0', width: box.width, height: box.height }, null);
     current.style.willChange = 'transform';
-    current.scrollTop = this.host.scrollTop;
-    current.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = this.host.flow.scrollLeft;
+    overlay.append(current);
+    this.container.append(overlay);
+    current.scrollTop = scrollTop;
+    current.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = scrollLeft;
     this.drag = {
       overlay,
       current,
       preview: null,
       width,
-      page: this.usesColumns() ? this.columnIndex() : this.scrollPage(),
+      height,
+      total,
+      stride,
+      usesColumns,
+      page,
       neighbour: 0,
       x: 0,
       settling: false,
@@ -863,21 +901,22 @@ export class ReaderView {
       drag.preview = null;
       drag.neighbour = neighbour;
       const target = drag.page + neighbour;
-      const total = this.usesColumns() ? this.columnCount() : this.screenCount();
       // shortcut: previews stay within a chapter; extend them when adjacent chapters are preloaded.
-      if (target >= 0 && target < total) {
-        const preview = this.snapshotPage('reader-page-snapshot');
-        drag.overlay.prepend(preview);
-        preview.style.left = '0';
-        preview.style.top = '0';
+      if (target >= 0 && target < drag.total) {
+        const preview = this.snapshotPage(
+          'reader-page-snapshot',
+          { left: '0', top: '0', width: drag.overlay.style.width, height: drag.overlay.style.height },
+          null,
+        );
         preview.style.willChange = 'transform';
-        if (this.usesColumns())
-          preview.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = target * this.columnStride(total);
+        drag.overlay.prepend(preview);
+        if (drag.usesColumns)
+          preview.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = target * drag.stride;
         else {
           preview.scrollTop = this.screenOffset(target);
           const slice = this.textPages()?.[target];
           if (slice)
-            preview.style.clipPath = `inset(0 0 ${Math.max(0, this.host.clientHeight - slice.visibleHeight)}px 0)`;
+            preview.style.clipPath = `inset(0 0 ${Math.max(0, drag.height - slice.visibleHeight)}px 0)`;
         }
         drag.preview = preview;
       }
@@ -890,7 +929,7 @@ export class ReaderView {
     if (drag.preview) drag.preview.style.transform = `translate3d(${x + drag.neighbour * drag.width}px, 0, 0)`;
   }
 
-  async endDrag(direction: 'next' | 'previous' | null): Promise<boolean> {
+  async endDrag(direction: 'next' | 'previous' | null, velocityX = 0): Promise<boolean> {
     const drag = this.drag;
     if (!drag || drag.settling) return false;
     drag.settling = direction ? 'turn' : 'cancel';
@@ -902,7 +941,8 @@ export class ReaderView {
           : drag.width
         : 0;
     const travel = drag.width > 0 ? Math.min(1, Math.abs(x - drag.x) / drag.width) : 1;
-    const duration = Math.round(140 + travel * 120);
+    // Fast flicks settle crisply (140-180ms); slow releases land softly (220-260ms).
+    const duration = Math.round(220 + travel * 40 - Math.min(1, Math.abs(velocityX)) * 80);
     const frames = [drag.current, ...(drag.preview ? [drag.preview] : [])];
     await Promise.all(
       frames.map(async (frame, index) => {
@@ -1768,6 +1808,7 @@ export class ReaderView {
   }
 
   dispose(): void {
+    this.animatePage('none');
     this.cancelPendingOpen();
     document.fonts?.removeEventListener('loadingdone', this.fontsChanged);
     this.doc.pdf?.cancel();
@@ -1776,8 +1817,6 @@ export class ReaderView {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     clearTimeout(this.maskTimer);
-    if (this.animationTimer !== null) clearTimeout(this.animationTimer);
-    this.animationTimer = null;
     this.detachChapterLinks?.();
     this.detachChapterLinks = null;
     this.clearFocus();
@@ -2650,10 +2689,11 @@ export class ReaderView {
   private stepColumn(delta: number): boolean {
     const scroller = this.scroller;
     const columns = this.columnCount();
-    const current = this.columnIndex();
+    const stride = this.columnStride(columns);
+    const current = this.columnIndex(columns, stride);
     const target = current + delta;
     if (target < 0 || target >= columns) return false;
-    scroller.scrollLeft = target * this.columnStride(columns);
+    scroller.scrollLeft = target * stride;
     this.emitPosition();
     return true;
   }
@@ -2664,9 +2704,7 @@ export class ReaderView {
   }
 
   /** Which column the reader is on, 0-based, clamped to the chapter. */
-  private columnIndex(): number {
-    const columns = this.columnCount();
-    const stride = this.columnStride(columns);
+  private columnIndex(columns = this.columnCount(), stride = this.columnStride(columns)): number {
     return Math.min(columns - 1, Math.max(0, Math.round(this.scroller.scrollLeft / stride)));
   }
 

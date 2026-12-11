@@ -76,6 +76,7 @@ describe('cached chapters from before stylesheets were embedded', () => {
       false,
     );
     expect(cachedChapterLacksStyles(bytes('<link rel="stylesheet" href="../missing.css"/>'), 'text/html')).toBe(false);
+    expect(cachedChapterLacksStyles(bytes(`<img src="${marked}"/>`), 'text/html')).toBe(false);
     expect(cachedChapterLacksStyles(bytes(`<link rel="stylesheet" href="${marked}"/>`), 'text/plain')).toBe(false);
   });
 });

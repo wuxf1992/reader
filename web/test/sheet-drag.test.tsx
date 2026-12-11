@@ -38,7 +38,7 @@ it('closes a mobile sheet when its title is pulled down, without requiring X or 
   const { dialog, close, pointer, header } = paint();
   pointer(header, 'pointerdown', 100);
   pointer(dialog, 'pointermove', 230);
-  expect(dialog.style.transform).toBe('translateY(130px)');
+  expect(dialog.style.transform).toBe('translate3d(0, 130px, 0)');
   pointer(dialog, 'pointerup', 230);
   expect(close).toHaveBeenCalledOnce();
 });

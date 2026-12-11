@@ -1072,6 +1072,61 @@ describe('paged drag previews', () => {
     expect(await pending).toBe(false);
     view.dispose();
   });
+
+  it('scales endDrag duration by release velocityX (fast 140-180ms vs slow 220-260ms)', async () => {
+    const durations: number[] = [];
+    const mockAnimate = vi.fn((_k: unknown, opts: KeyframeAnimationOptions) => {
+      durations.push(Number(opts.duration));
+      return { finished: Promise.resolve(), cancel: vi.fn() };
+    });
+    for (const velocityX of [-1.2, 0]) {
+      const { view, container } = await dragView('epub');
+      expect(view.beginDrag()).toBe(true);
+      view.dragTo(-120);
+      for (const el of container.querySelectorAll<HTMLElement>('.reader-page-snapshot'))
+        el.animate = mockAnimate as unknown as Element['animate'];
+      expect(await view.endDrag('next', velocityX)).toBe(true);
+      view.dispose();
+    }
+    const [fastDuration, , slowDuration] = durations;
+    expect(fastDuration).toBeGreaterThanOrEqual(140);
+    expect(fastDuration).toBeLessThanOrEqual(180);
+    expect(slowDuration).toBeGreaterThanOrEqual(220);
+    expect(slowDuration).toBeLessThanOrEqual(260);
+  });
+
+  it('runs translate3d WAAPI slide in animatePage and cleanly interrupts on new tap or drag', async () => {
+    const { view } = await dragView('epub');
+    const cancels: ReturnType<typeof vi.fn>[] = [];
+    const animate = vi.fn(() => {
+      const cancel = vi.fn();
+      cancels.push(cancel);
+      return { finished: new Promise<void>(() => {}), cancel };
+    });
+    view.elementHost.flow.animate = animate as unknown as Element['animate'];
+
+    view.animatePage('next');
+    expect(animate).toHaveBeenCalledWith(
+      [{ transform: 'translate3d(100%, 0, 0)' }, { transform: 'translate3d(0, 0, 0)' }],
+      expect.objectContaining({ easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }),
+    );
+    // Interrupt with another tap
+    view.animatePage('previous');
+    expect(cancels[0]).toHaveBeenCalledOnce();
+    expect(animate).toHaveBeenLastCalledWith(
+      [{ transform: 'translate3d(-100%, 0, 0)' }, { transform: 'translate3d(0, 0, 0)' }],
+      expect.objectContaining({ easing: 'cubic-bezier(0.32, 0.72, 0, 1)' }),
+    );
+    // Interrupt with drag
+    expect(view.beginDrag()).toBe(true);
+    expect(cancels[1]).toHaveBeenCalledOnce();
+    expect(view.elementHost.hasAttribute('data-animating')).toBe(false);
+    // Dispose cancels an in-flight animation cleanly
+    view.animatePage('next');
+    view.dispose();
+    expect(cancels[2]).toHaveBeenCalledOnce();
+    expect(view.elementHost.hasAttribute('data-animating')).toBe(false);
+  });
 });
 
 it('restores EPUB columns at whole-page boundaries and repairs browser focus scrolling', async () => {

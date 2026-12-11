@@ -365,8 +365,8 @@ const FLOW_STYLESHEET = `
   overflow: clip;
 }
 :host([data-animating^='slide']) .book-flow {
-  animation-duration: 200ms;
-  animation-timing-function: cubic-bezier(0.22, 0.61, 0.36, 1);
+  animation-duration: 220ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
 }
 :host([data-animating='slide-next-x']) .book-flow { animation-name: slide-next-x; }
 :host([data-animating='slide-previous-x']) .book-flow { animation-name: slide-previous-x; }

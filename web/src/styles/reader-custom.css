@@ -637,7 +637,7 @@ body,
 }
 
 /* Mobile tap hygiene & subtle tactile press feedback */
-.reader-screen :where(.top-button, .nav-chapter, .reader-book-heading, .icon-button, .button, .progress-scrubber, .toc-list button) {
+.reader-screen :where(.top-button, .nav-chapter, .reader-book-heading, .icon-button, .button, .toc-list button) {
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
 }
@@ -702,12 +702,19 @@ body,
   transition: transform var(--motion-duration) var(--motion-ease);
 }
 
+.reader-screen .progress-scrubber {
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .reader-screen .progress-scrubber:active:not(:disabled)::-webkit-slider-thumb {
   transform: scale(1.16);
+  transition: none;
 }
 
 .reader-screen .progress-scrubber:active:not(:disabled)::-moz-range-thumb {
   transform: scale(1.16);
+  transition: none;
 }
 
 .reader-size-stepper,
@@ -765,6 +772,8 @@ body,
 
 @media (prefers-reduced-motion: reduce) {
   .reader-screen .footer,
+  .reader-screen .footer[data-visible="false"],
+  .reader-screen[data-chrome="hidden"] .footer,
   .reader-screen .reading-indicator,
   .reader-screen :where(.nav-chapter, .reader-book-heading, .reader-actions .top-button),
   .reader-screen .progress-scrubber::-webkit-slider-thumb,

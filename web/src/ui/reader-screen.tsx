@@ -273,6 +273,9 @@ export class ReaderScreen {
   private progressWrite: Promise<void> = Promise.resolve();
   private pageTurnQueue: Promise<void> = Promise.resolve();
   private pageTurnEpoch = 0;
+  private pageTurnSeq = 0;
+  private turningPage = false;
+  private paintedNotesKey = '';
   private readonly noticeId = Symbol('reader-status');
   private disposed = false;
   private themeOff?: () => void;
@@ -2631,7 +2634,7 @@ export class ReaderScreen {
         }
         view.dragTo(deltaX);
       },
-      onRelease: (deltaX, _deltaY, duration, cancelled) => {
+      onRelease: (deltaX, _deltaY, _duration, cancelled, velocityX) => {
         if (!this.followingDrag) return false;
         this.followingDrag = false;
         const view = this.view;
@@ -2641,9 +2644,13 @@ export class ReaderScreen {
           return true;
         }
         view.dragTo(deltaX);
-        const turn = Math.abs(deltaX) > this.stage.clientWidth * 0.3 || (Math.abs(deltaX) >= 48 && duration < 300);
-        if (turn) void this.turnPage((this.isRtl() ? deltaX > 0 : deltaX < 0) ? 'next' : 'previous', true);
-        else void view.endDrag(null);
+        const distanceThreshold = this.stage.clientWidth > 0 ? this.stage.clientWidth * 0.3 : 120;
+        const flick = Math.abs(velocityX) >= 0.45 && deltaX * velocityX > 0 && Math.abs(deltaX) >= 24;
+        const passedDistance =
+          Math.abs(deltaX) > distanceThreshold && !(deltaX * velocityX < 0 && Math.abs(velocityX) >= 0.45);
+        if (passedDistance || flick)
+          void this.turnPage((this.isRtl() ? deltaX > 0 : deltaX < 0) ? 'next' : 'previous', true, velocityX);
+        else void view.endDrag(null, velocityX);
         return true;
       },
       // On a comic a tap turns the page, so its page is opened as a picture by a
@@ -2764,13 +2771,14 @@ export class ReaderScreen {
     this.view?.cancelPendingOpen();
   }
 
-  private turnPage(direction: 'next' | 'previous', dragged = false): Promise<void> {
+  private turnPage(direction: 'next' | 'previous', dragged = false, velocityX = 0): Promise<void> {
     const view = this.view;
     if (!view || this.chrome.refreshing || this.navigating || this.chrome.switching) {
       if (dragged) view?.cancelDrag();
       return Promise.resolve();
     }
     const epoch = this.pageTurnEpoch;
+    const turnSeq = ++this.pageTurnSeq;
     // A chapter fetch is asynchronous. Preserve tap order instead of letting
     // the next tap act on the old chapter while the first one is still loading.
     const turn = async () => {
@@ -2783,10 +2791,17 @@ export class ReaderScreen {
       )
         return;
       if (dragged) {
-        if (!(await view.endDrag(direction)) || epoch !== this.pageTurnEpoch || this.disposed || view !== this.view)
+        if (
+          !(await view.endDrag(direction, velocityX)) ||
+          epoch !== this.pageTurnEpoch ||
+          this.disposed ||
+          view !== this.view
+        )
           return;
       } else view.preparePageAnimation();
+      const before = this.pendingPosition ?? view.position();
       let moved: boolean;
+      this.turningPage = true;
       try {
         moved = direction === 'next' ? await view.next() : await view.previous();
       } catch (error) {
@@ -2795,19 +2810,28 @@ export class ReaderScreen {
           this.handleLoadError(error);
         }
         return;
+      } finally {
+        this.turningPage = false;
       }
       if (epoch !== this.pageTurnEpoch || this.disposed || view !== this.view) return;
       if (!moved) {
         view.animatePage('none');
         this.flashStatus(direction === 'next' ? '已经是最后一页' : '已经是第一页');
+        if (turnSeq === this.pageTurnSeq && this.pendingPosition) await this.flushProgress().catch(() => undefined);
         return;
       }
-      const saved = this.flushProgress();
       if (dragged) view.cancelDrag();
       else view.animatePage(direction);
       this.pendingSpeechAnchor = null;
-      // Commit local progress now; SyncEngine still batches network writes.
-      await saved.catch(() => undefined);
+      const after = this.pendingPosition;
+      const chapterBoundary =
+        !!after &&
+        (after.sectionId !== before.sectionId ||
+          (this.book?.format === 'chapters' &&
+            after.chapterPages > 0 &&
+            after.pageInChapter === after.chapterPages));
+      // Flush on trailing turn or chapter boundary so rapid bursts stay fast without losing chapter progress.
+      if (turnSeq === this.pageTurnSeq || chapterBoundary) await this.flushProgress().catch(() => undefined);
     };
     const pending = this.pageTurnQueue.then(turn, turn);
     this.pageTurnQueue = pending;
@@ -3083,10 +3107,15 @@ export class ReaderScreen {
   private onPosition(position: Position | null): void {
     if (!position || !this.book) return;
     this.readingTime.activity();
-    this.paintNotes();
 
     const title = position.chapterTitle;
     const sectionId = position.sectionId;
+    const notesSig = (this.options.offline?.notesFor?.(this.book.id) ?? []).map((note) => `${note.id}:${note.updatedAt}`).join(',');
+    const notesKey = `${this.viewEpoch}:${sectionId}:${notesSig}`;
+    if (this.paintedNotesKey !== notesKey) {
+      this.paintedNotesKey = notesKey;
+      this.paintNotes();
+    }
     const chapterMoved = sectionId !== this.chrome.currentSectionId;
     this.patch({
       bookmarked: this.bookmarksHere(position.locator).length > 0,
@@ -3106,7 +3135,7 @@ export class ReaderScreen {
     this.startPrefetch(position);
     this.warmAdjacentChapters(position);
     this.pendingPosition = position;
-    this.recordSpeechAnchor();
+    if (!this.turningPage) this.recordSpeechAnchor();
 
     // Debounced, and *only* the write: a scroll produces a position per frame, and
     // each one would otherwise be a write to IndexedDB plus a network round trip.
@@ -3402,18 +3431,24 @@ export class ReaderScreen {
     // The overwhelmingly common case: the chapter is one the window already
     // holds. No network, no window, no second render.
     if (local >= 0) {
-      this.patch({ pendingChapterRef: ref });
-      this.setStatus('loading', '正在跳到这一章…');
+      const section = this.doc?.sections[local];
+      const ready = !!section && (section.html !== undefined || section.image !== undefined);
+      if (!ready) {
+        this.patch({ pendingChapterRef: ref });
+        this.setStatus('loading', '正在跳到这一章…');
+      }
       try {
         await view.open(local, 0);
         if (!current()) return;
         if (fragment) view.revealFragment(fragment);
-        this.patch({ tocOpen: false });
-        this.hideStatus();
+        if (this.chrome.tocOpen || this.chrome.pendingChapterRef !== undefined)
+          this.patch({ tocOpen: false, pendingChapterRef: undefined });
+        if (!ready) this.hideStatus();
       } catch (error) {
-        if (current()) this.handleLoadError(error);
-      } finally {
-        if (current()) this.patch({ pendingChapterRef: undefined });
+        if (current()) {
+          if (!ready) this.patch({ pendingChapterRef: undefined });
+          this.handleLoadError(error);
+        }
       }
       return;
     }

@@ -1,3 +1,9 @@
+@media (display-mode: standalone) {
+  html {
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
 .pwa-update {
   position: fixed;
   z-index: 1000;

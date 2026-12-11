@@ -330,7 +330,7 @@ describe('followed drag release', () => {
     h.handlers.onRelease = vi.fn(() => true);
     press(h.stage, [250, 300], [100, 300]);
     expect(h.handlers.onRelease).toHaveBeenCalledOnce();
-    expect(h.handlers.onRelease).toHaveBeenCalledWith(-150, 0, 40, false);
+    expect(h.handlers.onRelease).toHaveBeenCalledWith(-150, 0, 40, false, -3.75);
     expect(h.saw.swipes).toEqual([]);
     expect(h.saw.zones).toEqual([]);
   });
@@ -345,7 +345,7 @@ describe('followed drag release', () => {
       (type === 'blur' ? window : h.stage).dispatchEvent(new Event(type));
       h.stage.dispatchEvent(pointer('pointerup', { clientX: 50, clientY: 300 }));
       expect(h.handlers.onRelease).toHaveBeenCalledOnce();
-      expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true);
+      expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true, 0);
       expect(h.saw.swipes).toEqual([]);
     },
   );
@@ -356,7 +356,7 @@ describe('followed drag release', () => {
     h.stage.dispatchEvent(pointer('pointerdown', { pointerId: 1, clientX: 250, clientY: 300 }));
     h.stage.dispatchEvent(pointer('pointermove', { pointerId: 1, clientX: 200, clientY: 300 }));
     h.stage.dispatchEvent(pointer('pointerdown', { pointerId: 2, isPrimary: false, clientX: 100, clientY: 300 }));
-    expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true);
+    expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true, 0);
     expect(h.saw.swipes).toEqual([]);
   });
 
@@ -387,6 +387,25 @@ describe('followed drag release', () => {
     Object.defineProperty(document, 'hidden', { value: true, configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     Object.defineProperty(document, 'hidden', { value: false, configurable: true });
-    expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true);
+    expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true, 0);
+  });
+
+  it('passes signed horizontal velocityX on release and zeros it after a >120ms stall', () => {
+    const h = harness();
+    const release = vi.fn(() => true);
+    h.handlers.onRelease = release;
+
+    // Rightward flick: +120px over 60ms => +2 px/ms
+    press(h.stage, [100, 300], [220, 300], 60);
+    expect(release).toHaveBeenLastCalledWith(120, 0, 60, false, 2);
+
+    // Drag then pause >120ms before lifting => velocityX decays to 0
+    const t0 = Date.now();
+    h.stage.dispatchEvent(pointer('pointerdown', { clientX: 250, clientY: 300 }));
+    vi.setSystemTime(t0 + 40);
+    h.stage.dispatchEvent(pointer('pointermove', { clientX: 150, clientY: 300 }));
+    vi.setSystemTime(t0 + 180);
+    h.stage.dispatchEvent(pointer('pointerup', { clientX: 150, clientY: 300 }));
+    expect(release).toHaveBeenLastCalledWith(-100, 0, 180, false, 0);
   });
 });

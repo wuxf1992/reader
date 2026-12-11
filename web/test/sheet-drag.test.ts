@@ -169,4 +169,18 @@ describe('dragging a phone sheet', () => {
     expect(dialog.hasAttribute('data-dragging')).toBe(false);
     expect(dialog.style.transform).toBe('');
   });
+
+  it('caps upward drag at the sheet ceiling without rubber-band height growth', () => {
+    const dialog = sheet();
+    const target = dialog.querySelector('.sheet-grip')!;
+    startSheetDrag(pointer('pointerdown', 600, target) as PointerEvent, dialog, {
+      expandable: false,
+      busy: () => false,
+      close: vi.fn(),
+    });
+    dispatchEvent(pointer('pointermove', 400, target));
+    expect(dialog.style.height).toBe('500px');
+    dispatchEvent(pointer('pointerup', 400, target));
+    expect(dialog.style.height).toBe('');
+  });
 });

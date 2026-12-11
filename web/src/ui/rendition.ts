@@ -56,9 +56,12 @@ export function offlineRenditionRef(format: string, ref: string): string {
  * stylesheet (not an alternate one) pointing at the book's own resources. The
  * reader re-fetches it once when it can, and keeps the cached copy when it cannot.
  */
+const utf8Decoder = new TextDecoder();
+
 export function cachedChapterLacksStyles(bytes: Uint8Array, mediaType: string): boolean {
   if (!/html|xml/i.test(mediaType) || bytes.byteLength > 4 * 1024 * 1024) return false;
-  const head = new TextDecoder().decode(bytes.subarray(0, 64 * 1024));
+  const head = utf8Decoder.decode(bytes.subarray(0, 64 * 1024));
+  if (!head.includes('__reader-book-resource__')) return false;
   for (const [tag] of head.matchAll(/<link\b[^>]*>/gi)) {
     const rel = /\brel\s*=\s*["']([^"']*)["']/i.exec(tag)?.[1]?.toLowerCase() ?? '';
     if (

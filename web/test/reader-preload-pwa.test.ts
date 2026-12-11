@@ -9,7 +9,20 @@ import { OfflineStore } from '../src/store/offline.ts';
 import { PublicationCache, publicationScope } from '../src/store/publications.ts';
 import { DEFAULT_APP_SETTINGS, type AppSettings } from '../src/store/settings.ts';
 import { findCachedNovelManifest } from '../src/ui/custom-reader-offline.ts';
+import type { GestureHandlers } from '../src/ui/gestures.ts';
 import { ReaderScreen } from '../src/ui/reader-screen.tsx';
+
+let capturedGestures: GestureHandlers | null = null;
+vi.mock('../src/ui/gestures.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/ui/gestures.ts')>();
+  return {
+    ...actual,
+    attachGestures(element: HTMLElement, handlers: GestureHandlers) {
+      capturedGestures = handlers;
+      return actual.attachGestures(element, handlers);
+    },
+  };
+});
 import { FakeTransport, MemoryBlobs, MemoryKv, makePlatform } from './helpers/env.ts';
 
 const novel: Book = {
@@ -101,6 +114,7 @@ beforeAll(() => {
 const screens: ReaderScreen[] = [];
 
 afterEach(() => {
+  capturedGestures = null;
   for (const screen of screens.splice(0)) screen.dispose();
   document.body.replaceChildren();
   localStorage.clear();
@@ -338,5 +352,200 @@ describe('zero-lag chapter preloading and PWA instant restore', () => {
     await vi.waitFor(() => expect(setProgressSpy).toHaveBeenCalledOnce());
     expect(setProgressSpy.mock.calls[0]?.[0]?.locator).toBe('r1:0.5:chapter:a');
     Object.defineProperty(window, 'visualViewport', { configurable: true, value: undefined });
+  });
+
+  it('uses instantaneous release velocity for flicks and hesitation cancels, forwarding velocityX', async () => {
+    const env = await setup(undefined, undefined, { mode: 'paged' });
+    const win = makeContent(['a', 'b']);
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('/assets?'))
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      stage: HTMLElement;
+      view: {
+        beginDrag(): boolean;
+        dragTo(dx: number): void;
+        endDrag(dir: string | null, velocityX?: number): Promise<boolean>;
+      };
+      turnPage(direction: 'next' | 'previous', dragged?: boolean, velocityX?: number): Promise<void>;
+    };
+    Object.defineProperty(screenAny.stage, 'clientWidth', { configurable: true, value: 390 });
+    vi.spyOn(screenAny.view, 'beginDrag').mockReturnValue(true);
+    vi.spyOn(screenAny.view, 'dragTo').mockImplementation(() => {});
+    const endDrag = vi.spyOn(screenAny.view, 'endDrag').mockResolvedValue(true);
+    const turnPage = vi.spyOn(screenAny, 'turnPage').mockResolvedValue();
+    const release = capturedGestures!.onRelease!;
+
+    // 1. Hold then light flick (long duration, high instantaneous velocity) -> turns page with velocityX.
+    capturedGestures!.onDragDelta(-32, 0, 'touch');
+    release(-32, 0, 650, false, -0.6);
+    expect(turnPage).toHaveBeenLastCalledWith('next', true, -0.6);
+
+    // 2. Fast drag then hesitate/stop before release (short duration, zero velocity, < 30% width) -> snaps back.
+    turnPage.mockClear();
+    endDrag.mockClear();
+    capturedGestures!.onDragDelta(-60, 0, 'touch');
+    release(-60, 0, 220, false, 0);
+    expect(turnPage).not.toHaveBeenCalled();
+    expect(endDrag).toHaveBeenCalledWith(null, 0);
+
+    // 3. Drag past 30% then flick back in opposite direction -> cancels turn with velocityX.
+    endDrag.mockClear();
+    capturedGestures!.onDragDelta(-150, 0, 'touch');
+    release(-150, 0, 400, false, 0.6);
+    expect(turnPage).not.toHaveBeenCalled();
+    expect(endDrag).toHaveBeenCalledWith(null, 0.6);
+  });
+
+  it('coalesces progress writes and skips intra-chapter note repaints during rapid page turns', async () => {
+    const env = await setup(undefined, undefined, { mode: 'paged' });
+    const win = makeContent(['a', 'b']);
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('/assets?'))
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      view: {
+        next(): Promise<boolean>;
+        position(): Record<string, unknown>;
+        paintAnnotations(anchors: unknown[]): void;
+      };
+      onPosition(pos: Record<string, unknown>): void;
+      turnPage(direction: 'next' | 'previous'): Promise<void>;
+    };
+    const paintSpy = vi.spyOn(screenAny.view, 'paintAnnotations');
+    const setProgressSpy = vi.spyOn(env.offline, 'setProgress');
+    let page = 1;
+    vi.spyOn(screenAny.view, 'next').mockImplementation(async () => {
+      page += 1;
+      screenAny.onPosition({
+        ...screenAny.view.position(),
+        pageInChapter: page,
+        chapterPages: 5,
+        within: page / 5,
+        percentage: page / 10,
+        locator: `r1:${page / 5}:chapter:a`,
+      });
+      return true;
+    });
+
+    await Promise.all([screenAny.turnPage('next'), screenAny.turnPage('next'), screenAny.turnPage('next')]);
+    expect(setProgressSpy).toHaveBeenCalledTimes(1);
+    expect(setProgressSpy.mock.calls[0]?.[0]?.locator).toBe('r1:0.8:chapter:a');
+    expect(paintSpy).not.toHaveBeenCalled();
+  });
+
+  it('switches directly to a prewarmed chapter without flashing loading status', async () => {
+    const env = await setup();
+    const win = makeContent(['a', 'b']);
+    await env.cache.putResource(novel.id, 'resource:r1:b', new TextEncoder().encode('第二章已预热'));
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('/assets?'))
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      doc: { sections: Array<{ html?: string }> };
+      setStatus(state: string, text: string): void;
+      goToChapterRef(ref: string): Promise<void>;
+    };
+    await vi.waitFor(() => expect(screenAny.doc.sections[1]?.html).toBe('第二章已预热'));
+    const statusSpy = vi.spyOn(screenAny, 'setStatus');
+
+    await screenAny.goToChapterRef('chapter:b');
+    expect(statusSpy).not.toHaveBeenCalled();
+  });
+
+  it('flushes on chapter boundary and trailing boundary hit, and repaints notes when synced notes change', async () => {
+    const env = await setup(undefined, undefined, { mode: 'paged' });
+    const win = makeContent(['a', 'b']);
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('/assets?'))
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      view: {
+        next(): Promise<boolean>;
+        position(): Record<string, unknown>;
+        paintAnnotations(anchors: unknown[]): void;
+      };
+      onPosition(pos: Record<string, unknown>): void;
+      turnPage(direction: 'next' | 'previous'): Promise<void>;
+    };
+    const paintSpy = vi.spyOn(screenAny.view, 'paintAnnotations');
+    const setProgressSpy = vi.spyOn(env.offline, 'setProgress');
+
+    // Burst: turn 1 hits chapterComplete (last page of chapter a), turn 2 crosses to chapter b, turn 3 hits end (!moved).
+    let step = 0;
+    vi.spyOn(screenAny.view, 'next').mockImplementation(async () => {
+      step += 1;
+      if (step === 1) {
+        screenAny.onPosition({
+          ...screenAny.view.position(),
+          sectionId: 'chapter:a',
+          pageInChapter: 2,
+          chapterPages: 2,
+          within: 1,
+          percentage: 0.5,
+          locator: 'r1:1:chapter:a',
+        });
+        return true;
+      }
+      if (step === 2) {
+        screenAny.onPosition({
+          ...screenAny.view.position(),
+          sectionId: 'chapter:b',
+          pageInChapter: 1,
+          chapterPages: 2,
+          within: 0.5,
+          percentage: 0.75,
+          locator: 'r1:0.5:chapter:b',
+        });
+        return true;
+      }
+      return false;
+    });
+
+    await Promise.all([screenAny.turnPage('next'), screenAny.turnPage('next'), screenAny.turnPage('next')]);
+    expect(setProgressSpy).toHaveBeenCalledTimes(2);
+    expect(setProgressSpy.mock.calls[0]?.[0]?.chapterComplete).toBe(true);
+    expect(setProgressSpy.mock.calls[1]?.[0]?.locator).toBe('r1:0.5:chapter:b');
+
+    // Same-chapter synced note update triggers paintAnnotations on next onPosition.
+    paintSpy.mockClear();
+    await env.offline.applyPulled({
+      serverTime: 1000,
+      progress: [],
+      notes: [
+        {
+          id: 'n1',
+          bookId: novel.id,
+          type: 'highlight',
+          locator: 'anchor:chapter:b:0:2',
+          text: '正文',
+          comment: '',
+          color: '#ffd54f',
+          updatedAt: 1000,
+        },
+      ],
+    });
+    screenAny.onPosition({ ...screenAny.view.position(), sectionId: 'chapter:b' });
+    expect(paintSpy).toHaveBeenCalledTimes(1);
   });
 });

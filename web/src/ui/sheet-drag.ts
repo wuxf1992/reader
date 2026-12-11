@@ -24,7 +24,6 @@ const SLOP = 6;
 const FLICK = 0.5;
 /** Pulled this far below its resting height (as a share of it), it closes. */
 const CLOSE_SHARE = 0.3;
-
 const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export interface SheetDragOptions {
@@ -62,15 +61,17 @@ export function startSheetDrag(
     // CSS caps a resting sheet's height; the finger may take it up to the expanded one.
     dialog.style.maxHeight = 'none';
     if (visible >= base) {
-      // Growing: only a regular sheet, and never past the expanded height.
-      const height = options.expandable ? Math.min(visible, Math.max(ceiling, base)) : base;
+      // Growing up to the ceiling (or capped at base on compact sheets).
+      const max = options.expandable ? Math.max(ceiling, base) : base;
+      const height = Math.min(visible, max);
       dialog.style.top = 'auto';
       dialog.style.height = `${height}px`;
       dialog.style.transform = '';
     } else {
+      const pull = base - visible;
       dialog.style.top = 'auto';
       dialog.style.height = `${base}px`;
-      dialog.style.transform = `translateY(${base - visible}px)`;
+      dialog.style.transform = `translate3d(0, ${pull}px, 0)`;
     }
     return { visible, base };
   };
@@ -203,7 +204,7 @@ function settle(dialog: HTMLDialogElement, grow: boolean, normal: number): (() =
   void dialog.offsetHeight;
   dialog.setAttribute('data-settling', '');
   dialog.style.height = `${to}px`;
-  dialog.style.transform = '';
+  dialog.style.transform = fromTransform ? 'translate3d(0, 0, 0)' : '';
   return finish(dialog, () => {
     dialog.removeAttribute('data-settling');
     reset(dialog);
