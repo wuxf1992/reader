@@ -23,6 +23,7 @@ export function ReaderIndicators({ state }: { state: ChromeState }) {
     };
   }, [clockEnabled]);
 
+  const progressRatio = Math.min(1, Math.max(0, Number.isFinite(state.progress) ? state.progress : 0));
   const text = (mode: ReadoutMode): string => {
     switch (mode) {
       case 'book':
@@ -55,6 +56,11 @@ export function ReaderIndicators({ state }: { state: ChromeState }) {
               </span>
             );
           })}
+          {edge === 'bottom' && (
+            <div className="reading-progress-track" aria-hidden="true">
+              <div className="reading-progress-fill" style={{ transform: `scaleX(${progressRatio})` }} />
+            </div>
+          )}
         </div>
       ))}
     </>

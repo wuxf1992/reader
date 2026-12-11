@@ -1041,6 +1041,37 @@ describe('paged drag previews', () => {
     expect(fixed.beginDrag()).toBe(false);
     fixed.dispose();
   });
+  it('applies asymptotic rubber-band damping at chapter edges and lets a snap-back be interrupted', async () => {
+    const { view, container } = await dragView('epub');
+    expect(view.beginDrag()).toBe(true);
+    view.dragTo(150);
+    const current = container.querySelector<HTMLElement>('.reader-page-snapshot')!;
+    const match = current.style.transform.match(/translate3d\(([^,]+)px, 0, 0\)/);
+    expect(match).not.toBeNull();
+    const damped = Number(match![1]);
+    expect(damped).toBeGreaterThan(30);
+    expect(damped).toBeLessThan(300 * 0.35 + 1);
+    view.dragTo(0);
+    expect(container.querySelectorAll('.reader-page-snapshot')).toHaveLength(1);
+
+    let finish!: () => void;
+    const animate = vi.fn(() => ({
+      finished: new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+      cancel: vi.fn(),
+    }));
+    current.animate = animate as unknown as Element['animate'];
+    const pending = view.endDrag(null);
+    expect(animate).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({ easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }),
+    );
+    expect(view.beginDrag()).toBe(true);
+    finish();
+    expect(await pending).toBe(false);
+    view.dispose();
+  });
 });
 
 it('restores EPUB columns at whole-page boundaries and repairs browser focus scrolling', async () => {
@@ -1061,6 +1092,7 @@ it('restores EPUB columns at whole-page boundaries and repairs browser focus scr
     view.dispose();
     container.remove();
   }
+
 });
 describe('ReaderView settings', () => {
   it('measures the place once per frame while a slider is dragged, and not at all for brightness', async () => {

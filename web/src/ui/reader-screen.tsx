@@ -29,7 +29,8 @@ import { ReaderView, type Position, type ViewSettings } from './reader-view.ts';
 import { makeAssetSigner } from '../net/asset-url.ts';
 import { attachGestures } from './gestures.ts';
 import { DEFAULT_APP_SETTINGS, READOUT_FIELDS, withThemeMemory, type AppSettings } from '../store/settings.ts';
-import { createStagedDoc, isStagedKind, windowIndexOf } from '../formats/windowed.ts';
+import { createStagedDoc, isStagedKind, windowIndexOf, type StagedDoc } from '../formats/windowed.ts';
+import { shouldPrefetch } from '../render/prefetch.ts';
 import { pdfPageOf, pdfSectionId } from '../formats/pdf.ts';
 import { PdfRegionPainter } from '../formats/pdf-regions.ts';
 import type { BookDoc } from '../formats/types.ts';
@@ -257,11 +258,17 @@ export class ReaderScreen {
   private tocRun = 0;
   private tocCacheRun = 0;
   private prefetchRun: AbortController | null = null;
+  private prefetchActive = false;
   private prefetchChapter: number | null = null;
   private prefetchReady = false;
+  private warmRun: AbortController | null = null;
+  private warmKey = '';
+  private lastViewportHeight = 0;
+  private viewportTimer: ReturnType<typeof setTimeout> | null = null;
   private manualDownloadRunning = false;
   private prefetchMessage = '';
   private detachGestures: (() => void) | null = null;
+  private followingDrag = false;
   private progressTimer: ReturnType<typeof setTimeout> | null = null;
   private progressWrite: Promise<void> = Promise.resolve();
   private pageTurnQueue: Promise<void> = Promise.resolve();
@@ -346,14 +353,52 @@ export class ReaderScreen {
     const active = (): void => this.readingTime.activity();
     this.stage.addEventListener('pointerdown', active, { passive: true });
     this.stage.addEventListener('wheel', active, { passive: true });
+    this.lastViewportHeight = this.viewportHeight();
+    const scheduleViewportStabilize = (): void => {
+      if (this.viewportTimer) clearTimeout(this.viewportTimer);
+      this.viewportTimer = setTimeout(() => {
+        this.viewportTimer = null;
+        this.stabilizeViewport();
+      }, 120);
+    };
+    const onHide = (): void => {
+      void this.readingTime.flush();
+      if (this.positionReady && !this.disposed) void this.flushProgress().catch(() => undefined);
+      this.stopPrefetch();
+      this.stopWarm();
+      this.prefetchChapter = null;
+    };
+    const onShow = (persisted = false): void => {
+      if (this.disposed || !this.positionReady) return;
+      this.readingTime.activity();
+      this.stabilizeViewport(persisted);
+      this.startPrefetch();
+      this.warmAdjacentChapters();
+    };
     const visibility = (): void => {
-      if (document.visibilityState === 'hidden') void this.readingTime.flush();
+      if (document.visibilityState === 'hidden') onHide();
+      else onShow(false);
+    };
+    const onPageShow = (event: PageTransitionEvent): void => {
+      if (event.persisted) onShow(true);
     };
     document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('pagehide', onHide);
+    window.addEventListener('pageshow', onPageShow);
+    window.visualViewport?.addEventListener('resize', scheduleViewportStabilize);
+    window.addEventListener('orientationchange', scheduleViewportStabilize);
     this.listeners.push(() => {
+      if (this.viewportTimer) {
+        clearTimeout(this.viewportTimer);
+        this.viewportTimer = null;
+      }
       this.stage.removeEventListener('pointerdown', active);
       this.stage.removeEventListener('wheel', active);
       document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('pagehide', onHide);
+      window.removeEventListener('pageshow', onPageShow);
+      window.visualViewport?.removeEventListener('resize', scheduleViewportStabilize);
+      window.removeEventListener('orientationchange', scheduleViewportStabilize);
     });
 
     this.element = document.createElement('div');
@@ -870,6 +915,7 @@ export class ReaderScreen {
     this.remoteProgress = null;
     this.positionReady = false;
     this.stopPrefetch();
+    this.stopWarm();
     this.prefetchChapter = null;
     this.prefetchReady = false;
     this.prefetchMessage = '';
@@ -1004,7 +1050,9 @@ export class ReaderScreen {
         await this.restorePosition(book, token, budget, !!cached);
         if (token !== this.loadingToken) return;
         this.prefetchReady = true;
+        this.lastViewportHeight = this.viewportHeight();
         this.startPrefetch();
+        this.warmAdjacentChapters();
         if (this.chrome.statusState === 'loading') this.hideStatus();
         await this.openRequested(at, token);
         if (cached)
@@ -1098,14 +1146,41 @@ export class ReaderScreen {
     // exactly like a failed request does.
     let toc: TocEntry[] = [];
     if (book.format !== 'chapters') {
-      try {
-        const fetched = await withOfflineTimeout(this.options.api.toc(book.id), true, budget);
-        if (Array.isArray(fetched)) {
-          toc = fetched;
-          await this.publicationCache.putToc(book.id, toc).catch(() => undefined);
+      const cachedToc = await this.publicationCache.toc(book.id);
+      if (cachedToc?.length) {
+        toc = cachedToc;
+        // Refresh directory in the background without blocking first render.
+        void this.options.api
+          .toc(book.id)
+          .then(async (fetched) => {
+            if (!Array.isArray(fetched) || fetched.length === 0) return;
+            await this.publicationCache.putToc(book.id, fetched).catch(() => undefined);
+            if (this.disposed || token !== this.loadingToken || this.book !== book) return;
+            if (this.doc) {
+              this.doc.toc = fetched.map((entry) => ({ id: entry.href, label: entry.title, depth: entry.level }));
+            }
+            this.patch({
+              toc: fetched.map((entry) => ({
+                id: entry.href,
+                label: entry.title,
+                depth: entry.level,
+                ...(entry.spine === undefined ? {} : { spine: entry.spine }),
+                ...(entry.volume ? { volume: entry.volume } : {}),
+                ...(entry.note ? { note: entry.note } : {}),
+              })),
+            });
+          })
+          .catch(() => undefined);
+      } else {
+        try {
+          const fetched = await withOfflineTimeout(this.options.api.toc(book.id), true, budget);
+          if (Array.isArray(fetched)) {
+            toc = fetched;
+            void this.publicationCache.putToc(book.id, toc).catch(() => undefined);
+          }
+        } catch {
+          toc = [];
         }
-      } catch {
-        toc = (await this.publicationCache.toc(book.id)) ?? [];
       }
     }
     if (toc.length === 0) {
@@ -1212,11 +1287,14 @@ export class ReaderScreen {
       this.stopPrefetch();
       this.prefetchChapter = null;
     }
-    const blob = cached ? new Blob([toArrayBuffer(cached)]) : await this.options.api.asset(book.id, ref);
-    if (!cached) {
+    let bytes: Uint8Array;
+    if (cached) {
+      bytes = cached;
+    } else {
+      const blob = await this.options.api.asset(book.id, ref);
       // Cached per section, not per book, so a partially read book is partially
       // readable offline and re-opening one does not re-fetch what was read.
-      const bytes = new Uint8Array(await blob.arrayBuffer());
+      bytes = new Uint8Array(await blob.arrayBuffer());
       await this.publicationCache
         .putResource(book.id, ref, bytes)
         .then(() => {
@@ -1225,9 +1303,9 @@ export class ReaderScreen {
         .catch(() => undefined);
     }
     if (item.kind === 'page') {
-      return { image: { mediaType: item.mediaType, bytes: new Uint8Array(await blob.arrayBuffer()) } };
+      return { image: { mediaType: item.mediaType, bytes } };
     }
-    const body = await blob.text();
+    const body = new TextDecoder().decode(bytes);
     // A text source's chapter is a scraped page fragment (`<div>…<br><br><br>`), not
     // an authored document: like legado-E, read a text-only one back as characters so
     // it gets the TXT paragraphs and the reader's indent. The plugin decides cleaning
@@ -1250,6 +1328,7 @@ export class ReaderScreen {
     this.cacheRefresh?.abort();
     this.remoteProgress = null;
     this.stopPrefetch();
+    this.stopWarm();
     this.prefetchReady = false;
     this.pdfLoading?.abort();
     this.doc?.pdf?.dispose();
@@ -1512,9 +1591,134 @@ export class ReaderScreen {
     }
   }
 
+  private viewportHeight(): number {
+    return Math.round(window.visualViewport?.height ?? window.innerHeight ?? 0);
+  }
+
+  private stabilizeViewport(force = false): void {
+    if (
+      this.disposed ||
+      !this.positionReady ||
+      !this.view ||
+      this.followingDrag ||
+      this.navigating ||
+      this.chrome.refreshing ||
+      this.chrome.switching ||
+      document.visibilityState === 'hidden'
+    )
+      return;
+    const vv = window.visualViewport;
+    if (vv && typeof vv.scale === 'number' && vv.scale > 1.01) return;
+    const height = this.viewportHeight();
+    if (!force && height > 0 && Math.abs(height - this.lastViewportHeight) < 2) return;
+    if (height > 0) this.lastViewportHeight = height;
+    this.view.animatePage('none');
+    this.view.reanchor();
+  }
+
+  private stopWarm(): void {
+    this.warmRun?.abort();
+    this.warmRun = null;
+    this.warmKey = '';
+  }
+
+  private warmAdjacentChapters(position = this.view?.position()): void {
+    const book = this.book,
+      view = this.view,
+      content = this.content,
+      doc = this.doc as (BookDoc & { staged?: StagedDoc }) | null;
+    const staged = doc?.staged;
+    if (
+      !this.prefetchReady ||
+      this.disposed ||
+      !position ||
+      !book ||
+      !view ||
+      !content ||
+      !staged ||
+      this.navigating ||
+      this.chrome.switching ||
+      this.chrome.refreshing ||
+      this.chrome.refreshingChapter ||
+      document.visibilityState === 'hidden'
+    )
+      return;
+    const local = position.chapterPosition - view.windowOffset;
+    const nearEnd =
+      (position.chapterPages > 1 && position.chapterPages - position.pageInChapter <= 2) || position.within >= 0.7;
+    const key = `${this.loadingToken}:${this.viewEpoch}:${content.group ?? 0}:${position.chapterPosition}:${nearEnd ? '1' : '0'}`;
+    if (this.warmKey === key) return;
+    this.warmRun?.abort();
+    const run = (this.warmRun = new AbortController());
+    this.warmKey = key;
+    const token = this.loadingToken,
+      epoch = this.viewEpoch;
+    const stillValid = () =>
+      !run.signal.aborted &&
+      !this.disposed &&
+      token === this.loadingToken &&
+      epoch === this.viewEpoch &&
+      view === this.view;
+
+    void (async () => {
+      try {
+        // Warm next chapter into StagedDoc memory (from cache immediately, or from network near chapter end).
+        const nextIndex = local + 1;
+        if (nextIndex >= 0 && nextIndex < view.sectionCount) {
+          const nextSection = doc.sections[nextIndex];
+          const nextItem = content.items[nextIndex];
+          if (nextSection && nextItem && nextSection.html === undefined && nextSection.image === undefined) {
+            const cached = await this.cachedStagedSection(book, renditionRef(nextItem));
+            if (!stillValid()) return;
+            if (cached) {
+              await staged.loadSection(nextIndex);
+            } else if (
+              nearEnd &&
+              !this.manualDownloadRunning &&
+              !this.prefetchActive &&
+              shouldPrefetch() &&
+              (await this.options.platform.connectivity()) === 'online'
+            ) {
+              if (!stillValid() || this.prefetchActive) return;
+              await staged.loadSection(nextIndex);
+            }
+          }
+        } else if (
+          nextIndex >= view.sectionCount &&
+          position.chapterPosition + 1 < this.chapterCount &&
+          nearEnd &&
+          !this.manualDownloadRunning &&
+          !this.prefetchActive &&
+          shouldPrefetch() &&
+          (await this.options.platform.connectivity()) === 'online'
+        ) {
+          if (!stillValid() || this.prefetchActive) return;
+          const nextGroup = windowIndexOf(content, position.chapterPosition + 1);
+          await this.readWindow(book.id, nextGroup, run.signal);
+        }
+
+        // Warm previous chapter from local cache only so backward turns are also instant.
+        const prevIndex = local - 1;
+        if (stillValid() && prevIndex >= 0 && prevIndex < view.sectionCount) {
+          const prevSection = doc.sections[prevIndex];
+          const prevItem = content.items[prevIndex];
+          if (prevSection && prevItem && prevSection.html === undefined && prevSection.image === undefined) {
+            const cached = await this.cachedStagedSection(book, renditionRef(prevItem));
+            if (cached && stillValid()) await staged.loadSection(prevIndex);
+          }
+        }
+      } catch {
+        // Silent background prewarm; foreground turns handle real errors.
+      } finally {
+        if (this.warmRun === run) this.warmRun = null;
+      }
+    })();
+  }
+
   private stopPrefetch(): void {
     this.prefetchRun?.abort();
     this.prefetchRun = null;
+    this.prefetchActive = false;
   }
 
   private startPrefetch(position = this.view?.position()): void {
@@ -1541,6 +1745,7 @@ export class ReaderScreen {
       return;
     }
     const run = (this.prefetchRun = new AbortController());
+    this.prefetchActive = true;
     const count = Math.min(this.settings.autoCacheChapters, content.total - position.chapterPosition - 1);
     void prefetchFollowingChapters({
       book,
@@ -1557,7 +1762,24 @@ export class ReaderScreen {
       },
       onChapterCached: async () => {
         if (this.chrome.tocOpen) await this.refreshTocCache();
+        if (this.prefetchRun === run) {
+          const view = this.view;
+          const doc = this.doc;
+          const current = view?.position();
+          if (!view || !doc || !current) return;
+          const local = current.chapterPosition - view.windowOffset;
+          const needsWarm = [local + 1, local - 1].some((index) => {
+            const section = index >= 0 && index < view.sectionCount ? doc.sections[index] : undefined;
+            return !!section && section.html === undefined && section.image === undefined;
+          });
+          if (needsWarm) {
+            this.warmKey = '';
+            this.warmAdjacentChapters(current);
+          }
+        }
       },
+    }).finally(() => {
+      if (this.prefetchRun === run) this.prefetchActive = false;
     });
   }
 
@@ -2252,6 +2474,7 @@ export class ReaderScreen {
    */
   private buildView(): void {
     this.stopPrefetch();
+    this.stopWarm();
     this.prefetchChapter = null;
     const epoch = ++this.viewEpoch;
     this.clearGlossary();
@@ -2381,7 +2604,7 @@ export class ReaderScreen {
       );
     }
 
-    let following = false;
+    this.followingDrag = false;
     this.detachGestures = attachGestures(this.stage, {
       onTapZone: (column, row) => this.onTapZone(column, row),
       onSwipe: (direction) => {
@@ -2402,15 +2625,15 @@ export class ReaderScreen {
         if (this.chromeVisible) this.setChromeVisible(false);
         const view = this.view;
         if (!view || this.navigating || this.chrome.switching || this.chrome.refreshing) return;
-        if (!following) {
+        if (!this.followingDrag) {
           if (Math.abs(deltaX) <= Math.abs(deltaY) || !view.beginDrag()) return;
-          following = true;
+          this.followingDrag = true;
         }
         view.dragTo(deltaX);
       },
       onRelease: (deltaX, _deltaY, duration, cancelled) => {
-        if (!following) return false;
-        following = false;
+        if (!this.followingDrag) return false;
+        this.followingDrag = false;
         const view = this.view;
         if (!view) return true;
         if (cancelled || this.bodyGesturesBlocked()) {
@@ -2534,6 +2757,7 @@ export class ReaderScreen {
    */
   private cancelPageTurns(): void {
     this.stopPrefetch();
+    this.stopWarm();
     this.prefetchChapter = null;
     this.pageTurnEpoch++;
     this.pageTurnQueue = Promise.resolve();
@@ -2880,6 +3104,7 @@ export class ReaderScreen {
     void this.refreshGlossary();
 
     this.startPrefetch(position);
+    this.warmAdjacentChapters(position);
     this.pendingPosition = position;
     this.recordSpeechAnchor();
 
@@ -4092,19 +4317,6 @@ function bindKeys(target: HTMLElement, handler: (key: string, shift: boolean) =>
   };
   document.addEventListener('keydown', onKeyDown);
   return () => document.removeEventListener('keydown', onKeyDown);
-}
-
-/**
- * Copies bytes into a fresh ArrayBuffer.
- *
- * `Blob` will not take a `Uint8Array` view over a larger buffer, and a fetch
- * response's bytes are exactly that — passing the view directly would store the
- * whole response behind a section-sized slice.
- */
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(copy).set(bytes);
-  return copy;
 }
 
 /**

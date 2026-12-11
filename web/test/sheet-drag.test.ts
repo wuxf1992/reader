@@ -139,4 +139,34 @@ describe('dragging a phone sheet', () => {
     expect(drag(dialog, [700, 900], { on: dialog.querySelector('button')! })).not.toHaveBeenCalled();
     expect(dialog.style.transform).toBe('');
   });
+
+  it('ignores stale flick velocity when the finger pauses before lifting', () => {
+    const dialog = sheet();
+    const target = dialog.querySelector('.sheet-grip')!;
+    const close = vi.fn();
+    startSheetDrag(pointer('pointerdown', 600, target, 10) as PointerEvent, dialog, {
+      expandable: true,
+      busy: () => false,
+      close,
+    });
+    dispatchEvent(pointer('pointermove', 615, target, 10));
+    dispatchEvent(pointer('pointermove', 650, target, 10));
+    dispatchEvent(pointer('pointerup', 650, target, 200));
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('resets cleanly if window blur interrupts an active drag', () => {
+    const dialog = sheet();
+    const target = dialog.querySelector('.sheet-grip')!;
+    startSheetDrag(pointer('pointerdown', 600, target) as PointerEvent, dialog, {
+      expandable: true,
+      busy: () => false,
+      close: vi.fn(),
+    });
+    dispatchEvent(pointer('pointermove', 720, target));
+    expect(dialog.hasAttribute('data-dragging')).toBe(true);
+    dispatchEvent(new Event('blur'));
+    expect(dialog.hasAttribute('data-dragging')).toBe(false);
+    expect(dialog.style.transform).toBe('');
+  });
 });

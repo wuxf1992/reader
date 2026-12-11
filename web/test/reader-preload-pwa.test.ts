@@ -1,0 +1,342 @@
+// @vitest-environment jsdom
+import { Blob as NodeBlob } from 'node:buffer';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ReaderApi } from '../src/api/client.ts';
+import type { Book, BookContent, Manifest, Session } from '../src/api/types.ts';
+import { OfflineDownloads } from '../src/core/offline-downloads.ts';
+import type { SyncEngine } from '../src/core/sync.ts';
+import { OfflineStore } from '../src/store/offline.ts';
+import { PublicationCache, publicationScope } from '../src/store/publications.ts';
+import { DEFAULT_APP_SETTINGS, type AppSettings } from '../src/store/settings.ts';
+import { findCachedNovelManifest } from '../src/ui/custom-reader-offline.ts';
+import { ReaderScreen } from '../src/ui/reader-screen.tsx';
+import { FakeTransport, MemoryBlobs, MemoryKv, makePlatform } from './helpers/env.ts';
+
+const novel: Book = {
+  id: 'novel-1',
+  title: '连载小说',
+  author: '作者',
+  publisher: '',
+  language: 'zh',
+  isbn: '',
+  description: '',
+  series: '',
+  seriesIndex: null,
+  tags: [],
+  pubdate: '',
+  format: 'chapters',
+  coverUrl: null,
+  fileSize: 0,
+  pageCount: null,
+  source: '',
+  manualFields: [],
+  updatedAt: 1,
+};
+
+const txtBook: Book = {
+  ...novel,
+  id: 'txt-1',
+  title: '本地 TXT',
+  format: 'txt',
+};
+
+const session: Session = {
+  user: { id: 'u1', username: 'one', displayName: '一', role: 'member', createdAt: 0 },
+  accessToken: 'access',
+  accessTokenExpiresAt: 9e15,
+  refreshToken: 'refresh',
+  refreshTokenExpiresAt: 9e15,
+};
+
+function makeContent(ids: string[], group = 0, offset = 0, total = ids.length, revision = 'r1'): BookContent {
+  return {
+    kind: 'text',
+    total,
+    revision,
+    group,
+    groups:
+      total > ids.length
+        ? [
+            { id: 'g0', seq: 0, offset: 0, count: 2, title: '一' },
+            { id: 'g1', seq: 1, offset: 2, count: total - 2, title: '二' },
+          ]
+        : [{ id: 'all', seq: 0, offset: 0, count: ids.length, title: '全部章节' }],
+    items: ids.map((id, i) => ({
+      id,
+      seq: offset + i,
+      title: `章节 ${id}`,
+      href: `chapter:${id}`,
+      resourceRef: `resource:${revision}:${id}`,
+      kind: 'chapter',
+      format: 'html',
+      mediaType: 'text/plain; charset=utf-8',
+    })),
+  };
+}
+
+function makeManifest(book: Book, content: BookContent): Manifest {
+  return { book, contentUrl: '', coverUrl: null, files: [], ...content, content };
+}
+
+beforeAll(() => {
+  window.matchMedia ??= () =>
+    ({ matches: false, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
+  window.scrollTo = () => {};
+  HTMLDialogElement.prototype.showModal ??= function () {
+    this.setAttribute('open', '');
+  };
+  HTMLDialogElement.prototype.close ??= function () {
+    this.removeAttribute('open');
+  };
+  vi.stubGlobal('Blob', NodeBlob);
+  globalThis.ResizeObserver ??= class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  };
+  URL.createObjectURL ??= () => 'blob:test';
+  URL.revokeObjectURL ??= () => undefined;
+});
+
+const screens: ReaderScreen[] = [];
+
+afterEach(() => {
+  for (const screen of screens.splice(0)) screen.dispose();
+  document.body.replaceChildren();
+  localStorage.clear();
+  vi.restoreAllMocks();
+});
+
+async function setup(
+  kv = new MemoryKv(),
+  blobs = new MemoryBlobs(),
+  settings: Partial<AppSettings> = {},
+) {
+  const server = 'http://one.test';
+  const transport = new FakeTransport();
+  const platform = makePlatform(transport, kv, blobs);
+  const api = new ReaderApi(platform, {
+    async load() {
+      return session;
+    },
+    async save() {},
+    async clear() {},
+  });
+  api.setBaseUrl(server);
+  await api.restore();
+  const offline = new OfflineStore(kv);
+  await offline.setScope(publicationScope(server, 'u1'));
+  const sync = {
+    status: () => ({ state: 'idle', pending: false, message: '', lastSyncAt: null }),
+    onStatus: vi.fn(() => () => undefined),
+    schedule: vi.fn(),
+  } as unknown as SyncEngine;
+  const screen = new ReaderScreen({
+    api,
+    offline,
+    sync,
+    platform,
+    downloads: new OfflineDownloads(api, platform),
+    settings: { ...DEFAULT_APP_SETTINGS, autoCache: false, ...settings },
+    onBack() {},
+    onSettingsChange: vi.fn(),
+    onSignedOut: vi.fn(),
+  });
+  document.body.append(screen.element);
+  screens.push(screen);
+  const cache = new PublicationCache(kv, blobs, publicationScope(server, 'u1'));
+  return { screen, transport, platform, api, offline, sync, cache };
+}
+
+describe('zero-lag chapter preloading and PWA instant restore', () => {
+  it('resolves cached novel manifest from a non-initial cached window for instant reopen', async () => {
+    const env = await setup();
+    const win0 = makeContent(['a', 'b'], 0, 0, 4);
+    const win1 = makeContent(['c', 'd'], 1, 2, 4);
+    await env.cache.putManifest(novel.id, makeManifest(novel, win0));
+    await env.cache.putWindow(novel.id, 1, win1);
+    await env.cache.putResource(novel.id, 'resource:r1:c', new TextEncoder().encode('第三章正文'));
+    await env.offline.setProgress({
+      bookId: novel.id,
+      locator: 'r1:0.25:chapter:c',
+      percentage: 0.5,
+      chapterTitle: '章节 c',
+      device: 'phone',
+      updatedAt: 100,
+    });
+
+    const found = await findCachedNovelManifest(novel, env.cache, env.offline);
+    expect(found?.content?.group).toBe(1);
+    expect(found?.content?.items.map((item) => item.href)).toEqual(['chapter:c', 'chapter:d']);
+  });
+
+  it('warms cached adjacent chapters into memory without extra network requests', async () => {
+    const env = await setup();
+    const win = makeContent(['a', 'b', 'c']);
+    await env.cache.putResource(novel.id, 'resource:r1:b', new TextEncoder().encode('第二章已缓存'));
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('/assets?')) {
+        const ref = new URL(req.url, 'http://one.test').searchParams.get('ref') ?? '';
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode(`body:${ref}`) };
+      }
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const doc = (env.screen as unknown as { doc: { sections: Array<{ html?: string }> } }).doc;
+    await vi.waitFor(() => expect(doc.sections[1]?.html).toBe('第二章已缓存'));
+    expect(env.transport.countMatching((req) => req.url.includes('/assets?'))).toBe(1);
+  });
+
+  it('prewarms the next chapter over network once when nearing the end of the current chapter', async () => {
+    const env = await setup();
+    const win = makeContent(['a', 'b', 'c']);
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('/assets?')) {
+        const ref = new URL(req.url, 'http://one.test').searchParams.get('ref') ?? '';
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode(`body:${ref}`) };
+      }
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    // At opening (page 1/1, within 0) with autoCache=false, chapter b is not fetched yet.
+    expect(env.transport.countMatching((req) => req.url.includes('/assets?'))).toBe(1);
+
+    const screenAny = env.screen as unknown as {
+      warmAdjacentChapters(pos: {
+        sectionId: string;
+        chapterPosition: number;
+        chapterPages: number;
+        pageInChapter: number;
+        within: number;
+        percentage: number;
+        locator: string;
+        chapterTitle: string;
+        chapterStart: number;
+        chapterEnd: number;
+      }): void;
+      doc: { sections: Array<{ html?: string }> };
+    };
+    const nearEndPos = {
+      sectionId: 'chapter:a',
+      chapterPosition: 0,
+      chapterPages: 5,
+      pageInChapter: 4,
+      within: 0.8,
+      percentage: 0.25,
+      locator: 'r1:0.8:chapter:a',
+      chapterTitle: '章节 a',
+      chapterStart: 0,
+      chapterEnd: 0,
+    };
+    screenAny.warmAdjacentChapters(nearEndPos);
+    // Repeated calls at the same near-end state are deduplicated.
+    screenAny.warmAdjacentChapters(nearEndPos);
+
+    await vi.waitFor(() => expect(screenAny.doc.sections[1]?.html).toBe('body:resource:r1:b'));
+    expect(env.transport.countMatching((req) => req.url.includes('/assets?'))).toBe(2);
+  });
+
+  it('uses cached TOC immediately for staged books and refreshes it in the background', async () => {
+    const env = await setup();
+    const win = makeContent(['a', 'b']);
+    await env.cache.putToc(txtBook.id, [
+      { href: 'chapter:a', title: '旧目录 第一章', level: 0, spine: 0 },
+      { href: 'chapter:b', title: '旧目录 第二章', level: 0, spine: 1 },
+    ]);
+    let resolveToc!: (value: Array<{ href: string; title: string; level: number; spine: number }>) => void;
+    vi.spyOn(env.api, 'toc').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveToc = resolve;
+        }),
+    );
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(txtBook, win) };
+      if (req.url.includes('/assets?')) {
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('TXT 正文') };
+      }
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    // open() must not block on the pending api.toc() call.
+    await env.screen.open(txtBook);
+    const chrome = () => (env.screen as unknown as { chrome: { toc: Array<{ label: string }> } }).chrome;
+    expect(chrome().toc[0]?.label).toBe('旧目录 第一章');
+
+    resolveToc([
+      { href: 'chapter:a', title: '新目录 第一章', level: 0, spine: 0 },
+      { href: 'chapter:b', title: '新目录 第二章', level: 0, spine: 1 },
+    ]);
+    await vi.waitFor(() => expect(chrome().toc[0]?.label).toBe('新目录 第一章'));
+  });
+
+  it('flushes progress on background hide and re-anchors on visualViewport height changes while ignoring pinch zoom', async () => {
+    const listeners = new Map<string, Set<() => void>>();
+    const vv = {
+      height: 800,
+      scale: 1,
+      addEventListener(type: string, fn: () => void) {
+        let set = listeners.get(type);
+        if (!set) listeners.set(type, (set = new Set()));
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: () => void) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv });
+
+    const env = await setup(undefined, undefined, { mode: 'paged' });
+    const win = makeContent(['a', 'b']);
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('/assets?')) {
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      }
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      view: { reanchor: () => void; animatePage: (dir: string) => void };
+      pendingPosition: unknown;
+    };
+    const reanchorSpy = vi.spyOn(screenAny.view, 'reanchor');
+
+    // Pinch zoom (scale > 1.01) must not trigger relayout.
+    vv.scale = 1.5;
+    vv.height = 600;
+    for (const fn of listeners.get('resize') ?? []) fn();
+    await new Promise((r) => setTimeout(r, 150));
+    expect(reanchorSpy).not.toHaveBeenCalled();
+
+    // Real viewport height change (e.g. Safari address bar hide) triggers a single clean re-anchor.
+    vv.scale = 1;
+    vv.height = 860;
+    for (const fn of listeners.get('resize') ?? []) fn();
+    await vi.waitFor(() => expect(reanchorSpy).toHaveBeenCalledTimes(1));
+
+    // Going to background flushes pending progress immediately.
+    const setProgressSpy = vi.spyOn(env.offline, 'setProgress');
+    screenAny.pendingPosition = {
+      sectionId: 'chapter:a',
+      chapterPosition: 0,
+      chapterPages: 3,
+      pageInChapter: 2,
+      within: 0.5,
+      percentage: 0.2,
+      locator: 'r1:0.5:chapter:a',
+      chapterTitle: '章节 a',
+      chapterStart: 0,
+      chapterEnd: 0,
+    };
+    window.dispatchEvent(new Event('pagehide'));
+    await vi.waitFor(() => expect(setProgressSpy).toHaveBeenCalledOnce());
+    expect(setProgressSpy.mock.calls[0]?.[0]?.locator).toBe('r1:0.5:chapter:a');
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: undefined });
+  });
+});

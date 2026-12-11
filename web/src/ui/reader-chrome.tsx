@@ -35,7 +35,7 @@ import { ReaderIndicators } from './reader-indicators.tsx';
 import { ReaderSettings } from './custom-reader-settings.tsx';
 import { AlternativeChapterSheet } from './custom-alternative-sheet.tsx';
 import type { SpeechEngineKind } from '../render/speech.ts';
-import { Fragment, type ReactNode, type JSX, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, type CSSProperties, type ReactNode, type JSX, useLayoutEffect, useRef, useState } from 'react';
 import { Button, IconButton } from './toolkit.tsx';
 import { Icon, type IconName } from './icon.tsx';
 import { ActionMenu } from './action-menu.tsx';
@@ -313,7 +313,12 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
   return (
     <>
       {tools}
-      <div className="topbar" hidden={!state.chromeVisible}>
+      <div
+        className="topbar"
+        data-visible={state.chromeVisible ? 'true' : 'false'}
+        aria-hidden={!state.chromeVisible}
+        inert={!state.chromeVisible}
+      >
         <IconButton label="返回" icon="arrow-left" onClick={handlers.onBack} />
         <button
           type="button"
@@ -421,7 +426,13 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
         </div>
       )}
       <ReaderIndicators state={state} />
-      <div ref={footerRef} className="footer" hidden={!state.chromeVisible}>
+      <div
+        ref={footerRef}
+        className="footer"
+        data-visible={state.chromeVisible ? 'true' : 'false'}
+        aria-hidden={!state.chromeVisible}
+        inert={!state.chromeVisible}
+      >
         <div className="progress-row">
           <button
             type="button"
@@ -448,6 +459,11 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
                 max={totalPages}
                 step={1}
                 value={currentPage}
+                style={
+                  {
+                    '--scrub-progress': `${totalPages > 1 ? ((currentPage - 1) / (totalPages - 1)) * 100 : 100}%`,
+                  } as CSSProperties
+                }
                 aria-label="章节内页数"
                 aria-valuetext={pageLabel}
                 disabled={totalPages <= 1 || state.navigating}
@@ -1066,6 +1082,11 @@ function PageScrubber({
         max={Math.max(1, count)}
         step={1}
         value={draft}
+        style={
+          {
+            '--scrub-progress': `${count > 1 ? ((draft - 1) / (count - 1)) * 100 : 100}%`,
+          } as CSSProperties
+        }
         aria-label="页码"
         aria-valuetext={label}
         disabled={count <= 1 || disabled}

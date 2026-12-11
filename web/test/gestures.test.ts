@@ -47,6 +47,7 @@ interface Harness {
     cells: Array<[number, number]>;
     swipes: string[];
     drags: number;
+    dragDeltas: Array<[number, number]>;
     longPresses: number;
   };
   handlers: GestureHandlers;
@@ -67,6 +68,7 @@ function harness(options: { selection?: boolean; width?: number } = {}): Harness
     cells: [] as Array<[number, number]>,
     swipes: [] as string[],
     drags: 0,
+    dragDeltas: [] as Array<[number, number]>,
     longPresses: 0,
   };
   const handlers: GestureHandlers = {
@@ -75,8 +77,9 @@ function harness(options: { selection?: boolean; width?: number } = {}): Harness
       saw.cells.push([column, row]);
     },
     onSwipe: (direction) => saw.swipes.push(direction),
-    onDragDelta: () => {
+    onDragDelta: (deltaX, deltaY) => {
       saw.drags += 1;
+      saw.dragDeltas.push([deltaX, deltaY]);
     },
     onLongPress: () => {
       saw.longPresses += 1;
@@ -355,5 +358,35 @@ describe('followed drag release', () => {
     h.stage.dispatchEvent(pointer('pointerdown', { pointerId: 2, isPrimary: false, clientX: 100, clientY: 300 }));
     expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true);
     expect(h.saw.swipes).toEqual([]);
+  });
+
+  it('locks onto the vertical axis so a later horizontal drift never hijacks scroll into drag', () => {
+    const h = harness();
+    h.stage.dispatchEvent(pointer('pointerdown', { clientX: 150, clientY: 300 }));
+    h.stage.dispatchEvent(pointer('pointermove', { clientX: 152, clientY: 320 }));
+    h.stage.dispatchEvent(pointer('pointermove', { clientX: 220, clientY: 330 }));
+    h.stage.dispatchEvent(pointer('pointerup', { clientX: 220, clientY: 330 }));
+    expect(h.saw.dragDeltas).toEqual([
+      [0, 20],
+      [0, 30],
+    ]);
+    expect(h.saw.swipes).toEqual(['down']);
+  });
+
+  it('recognises a short fast flick by velocity', () => {
+    const h = harness();
+    press(h.stage, [200, 300], [164, 300], 40);
+    expect(h.saw.swipes).toEqual(['left']);
+  });
+
+  it('cancels a followed drag when the page becomes hidden', () => {
+    const h = harness();
+    h.handlers.onRelease = vi.fn(() => true);
+    h.stage.dispatchEvent(pointer('pointerdown', { clientX: 250, clientY: 300 }));
+    h.stage.dispatchEvent(pointer('pointermove', { clientX: 200, clientY: 300 }));
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    expect(h.handlers.onRelease).toHaveBeenCalledWith(0, 0, 0, true);
   });
 });

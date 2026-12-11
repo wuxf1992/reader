@@ -130,4 +130,13 @@ describe('reading information', () => {
       readoutBottomRight: 'chapter',
     });
   });
+
+  it('renders a clamped bottom reading progress micro-bar without altering indicator spans', () => {
+    act(() => render(h(ReaderIndicators, { state: { ...state, progress: 0.47 } }), container));
+    const fill = container.querySelector<HTMLElement>('.reading-indicator-bottom .reading-progress-fill');
+    expect(fill?.style.transform).toBe('scaleX(0.47)');
+    expect(container.querySelectorAll('.reading-indicator span')).toHaveLength(4);
+    act(() => render(h(ReaderIndicators, { state: { ...state, progress: 1.5 } }), container));
+    expect(fill?.style.transform).toBe('scaleX(1)');
+  });
 });

@@ -107,7 +107,23 @@ export async function findCachedNovelManifest(
   const locator = offline.progressFor(book.id)?.locator;
   const ref = locator?.replace(/^r1:[^:]+:/, '');
   const item = ref ? cached.content.items.find((item) => item.href === ref) : cached.content.items[0];
-  return item && (await publicationCache.resource(book.id, renditionRef(item)))?.byteLength ? cached : null;
+  if (item) {
+    return (await publicationCache.resource(book.id, renditionRef(item)))?.byteLength ? cached : null;
+  }
+  if (!ref || cached.content.groups.length <= 1) return null;
+  const initialGroup = cached.content.group ?? 0;
+  const groups = Array.from({ length: cached.content.groups.length }, (_, group) => group).filter(
+    (group) => group !== initialGroup,
+  );
+  const windows = await Promise.all(groups.map((group) => publicationCache.window(book.id, group)));
+  for (const win of windows) {
+    if (!win || win.revision !== cached.content.revision) continue;
+    const match = win.items.find((candidate) => candidate.href === ref);
+    if (match && (await publicationCache.resource(book.id, renditionRef(match)))?.byteLength) {
+      return { ...cached, content: win };
+    }
+  }
+  return null;
 }
 
 export async function revalidateCachedNovelBook(params: {

@@ -792,4 +792,26 @@ describe('ReaderChrome', () => {
       change.mockClear();
     }
   });
+
+  it('toggles HUD visibility via data-visible and aria-hidden for smooth transitions and sets scrubber fill', () => {
+    const visible = paint({ chromeVisible: true, pageInChapter: 3, chapterPages: 5 });
+    const topbar = visible.querySelector<HTMLElement>('.topbar')!;
+    const footer = visible.querySelector<HTMLElement>('.footer')!;
+    const scrubber = visible.querySelector<HTMLInputElement>('.progress-scrubber')!;
+    expect(topbar.hasAttribute('hidden')).toBe(false);
+    expect(footer.hasAttribute('hidden')).toBe(false);
+    expect(topbar.dataset.visible).toBe('true');
+    expect(footer.dataset.visible).toBe('true');
+    expect(topbar.hasAttribute('inert')).toBe(false);
+    expect(footer.hasAttribute('inert')).toBe(false);
+    expect(topbar.getAttribute('aria-hidden')).toBe('false');
+    expect(scrubber.style.getPropertyValue('--scrub-progress')).toBe('50%');
+
+    const hidden = paint({ chromeVisible: false });
+    expect(hidden.querySelector<HTMLElement>('.topbar')?.dataset.visible).toBe('false');
+    expect(hidden.querySelector<HTMLElement>('.footer')?.dataset.visible).toBe('false');
+    expect(hidden.querySelector<HTMLElement>('.topbar')?.hasAttribute('inert')).toBe(true);
+    expect(hidden.querySelector<HTMLElement>('.footer')?.hasAttribute('inert')).toBe(true);
+    expect(hidden.querySelector<HTMLElement>('.topbar')?.getAttribute('aria-hidden')).toBe('true');
+  });
 });

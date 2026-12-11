@@ -293,7 +293,8 @@ export class ReaderView {
     width: number;
     page: number;
     neighbour: number;
-    settling: boolean;
+    x: number;
+    settling: false | 'cancel' | 'turn';
   } | null = null;
   private animationRun = 0;
   private pageTurnDistance: number | null = null;
@@ -814,6 +815,7 @@ export class ReaderView {
 
   /** Preview pages without changing the live scroller or publishing tentative progress. */
   beginDrag(): boolean {
+    if (this.drag?.settling === 'cancel') this.cancelDrag();
     if (
       this.drag ||
       this.doc.layout !== 'reflowable' ||
@@ -836,6 +838,7 @@ export class ReaderView {
     overlay.append(current);
     current.style.left = '0';
     current.style.top = '0';
+    current.style.willChange = 'transform';
     current.scrollTop = this.host.scrollTop;
     current.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = this.host.flow.scrollLeft;
     this.drag = {
@@ -845,6 +848,7 @@ export class ReaderView {
       width,
       page: this.usesColumns() ? this.columnIndex() : this.scrollPage(),
       neighbour: 0,
+      x: 0,
       settling: false,
     };
     return true;
@@ -853,8 +857,8 @@ export class ReaderView {
   dragTo(deltaX: number): void {
     const drag = this.drag;
     if (!drag || drag.settling) return;
-    const neighbour = deltaX < 0 ? 1 : -1;
-    if (neighbour !== drag.neighbour) {
+    const neighbour = deltaX < 0 ? 1 : deltaX > 0 ? -1 : drag.neighbour;
+    if (neighbour !== 0 && neighbour !== drag.neighbour) {
       drag.preview?.remove();
       drag.preview = null;
       drag.neighbour = neighbour;
@@ -866,6 +870,7 @@ export class ReaderView {
         drag.overlay.prepend(preview);
         preview.style.left = '0';
         preview.style.top = '0';
+        preview.style.willChange = 'transform';
         if (this.usesColumns())
           preview.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = target * this.columnStride(total);
         else {
@@ -877,24 +882,36 @@ export class ReaderView {
         drag.preview = preview;
       }
     }
-    const x = Math.max(-drag.width, Math.min(drag.width, drag.preview ? deltaX : deltaX * 0.2));
-    drag.current.style.transform = `translateX(${x}px)`;
-    if (drag.preview) drag.preview.style.transform = `translateX(${x + neighbour * drag.width}px)`;
+    const x = drag.preview
+      ? Math.max(-drag.width, Math.min(drag.width, deltaX))
+      : rubberBand(deltaX, drag.width);
+    drag.x = x;
+    drag.current.style.transform = `translate3d(${x}px, 0, 0)`;
+    if (drag.preview) drag.preview.style.transform = `translate3d(${x + drag.neighbour * drag.width}px, 0, 0)`;
   }
 
   async endDrag(direction: 'next' | 'previous' | null): Promise<boolean> {
     const drag = this.drag;
     if (!drag || drag.settling) return false;
-    drag.settling = true;
-    const x = direction && drag.preview ? (direction === 'next' ? -drag.width : drag.width) : 0;
+    drag.settling = direction ? 'turn' : 'cancel';
+    const targetNeighbour = direction === 'next' ? 1 : direction === 'previous' ? -1 : 0;
+    const x =
+      direction && drag.preview && drag.neighbour === targetNeighbour
+        ? direction === 'next'
+          ? -drag.width
+          : drag.width
+        : 0;
+    const travel = drag.width > 0 ? Math.min(1, Math.abs(x - drag.x) / drag.width) : 1;
+    const duration = Math.round(140 + travel * 120);
     const frames = [drag.current, ...(drag.preview ? [drag.preview] : [])];
     await Promise.all(
       frames.map(async (frame, index) => {
-        const transform = `translateX(${x + (index ? drag.neighbour * drag.width : 0)}px)`;
+        const transform = `translate3d(${x + (index ? drag.neighbour * drag.width : 0)}px, 0, 0)`;
         if (typeof frame.animate === 'function') {
-          const animation = frame.animate([{ transform: frame.style.transform }, { transform }], {
-            duration: 180,
-            easing: 'cubic-bezier(0.22, 0.61, 0.36, 1)',
+          const from = frame.style.transform || `translate3d(${index ? drag.neighbour * drag.width : 0}px, 0, 0)`;
+          const animation = frame.animate([{ transform: from }, { transform }], {
+            duration,
+            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
             fill: 'forwards',
           });
           await animation.finished.catch(() => undefined);
@@ -2038,6 +2055,15 @@ export class ReaderView {
    * Measured against the section's own scroll extent, never against absolute
    * document pixels, so the value is portable across screen sizes.
    */
+  reanchor(): void {
+    if (this.doc.layout === 'fixed') return;
+    this.measureWithin();
+    if (this.settings.mode === 'scroll') this.textPageAnchor = this.leadingTextRange();
+    this.invalidateTextPages();
+    this.restoreOffset();
+    this.repaintMarks();
+  }
+
   private measureWithin(): number {
     // Fixed layout has no sub-section position: a comic page is atomic, so the
     // position is entirely expressed by the section index.
@@ -3041,4 +3067,12 @@ function resolveWithinBook(href: string, baseURI: string): 'internal' | 'externa
   // to another host. The book's own resources are the ones the sanitiser kept, which
   // the marker identifies.
   return url.searchParams.has(BOOK_RESOURCE_MARKER) ? 'internal' : 'external';
+}
+
+/** Asymptotic iOS-style rubber-band resistance at chapter/book edges. */
+function rubberBand(offset: number, dimension: number): number {
+  const distance = Math.abs(offset);
+  if (distance === 0 || dimension <= 0) return 0;
+  const damped = (0.55 * distance * dimension) / (dimension + 0.55 * distance);
+  return Math.sign(offset) * Math.min(damped, dimension * 0.35);
 }

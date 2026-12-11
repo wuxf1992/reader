@@ -2052,7 +2052,9 @@ it('keeps the back control available when opening an uncached book fails', async
   env.transport.failWith(new Error('offline'));
   await env.screen.open(book);
   expect(env.screen.element.dataset.chrome).toBe('visible');
-  expect(env.screen.element.querySelector('.topbar')?.hasAttribute('hidden')).toBe(false);
+  const topbar = env.screen.element.querySelector<HTMLElement>('.topbar');
+  expect(topbar?.dataset.visible).toBe('true');
+  expect(topbar?.hasAttribute('inert')).toBe(false);
 });
 
 async function cacheNovel(env: Awaited<ReturnType<typeof setup>>, value = content(['a', 'b'])) {

@@ -98,6 +98,7 @@ export function startSheetDrag(
     removeEventListener('pointerup', end);
     removeEventListener('pointercancel', end);
     removeEventListener('resize', cancel);
+    removeEventListener('blur', cancel);
     dialog.removeEventListener('lostpointercapture', lost);
   };
   const cancel = () => {
@@ -120,9 +121,16 @@ export function startSheetDrag(
     // A cancelled pointer (the system took the gesture) is no decision: go back.
     const cancelled = last.type === 'pointercancel';
     const { visible, base } = shape(cancelled ? startY : last.clientY);
-    const first = samples[0]!,
-      recent = samples.at(-1)!;
-    const velocity = recent.t > first.t ? (recent.y - first.y) / (recent.t - first.t) : 0;
+    const recent = samples.at(-1)!;
+    // Ignore stale momentum if the finger paused before lifting.
+    let velocity = 0;
+    if (last.timeStamp - recent.t <= 120) {
+      if (last.timeStamp > recent.t) samples.push({ y: last.clientY, t: last.timeStamp });
+      const endSample = samples.at(-1)!;
+      while (samples.length > 2 && endSample.t - samples[0]!.t > 100) samples.shift();
+      const first = samples[0]!;
+      velocity = endSample.t > first.t ? (endSample.y - first.y) / (endSample.t - first.t) : 0;
+    }
 
     // From expanded, a flick down means "smaller", not "gone": only a real pull
     // below the usual height closes it.
@@ -148,6 +156,7 @@ export function startSheetDrag(
   addEventListener('pointerup', end);
   addEventListener('pointercancel', end);
   addEventListener('resize', cancel);
+  addEventListener('blur', cancel);
   dialog.addEventListener('lostpointercapture', lost);
   return cancel;
 }

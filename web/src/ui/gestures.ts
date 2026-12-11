@@ -58,8 +58,13 @@ const TAP_MAX_DISTANCE = 12;
 // the long press. At 260 ms a deliberate tap (an older reader, an e-ink screen's slow
 // panel) fell between tap and long press and did nothing at all.
 const TAP_MAX_DURATION = 450;
+const AXIS_LOCK_DISTANCE = 8;
+const AXIS_LOCK_RATIO = 1.2;
 const SWIPE_MIN_DISTANCE = 48;
 const SWIPE_MAX_OFF_AXIS = 0.8;
+const FLICK_MIN_DISTANCE = 32;
+const FLICK_MIN_VELOCITY = 0.55;
+const VELOCITY_WINDOW_MS = 100;
 const LONG_PRESS_MS = 500;
 
 /**
@@ -158,6 +163,8 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
   let startTime = 0;
   let tracking = false;
   let pointerId: number | undefined;
+  let axis: 'none' | 'x' | 'y' = 'none';
+  let samples: Array<{ x: number; y: number; t: number }> = [];
   let longPressTimer: ReturnType<typeof setTimeout> | null = null;
   let suppressClick = false;
   /**
@@ -192,6 +199,8 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
     startX = event.clientX;
     startY = event.clientY;
     startTime = Date.now();
+    axis = 'none';
+    samples = [{ x: startX, y: startY, t: startTime }];
     clearLongPress();
 
     // A selection in progress outranks everything: the reader is choosing text,
@@ -226,8 +235,16 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
     }
     const deltaX = event.clientX - startX;
     const deltaY = event.clientY - startY;
-    if (Math.hypot(deltaX, deltaY) > TAP_MAX_DISTANCE) clearLongPress();
-    handlers.onDragDelta(deltaX, deltaY, event.pointerType);
+    const moved = Math.hypot(deltaX, deltaY);
+    if (axis === 'none' && moved >= AXIS_LOCK_DISTANCE) {
+      axis = Math.abs(deltaX) > Math.abs(deltaY) * AXIS_LOCK_RATIO ? 'x' : 'y';
+      if (axis === 'x') clearLongPress();
+    }
+    if (moved > TAP_MAX_DISTANCE) clearLongPress();
+    const now = Date.now();
+    samples.push({ x: event.clientX, y: event.clientY, t: now });
+    while (samples.length > 2 && now - samples[0]!.t > VELOCITY_WINDOW_MS) samples.shift();
+    handlers.onDragDelta(axis === 'y' ? 0 : deltaX, deltaY, event.pointerType);
   };
 
   const onPointerUp = (event: PointerEvent): void => {
@@ -240,8 +257,14 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
 
     const deltaX = event.clientX - startX;
     const deltaY = event.clientY - startY;
-    const duration = Date.now() - startTime;
+    const now = Date.now();
+    const duration = now - startTime;
     const distance = Math.hypot(deltaX, deltaY);
+    const lockedAxis = axis;
+    axis = 'none';
+    const lastSample = samples.at(-1);
+    const recentSamples = samples;
+    samples = [];
 
     if (suppressClick || handlers.hasSelection()) {
       handlers.onRelease?.(deltaX, deltaY, duration, true);
@@ -252,8 +275,20 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
       return;
     }
 
-    const horizontal = Math.abs(deltaX) > Math.abs(deltaY) * SWIPE_MAX_OFF_AXIS;
-    if (distance >= SWIPE_MIN_DISTANCE && duration < 800) {
+    let velocity = 0;
+    if (lastSample && now - lastSample.t <= VELOCITY_WINDOW_MS) {
+      recentSamples.push({ x: event.clientX, y: event.clientY, t: now });
+      while (recentSamples.length > 2 && now - recentSamples[0]!.t > VELOCITY_WINDOW_MS) recentSamples.shift();
+      const first = recentSamples[0]!;
+      const dt = now - first.t;
+      if (dt > 0) velocity = Math.hypot(event.clientX - first.x, event.clientY - first.y) / dt;
+    }
+
+    const horizontal =
+      lockedAxis === 'x' || (lockedAxis === 'none' && Math.abs(deltaX) * SWIPE_MAX_OFF_AXIS > Math.abs(deltaY));
+    const isSwipe = distance >= SWIPE_MIN_DISTANCE && duration < 800;
+    const isFlick = distance >= FLICK_MIN_DISTANCE && velocity >= FLICK_MIN_VELOCITY;
+    if (isSwipe || isFlick) {
       suppressClick = true;
       if (horizontal) handlers.onSwipe(deltaX < 0 ? 'left' : 'right');
       else handlers.onSwipe(deltaY < 0 ? 'up' : 'down');
@@ -319,7 +354,13 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
     if (tracking && !owned) handlers.onRelease?.(0, 0, 0, true);
     tracking = false;
     owned = false;
+    axis = 'none';
+    samples = [];
     clearLongPress();
+  };
+
+  const onVisibilityChange = (): void => {
+    if (document.hidden) onPointerCancel();
   };
 
   const onClickCapture = (event: MouseEvent): void => {
@@ -339,6 +380,7 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
   element.addEventListener('pointercancel', onPointerCancel);
   element.addEventListener('lostpointercapture', onPointerCancel);
   window.addEventListener('blur', onPointerCancel);
+  document.addEventListener('visibilitychange', onVisibilityChange);
   element.addEventListener('click', onClickCapture, true);
 
   return () => {
@@ -349,6 +391,7 @@ export function attachGestures(element: HTMLElement, handlers: GestureHandlers):
     element.removeEventListener('pointercancel', onPointerCancel);
     element.removeEventListener('lostpointercapture', onPointerCancel);
     window.removeEventListener('blur', onPointerCancel);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
     element.removeEventListener('click', onClickCapture, true);
   };
 }

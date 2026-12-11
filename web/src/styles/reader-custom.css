@@ -587,3 +587,220 @@ body,
 .shelf-screen .shelf-links .collection-link.button > span {
   flex: 0 0 auto;
 }
+
+/* Apple Books-inspired HUD polish, touch hygiene, and Chinese long-reading comfort */
+.reader-screen {
+  --reader-hud-surface: color-mix(in srgb, var(--reader-surface) 82%, transparent);
+  --reader-hud-border: color-mix(in srgb, var(--reader-ink) 12%, transparent);
+}
+
+/* Keep .topbar opaque and instant-switching so Safari status-bar tint stays frame-locked
+   and avoids a double-layer seam over .reading-indicator-top. */
+.reader-screen .topbar[data-visible="false"],
+.reader-screen[data-chrome="hidden"] .topbar {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  box-shadow: none;
+  transform: translateY(-100%);
+}
+
+.reader-screen .footer {
+  background: var(--reader-hud-surface);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  transition:
+    opacity var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease),
+    visibility 0s;
+}
+
+.reader-screen .footer[data-visible="false"],
+.reader-screen[data-chrome="hidden"] .footer {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  box-shadow: none;
+  transform: translateY(100%);
+  transition:
+    opacity var(--motion-duration) var(--motion-ease),
+    transform var(--motion-duration) var(--motion-ease),
+    visibility 0s linear var(--motion-duration);
+}
+
+@media (max-width: 760px) {
+  .reader-screen .footer {
+    border-top: 0.5px solid var(--reader-hud-border);
+    box-shadow: var(--shadow-chrome-up);
+    padding-bottom: calc(0.45rem + var(--safe-bottom));
+  }
+}
+
+/* Mobile tap hygiene & subtle tactile press feedback */
+.reader-screen :where(.top-button, .nav-chapter, .reader-book-heading, .icon-button, .button, .progress-scrubber, .toc-list button) {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+.reader-screen .reader-book-heading {
+  min-height: 44px;
+  padding: var(--space-1) 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.reader-screen :where(.nav-chapter, .reader-book-heading, .reader-actions .top-button) {
+  transition:
+    transform var(--motion-duration) var(--motion-ease),
+    background-color var(--motion-duration) var(--motion-ease),
+    color var(--motion-duration) var(--motion-ease);
+}
+
+.reader-screen :where(.nav-chapter, .reader-book-heading):active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.reader-screen .progress-scrubber::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(
+    to right,
+    var(--reader-accent) var(--scrub-progress, 0%),
+    color-mix(in srgb, var(--reader-ink) 14%, transparent) var(--scrub-progress, 0%)
+  );
+}
+
+.reader-screen .progress-scrubber::-moz-range-track {
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(
+    to right,
+    var(--reader-accent) var(--scrub-progress, 0%),
+    color-mix(in srgb, var(--reader-ink) 14%, transparent) var(--scrub-progress, 0%)
+  );
+}
+
+.reader-screen .progress-scrubber::-webkit-slider-thumb {
+  width: 18px;
+  height: 18px;
+  margin-top: -7px;
+  border: 2px solid var(--reader-accent);
+  background: var(--reader-surface);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--motion-duration) var(--motion-ease);
+}
+
+.reader-screen .progress-scrubber::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--reader-accent);
+  background: var(--reader-surface);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--motion-duration) var(--motion-ease);
+}
+
+.reader-screen .progress-scrubber:active:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.16);
+}
+
+.reader-screen .progress-scrubber:active:not(:disabled)::-moz-range-thumb {
+  transform: scale(1.16);
+}
+
+.reader-size-stepper,
+.reader-settings-links > button {
+  border: 0.5px solid color-mix(in srgb, var(--color-ink) 10%, transparent);
+}
+
+/* Chinese prose optical rhythm & restrained status/progress micro-bar */
+.reader-screen .book-host[data-layout="reflowable"] {
+  -webkit-font-smoothing: antialiased;
+  font-kerning: normal;
+  line-break: strict;
+}
+
+.reader-screen .reading-indicator {
+  letter-spacing: 0.02em;
+  transition: opacity var(--motion-duration) var(--motion-ease);
+}
+
+.reader-screen[data-chrome="hidden"] .reading-indicator {
+  opacity: 0.78;
+}
+
+.reading-progress-track {
+  position: absolute;
+  inset-inline: max(1.25rem, var(--safe-left)) max(1.25rem, var(--safe-right));
+  bottom: max(2px, calc(var(--safe-bottom) * 0.35));
+  height: 2px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--reader-ink) 10%, transparent);
+  overflow: hidden;
+  pointer-events: none;
+  transition: opacity var(--motion-duration) var(--motion-ease);
+}
+
+.reading-progress-fill {
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--reader-accent) 68%, transparent);
+  transform-origin: left center;
+  transition: transform var(--motion-duration) var(--motion-ease);
+}
+
+.reader-screen[data-chrome="visible"] .reading-progress-track {
+  opacity: 0;
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .reader-screen {
+    --reader-hud-surface: var(--reader-surface);
+  }
+  .reader-screen .footer {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .reader-screen {
+    --reader-hud-surface: var(--reader-surface);
+    --reader-hud-border: var(--reader-line);
+  }
+  .reader-screen .footer {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .reader-screen {
+    --reader-hud-surface: Canvas;
+    --reader-hud-border: CanvasText;
+  }
+  .reader-screen .footer {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reader-screen .footer,
+  .reader-screen .reading-indicator,
+  .reading-progress-track,
+  .reading-progress-fill,
+  .reader-screen :where(.nav-chapter, .reader-book-heading, .reader-actions .top-button),
+  .reader-screen .progress-scrubber::-webkit-slider-thumb,
+  .reader-screen .progress-scrubber::-moz-range-thumb {
+    transition: none;
+  }
+  .reader-screen :where(.nav-chapter, .reader-book-heading):active,
+  .reader-screen .progress-scrubber:active::-webkit-slider-thumb,
+  .reader-screen .progress-scrubber:active::-moz-range-thumb {
+    transform: none;
+  }
+}
