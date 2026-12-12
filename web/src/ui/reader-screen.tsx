@@ -2564,8 +2564,10 @@ export class ReaderScreen {
         else if (direction === (rtl ? 'left' : 'right')) void this.turnPage('previous');
       },
       onDragDelta: (deltaX, deltaY, pointerType) => {
-        if (pointerType === 'mouse' || this.bodyGesturesBlocked() || hasTextSelection(this.stage)) return;
-        if (Math.hypot(deltaX, deltaY) <= 12) return;
+        // attachGestures already checks selection. Apply the threshold only on
+        // pickup so reversing back through the origin never freezes the page.
+        if (pointerType === 'mouse' || this.bodyGesturesBlocked()) return;
+        if (!this.followingDrag && Math.hypot(deltaX, deltaY) <= 12) return;
         if (this.chromeVisible) this.setChromeVisible(false);
         const view = this.view;
         if (!view || this.navigating || this.chrome.switching || this.chrome.refreshing) return;
@@ -2573,7 +2575,7 @@ export class ReaderScreen {
           if (Math.abs(deltaX) <= Math.abs(deltaY) || !view.beginDrag()) return;
           this.followingDrag = true;
         }
-        view.dragTo(deltaX);
+        view.dragTo(deltaX, true);
       },
       onRelease: (deltaX, _deltaY, _duration, cancelled, velocityX) => {
         if (!this.followingDrag) return false;

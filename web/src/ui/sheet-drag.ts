@@ -50,7 +50,12 @@ export function startSheetDrag(
   const expanded = dialog.hasAttribute('data-expanded');
   // The usual height to fall back to from an expanded sheet: remembered when it grew.
   const normal = expanded ? Number(dialog.dataset.normalHeight) || startHeight : startHeight;
-  const ceiling = expandedHeight(dialog);
+  // Pulling down or tapping the handle needs no expanded-layout measurement.
+  let ceiling = expanded ? startHeight : undefined;
+  const upperBound = () => (ceiling ??= expandedHeight(dialog));
+  let scheduled: number | undefined;
+  let lastHeight = startHeight;
+  let sized = false;
   const samples: Array<{ y: number; t: number }> = [{ y: startY, t: event.timeStamp }];
   let dragging = false;
   let cancelSettle: (() => void) | undefined;
@@ -58,21 +63,21 @@ export function startSheetDrag(
   const shape = (y: number) => {
     const visible = startHeight - (y - startY);
     const base = expanded ? normal : startHeight;
-    // CSS caps a resting sheet's height; the finger may take it up to the expanded one.
-    dialog.style.maxHeight = 'none';
-    if (visible >= base) {
-      // Growing up to the ceiling (or capped at base on compact sheets).
-      const max = options.expandable ? Math.max(ceiling, base) : base;
-      const height = Math.min(visible, max);
-      dialog.style.top = 'auto';
-      dialog.style.height = `${height}px`;
-      dialog.style.transform = '';
-    } else {
-      const pull = base - visible;
-      dialog.style.top = 'auto';
-      dialog.style.height = `${base}px`;
-      dialog.style.transform = `translate3d(0, ${pull}px, 0)`;
+    const height = visible > base && options.expandable
+      ? Math.min(visible, Math.max(upperBound(), base))
+      : base;
+    // Normal downward movement only translates the surface. A PWA dialog
+    // pinned at the top needs an explicit height solely while resizing.
+    if (height !== lastHeight || (!sized && visible > base && !options.expandable)) {
+      if (!sized) {
+        dialog.style.maxHeight = 'none';
+        dialog.style.top = 'auto';
+        sized = true;
+      }
+      dialog.style.height = height + 'px';
+      lastHeight = height;
     }
+    dialog.style.transform = visible < base ? `translate3d(0, ${base - visible}px, 0)` : '';
     return { visible, base };
   };
 
@@ -91,10 +96,19 @@ export function startSheetDrag(
     next.preventDefault();
     samples.push({ y: next.clientY, t: next.timeStamp });
     if (samples.length > 6) samples.shift();
-    shape(next.clientY);
+    if (samples.length === 2 || typeof requestAnimationFrame !== 'function') {
+      shape(next.clientY);
+    } else if (scheduled === undefined) {
+      scheduled = requestAnimationFrame(() => {
+        scheduled = undefined;
+        shape(samples.at(-1)!.y);
+      });
+    }
   };
 
   const detach = () => {
+    if (scheduled !== undefined) cancelAnimationFrame(scheduled);
+    scheduled = undefined;
     removeEventListener('pointermove', move);
     removeEventListener('pointerup', end);
     removeEventListener('pointercancel', end);
@@ -121,7 +135,7 @@ export function startSheetDrag(
     dialog.removeAttribute('data-dragging');
     // A cancelled pointer (the system took the gesture) is no decision: go back.
     const cancelled = last.type === 'pointercancel';
-    const { visible, base } = shape(cancelled ? startY : last.clientY);
+    const { visible, base } = shape(cancelled ? samples.at(-1)!.y : last.clientY);
     const recent = samples.at(-1)!;
     // Ignore stale momentum if the finger paused before lifting.
     let velocity = 0;
@@ -145,12 +159,21 @@ export function startSheetDrag(
     }
     let grow = expanded;
     if (!cancelled && options.expandable) {
-      const middle = (normal + Math.max(ceiling, normal)) / 2;
       if (velocity < -FLICK) grow = true;
       else if (velocity > FLICK) grow = false;
-      else grow = visible > middle;
+      else grow = visible > normal && visible > (normal + Math.max(upperBound(), normal)) / 2;
     }
-    cancelSettle = settle(dialog, grow, normal);
+    if (!sized && !expanded && !grow && dialog.style.transform && !reducedMotion()) {
+      // No size change: let the compositor settle directly from the last drag.
+      dialog.setAttribute('data-settling', '');
+      dialog.style.transform = '';
+      cancelSettle = finish(dialog, () => {
+        dialog.removeAttribute('data-settling');
+        reset(dialog);
+      });
+    } else {
+      cancelSettle = settle(dialog, grow, normal);
+    }
   };
 
   addEventListener('pointermove', move, { passive: false });

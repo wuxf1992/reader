@@ -33,7 +33,7 @@
 .sheet[open] {
   display: flex;
   flex-direction: column;
-  animation: sheet-rise 220ms var(--motion-ease);
+  animation: sheet-rise 290ms var(--motion-ease);
 }
 
 .sheet[open]::backdrop {
@@ -273,7 +273,7 @@
 
 @keyframes sheet-rise {
   from {
-    transform: translateY(100%);
+    transform: translate3d(0, 100%, 0);
   }
   to {
     transform: none;
@@ -416,6 +416,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .sheet[open],
   .sheet[open]::backdrop {
     animation-duration: 0.001s !important;
   }
@@ -454,6 +455,8 @@
   }
 
   .sheet[data-dragging] {
+    transition: none;
+    -webkit-user-select: none;
     user-select: none;
   }
 

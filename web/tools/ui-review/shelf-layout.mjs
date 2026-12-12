@@ -97,8 +97,9 @@ try {
         if (url.pathname === '/api/v1/books') {
           requests.push(url.search);
           if (delay) await new Promise((done) => setTimeout(done, delay));
+          // A 5xx intentionally serves the cached shelf. Validation failures must still surface.
           if (mode === 'error')
-            return route.fulfill({ status: 500, json: { error: { code: 'REVIEW_ERROR', message: '夹具加载失败' } } });
+            return route.fulfill({ status: 400, json: { error: { code: 'REVIEW_ERROR', message: '夹具加载失败' } } });
           const q = url.searchParams.get('search') || '';
           let items =
             mode === 'empty'
@@ -214,6 +215,7 @@ try {
           .getByRole('button', { name: label, exact: true })
           .click();
         await page.locator('.shelf-settings button[aria-label="关闭"]').click();
+        await page.locator('.shelf-settings').waitFor({ state: 'detached' });
       }
       await page.goto(origin + '/#/shelf');
       await page.getByText('更换服务地址', { exact: true }).click();
@@ -267,18 +269,23 @@ try {
               '320px header title stays on one line',
             );
           }
-          if (width === 1280)
-            assert.ok(
-              await page
-                .locator('.shelf-search input')
-                .evaluate(
-                  (el) =>
-                    el.getBoundingClientRect().width /
-                      document.querySelector('.shelf-section').getBoundingClientRect().width >
-                    0.85,
-                ),
-              'desktop search spans the content column',
-            );
+          if (width === 1280) {
+            // Desktop discovery links share the row. Measure the space left for
+            // search after those links, and check the alignment of the entire row.
+            const row = await page.locator('.shelf-discovery').evaluate((el) => {
+              const links = el.querySelector('.shelf-links').getBoundingClientRect();
+              const input = el.querySelector('.shelf-search input').getBoundingClientRect();
+              const column = document.querySelector('.shelf-section').getBoundingClientRect();
+              return {
+                aligned: links.right <= input.left && links.top < input.bottom && input.top < links.bottom,
+                coverage: (input.right - links.left) / column.width,
+                fill: input.width / (column.right - links.right),
+                fits: input.right <= column.right + 1 && links.left >= column.left - 1,
+              };
+            });
+            assert.ok(row.aligned && row.fits, 'desktop search and discovery links share a row without overlapping');
+            assert.ok(row.coverage > 0.85 && row.fill > 0.85, 'desktop search fills the remaining content column');
+          }
           assert.equal(layout.titleClamp, '2');
           assert.ok(
             layout.gapAfterSearch >= 0 && layout.gapAfterSearch < 28,
@@ -298,7 +305,12 @@ try {
       await page.getByRole('searchbox').press('Enter');
       await ready(2);
       const sort = page.getByRole('combobox', { name: '排序方式', exact: true });
-      assert.deepEqual(await sort.locator('option').evaluateAll((options) => options.map((option) => option.value)), [
+      const selectSort = async (value) => {
+        const labels = { recent: '最近阅读', added: '最近入库', title: '书名', author: '作者' };
+        await sort.click();
+        await page.getByRole('option', { name: labels[value], exact: true }).click();
+      };
+      assert.deepEqual(await page.locator('.shelf-sort select option').evaluateAll((options) => options.map((option) => option.value)), [
         'recent',
         'added',
         'title',
@@ -334,7 +346,7 @@ try {
       await ready(2);
       await page.setViewportSize({ width: 390, height: 844 });
       for (const value of ['added', 'title', 'author', 'recent']) {
-        await sort.selectOption(value);
+        await selectSort(value);
         await page.waitForURL((url) => new URLSearchParams(url.hash.split('?')[1]).get('sort') === value);
         await ready(2);
       }
@@ -346,7 +358,7 @@ try {
       assert.match(page.url(), /status=reading/);
       assert.equal(new URLSearchParams(page.url().split('?')[1]).get('q'), '异世界');
       await sort.focus();
-      await sort.selectOption('author');
+      await selectSort('author');
       await ready(1);
       assert.equal(
         await sort.evaluate((el) => document.activeElement === el),
@@ -365,7 +377,7 @@ try {
       const image = page.locator('.shelf-screen .book-open[href$="/book/shelf-fixture-0"] .cover img');
       const src = await image.getAttribute('src'),
         coversBefore = coverRequests;
-      await sort.selectOption('title');
+      await selectSort('title');
       await ready(2);
       assert.equal(await image.getAttribute('src'), src, 'sorting preserves mounted covers');
       assert.equal(coverRequests, coversBefore, 'sorting does not refetch covers');

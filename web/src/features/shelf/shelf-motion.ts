@@ -14,18 +14,26 @@ const cardsIn = (grid: HTMLElement) => [...grid.querySelectorAll<HTMLElement>('.
 
 export function captureShelfPositions(grid: HTMLElement, animations: Map<string, Animation>): ShelfSnapshot {
   const positions = new Map<string, ShelfPosition>();
-  for (const card of cardsIn(grid)) {
+  // Read the whole visual state before cancelling any running animation.
+  // Interleaving style writes with layout reads stalls WebKit on large shelves.
+  const cards = cardsIn(grid);
+  const scroller = grid.closest<HTMLElement>('.shelf');
+  const scrollLeft = scroller?.scrollLeft ?? 0;
+  const scrollTop = scroller?.scrollTop ?? 0;
+  const moving: HTMLElement[] = [];
+  for (const card of cards) {
     const id = card.dataset.shelfBookId!;
-    const visible = card.getBoundingClientRect();
-    const opacity = Number(getComputedStyle(card).opacity);
-    animations.get(id)?.cancel();
-    animations.delete(id);
-    if (card.dataset.shelfMotionFrozen) {
-      card.style.removeProperty('transform');
-      card.style.removeProperty('opacity');
-      delete card.dataset.shelfMotionFrozen;
-    }
-    const base = card.getBoundingClientRect();
+    const { left, top } = card.getBoundingClientRect();
+    const active = animations.has(id) || !!card.dataset.shelfMotionFrozen;
+    positions.set(id, { left, top, opacity: active ? Number(getComputedStyle(card).opacity) : 1 });
+    if (active) moving.push(card);
+  }
+  resetShelfMotion(grid, animations);
+  const bases = moving.map((card) => card.getBoundingClientRect());
+  moving.forEach((card, index) => {
+    const base = bases[index]!;
+    const visible = positions.get(card.dataset.shelfBookId!)!;
+    const { opacity } = visible;
     const dx = visible.left - base.left,
       dy = visible.top - base.top;
     if (typeof card.animate === 'function' && (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5 || opacity < 0.999)) {
@@ -33,17 +41,8 @@ export function captureShelfPositions(grid: HTMLElement, animations: Map<string,
       if (opacity < 0.999) card.style.opacity = String(opacity);
       card.dataset.shelfMotionFrozen = 'true';
     }
-    positions.set(id, { left: visible.left, top: visible.top, opacity });
-  }
-  for (const [id, animation] of animations) {
-    animation.cancel();
-    animations.delete(id);
-  }
-  return {
-    positions,
-    scrollLeft: grid.closest<HTMLElement>('.shelf')?.scrollLeft ?? 0,
-    scrollTop: grid.closest<HTMLElement>('.shelf')?.scrollTop ?? 0,
-  };
+  });
+  return { positions, scrollLeft, scrollTop };
 }
 
 export function animateShelfPositions(
@@ -55,13 +54,18 @@ export function animateShelfPositions(
   const scroller = grid.closest<HTMLElement>('.shelf');
   const scrollX = (scroller?.scrollLeft ?? 0) - before.scrollLeft;
   const scrollY = (scroller?.scrollTop ?? 0) - before.scrollTop;
-  for (const card of cardsIn(grid)) {
-    const id = card.dataset.shelfBookId!;
-    const prior = before.positions.get(id);
+  const cards = cardsIn(grid);
+  for (const card of cards) {
+    if (!card.dataset.shelfMotionFrozen) continue;
     card.style.removeProperty('transform');
     card.style.removeProperty('opacity');
     delete card.dataset.shelfMotionFrozen;
-    const target = card.getBoundingClientRect();
+  }
+  const targets = cards.map((card) => card.getBoundingClientRect());
+  for (const [index, card] of cards.entries()) {
+    const id = card.dataset.shelfBookId!;
+    const prior = before.positions.get(id);
+    const target = targets[index]!;
     const start = prior
       ? { left: prior.left, top: prior.top, opacity: prior.opacity }
       : { left: target.left, top: target.top, opacity: 0 };

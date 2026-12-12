@@ -141,7 +141,14 @@ try {
               assert((await body.evaluate((b) => b.scrollTop)) > 0, 'long sheet body must still scroll');
               assert.deepEqual(await position(page), behind);
             }
-            const slider = dialog.locator('input[type=range]').first();
+            // Playback has not started, so its progress scrubber must be disabled.
+            // Exercise a live horizontal control instead of dragging a zero-length track.
+            if (section === '朗读') {
+              assert(await dialog.getByRole('slider', { name: '朗读进度' }).isDisabled());
+              await dialog.getByText('音调与音量', { exact: true }).click();
+            }
+            const slider = dialog.getByRole('slider', { name: section === '朗读' ? '音量' : '字号', exact: true });
+            assert(await slider.isEnabled());
             await slider.scrollIntoViewIfNeeded();
             const old = await slider.inputValue(),
               track = await slider.boundingBox(),

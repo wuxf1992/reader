@@ -1001,6 +1001,23 @@ describe('paged drag previews', () => {
     },
   );
 
+  it('reuses a preview after a reversal and flushes the final touch before a queued frame', async () => {
+    const { view, container } = await dragView('epub');
+    expect(view.beginDrag()).toBe(true);
+    view.dragTo(-60, true);
+    const preview = container.querySelector<HTMLElement>('.reader-page-snapshot')!;
+    view.dragTo(30);
+    expect(preview.isConnected).toBe(false);
+    view.dragTo(-10);
+    expect(container.querySelector('.reader-page-snapshot')).toBe(preview);
+    view.dragTo(-25, true);
+    view.dragTo(-80, true);
+    view.dragTo(-120);
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(preview.style.transform).toContain('180px');
+    view.dispose();
+  });
+
   it('keeps the preview until the queued page turn commits and removes it on dispose', async () => {
     const { view, container, position } = await dragView('epub');
     expect(view.beginDrag()).toBe(true);

@@ -292,6 +292,9 @@ export class ReaderView {
     overlay: HTMLDivElement;
     current: HTMLDivElement;
     preview: HTMLDivElement | null;
+    spare: HTMLDivElement | null;
+    frame: number | null;
+    pendingX: number;
     width: number;
     height: number;
     total: number;
@@ -880,6 +883,9 @@ export class ReaderView {
       overlay,
       current,
       preview: null,
+      spare: null,
+      frame: null,
+      pendingX: 0,
       width,
       height,
       total,
@@ -893,22 +899,44 @@ export class ReaderView {
     return true;
   }
 
-  dragTo(deltaX: number): void {
+  dragTo(deltaX: number, tracking = false): void {
     const drag = this.drag;
     if (!drag || drag.settling) return;
+    // Render pickup and release synchronously. Between them only the latest
+    // touch sample can be displayed by the next refresh.
+    if (tracking && drag.neighbour && typeof requestAnimationFrame === 'function') {
+      drag.pendingX = deltaX;
+      if (drag.frame === null) {
+        drag.frame = requestAnimationFrame(() => {
+          drag.frame = null;
+          if (this.drag === drag) this.dragTo(drag.pendingX);
+        });
+      }
+      return;
+    }
+    if (drag.frame !== null) {
+      cancelAnimationFrame(drag.frame);
+      drag.frame = null;
+    }
     const neighbour = deltaX < 0 ? 1 : deltaX > 0 ? -1 : drag.neighbour;
     if (neighbour !== 0 && neighbour !== drag.neighbour) {
-      drag.preview?.remove();
+      if (drag.preview) {
+        drag.spare = drag.preview;
+        drag.preview.remove();
+      }
       drag.preview = null;
       drag.neighbour = neighbour;
       const target = drag.page + neighbour;
       // shortcut: previews stay within a chapter; extend them when adjacent chapters are preloaded.
       if (target >= 0 && target < drag.total) {
-        const preview = this.snapshotPage(
+        // A reversal reuses the same chapter shadow tree at a new offset.
+        const preview = drag.spare ?? this.snapshotPage(
           'reader-page-snapshot',
           { left: '0', top: '0', width: drag.overlay.style.width, height: drag.overlay.style.height },
           null,
         );
+        drag.spare = null;
+        preview.style.clipPath = this.host.style.clipPath;
         preview.style.willChange = 'transform';
         drag.overlay.prepend(preview);
         if (drag.usesColumns)
@@ -941,7 +969,10 @@ export class ReaderView {
           ? -drag.width
           : drag.width
         : 0;
-    const duration = settleDuration(x - drag.x, drag.width, velocityX);
+    const remaining = Math.abs(x - drag.x);
+    const duration = direction && x !== 0
+      ? settleDuration(remaining, drag.width, velocityX)
+      : Math.round(135 + Math.min(1, remaining / drag.width) * 85);
     const frames = [drag.current, ...(drag.preview ? [drag.preview] : [])];
     await Promise.all(
       frames.map(async (frame, index) => {
@@ -966,6 +997,7 @@ export class ReaderView {
     const drag = this.drag;
     this.drag = null;
     if (!drag) return;
+    if (drag.frame !== null) cancelAnimationFrame(drag.frame);
     for (const animation of drag.overlay.getAnimations?.({ subtree: true }) ?? []) animation.cancel();
     drag.overlay.remove();
   }
