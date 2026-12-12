@@ -1,3 +1,4 @@
+import { rubberBand, settleDuration } from './custom-page-motion.ts';
 import { clampBrightness, type ThemeMode } from '../render/theme.ts';
 import { shouldPrefetch } from '../render/prefetch.ts';
 import type { BookDoc, Section, StagedBook } from '../formats/types.ts';
@@ -940,9 +941,7 @@ export class ReaderView {
           ? -drag.width
           : drag.width
         : 0;
-    const travel = drag.width > 0 ? Math.min(1, Math.abs(x - drag.x) / drag.width) : 1;
-    // Fast flicks settle crisply (140-180ms); slow releases land softly (220-260ms).
-    const duration = Math.round(220 + travel * 40 - Math.min(1, Math.abs(velocityX)) * 80);
+    const duration = settleDuration(x - drag.x, drag.width, velocityX);
     const frames = [drag.current, ...(drag.preview ? [drag.preview] : [])];
     await Promise.all(
       frames.map(async (frame, index) => {
@@ -3105,12 +3104,4 @@ function resolveWithinBook(href: string, baseURI: string): 'internal' | 'externa
   // to another host. The book's own resources are the ones the sanitiser kept, which
   // the marker identifies.
   return url.searchParams.has(BOOK_RESOURCE_MARKER) ? 'internal' : 'external';
-}
-
-/** Asymptotic iOS-style rubber-band resistance at chapter/book edges. */
-function rubberBand(offset: number, dimension: number): number {
-  const distance = Math.abs(offset);
-  if (distance === 0 || dimension <= 0) return 0;
-  const damped = (0.55 * distance * dimension) / (dimension + 0.55 * distance);
-  return Math.sign(offset) * Math.min(damped, dimension * 0.35);
 }

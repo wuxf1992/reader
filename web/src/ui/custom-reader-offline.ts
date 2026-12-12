@@ -6,10 +6,10 @@ import type { Platform } from '../core/platform.ts';
 import { isStagedKind, windowIndexOf } from '../formats/windowed.ts';
 import { shouldPrefetch } from '../render/prefetch.ts';
 import type { OfflineStore } from '../store/offline.ts';
-import type { PublicationCache } from '../store/publications.ts';
+import { OFFLINE_FILE, type PublicationCache } from '../store/publications.ts';
 import type { ChromeTocEntry } from './reader-chrome.tsx';
 import type { ReadingOverrides } from './reading-overrides.ts';
-import { renditionRef } from './rendition.ts';
+import { offlineRenditionRef, renditionRef } from './rendition.ts';
 
 export async function readBookWindow(
   params: {
@@ -230,4 +230,34 @@ export async function revalidateCachedNovelBook(params: {
       })
       .catch(failed),
   ]);
+}
+
+/** Snapshot the directory once, then merge any writes completed while it was loading. */
+export async function cachedTocEntries(
+  cache: PublicationCache,
+  book: Book,
+  content: BookContent | null | undefined,
+  current: () => boolean,
+) {
+  const cached = new Set((await cache.entries()).filter((entry) => entry.bookId === book.id).map((entry) => entry.ref));
+  const refs = new Map((content?.items ?? []).map((item) => [item.href, renditionRef(item)]));
+  if (content && cached.size && !cached.has(OFFLINE_FILE)) {
+    for (let start = 0; current() && start < content.groups.length; start += 8) {
+      const batch = content.groups.slice(start, start + 8).map((_, i) => cache.window(book.id, start + i));
+      for (const win of await Promise.all(batch)) {
+        if (!win || win.revision !== content.revision) continue;
+        for (const item of win.items) if (!refs.has(item.href)) refs.set(item.href, renditionRef(item));
+      }
+    }
+  }
+  return (toc: ChromeTocEntry[], recent: ReadonlySet<string>) =>
+    toc.map((entry) => {
+      const href = entry.id.split('#')[0]!;
+      const ref = refs.get(href) ?? href;
+      return {
+        ...entry,
+        cached:
+          recent.has(href) || cached.has(OFFLINE_FILE) || cached.has(ref) || cached.has(offlineRenditionRef(book.format, ref)),
+      };
+    });
 }
