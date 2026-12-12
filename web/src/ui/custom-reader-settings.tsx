@@ -42,6 +42,7 @@ const SETTINGS_TITLES: Record<SettingsSection, string> = {
 
 export function ReaderSettings({ state, handlers }: { state: ChromeState; handlers: ChromeHandlers }): JSX.Element {
   const [section, setSection] = useState<SettingsSection>(state.settingsTab === 'speech' ? 'speech' : 'quick');
+  const [directSpeech, setDirectSpeech] = useState(state.settingsTab === 'speech');
   const theme = handlers.theme(),
     systemDark = systemPrefersDark();
   const selected = selectedTheme(theme.preference, systemDark);
@@ -51,9 +52,17 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
       className={`reader-settings${section === 'speech' ? ' speech-sheet' : ''}`}
       title={SETTINGS_TITLES[section]}
       onClose={() => handlers.toggleSettings(state.settingsTab)}
+      onBack={section !== 'quick' && !directSpeech ? () => setSection('quick') : undefined}
       actions={
         section !== 'quick' ? (
-          <IconButton icon="arrow-left" label="返回阅读设置" onClick={() => setSection('quick')} />
+          <IconButton
+            icon="arrow-left"
+            label="返回阅读设置"
+            onClick={() => {
+              setDirectSpeech(false);
+              setSection('quick');
+            }}
+          />
         ) : null
       }
       footer={
@@ -248,10 +257,12 @@ function SettingsBody({
             {state.showEncodingRow && (
               <SelectRow
                 label="TXT 编码"
-                options={['', 'utf-8', 'gb18030', 'big5', 'shift_jis', 'euc-jp', 'euc-kr', 'utf-16le', 'utf-16be'].map((value) => ({
-                  value,
-                  label: value || '自动识别',
-                }))}
+                options={['', 'utf-8', 'gb18030', 'big5', 'shift_jis', 'euc-jp', 'euc-kr', 'utf-16le', 'utf-16be'].map(
+                  (value) => ({
+                    value,
+                    label: value || '自动识别',
+                  }),
+                )}
                 value={state.txtEncoding}
                 onChange={(txtEncoding) => handlers.onSetting({ txtEncoding })}
               />

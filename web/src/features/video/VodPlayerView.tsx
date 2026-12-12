@@ -614,12 +614,16 @@ export function VodPlayerView({
             href={back}
             aria-label="返回 Reader"
             onClick={(event) => {
-              if (!library) return;
+              if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
               event.preventDefault();
+              if (!library) {
+                location.replace(back);
+                return;
+              }
               void persist()
                 .then(() => library.close())
                 .catch(() => {})
-                .finally(() => location.assign(back));
+                .finally(() => location.replace(back));
             }}
           >
             <Icon name="chevron-left" size={20} />

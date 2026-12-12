@@ -18,6 +18,7 @@
  * `ActionSheet` is the same list as a compact Sheet, for a choice that is a
  * question rather than a menu (the shelf's pick dialog).
  */
+import { registerBackLayer } from './back-layers.ts';
 import {
   type JSX,
   type KeyboardEvent,
@@ -152,6 +153,7 @@ function ActionDropdown({
 
   useLayoutEffect(() => {
     const menu = ref.current!;
+    const unregister = registerBackLayer(menu, () => state.current.onClose(true));
     const popover = typeof menu.showPopover === 'function';
     if (popover) {
       try {
@@ -182,6 +184,7 @@ function ActionDropdown({
     addEventListener('resize', place);
     addEventListener('scroll', place, true);
     return () => {
+      unregister();
       removeEventListener('resize', place);
       removeEventListener('scroll', place, true);
       if (popover) {

@@ -13,7 +13,7 @@ export function ReaderPage() {
   const { bookId = '' } = useParams();
   const location = useLocation();
   // A deep link or a cold PWA start has no entry to go back to: 返回 goes to the shelf instead of leaving the app.
-  const firstEntry = location.key === 'default';
+  const firstEntry = (window.history.state?.idx ?? (location.key === 'default' ? 0 : 1)) === 0;
   const back = useRef<() => void>(() => undefined);
   back.current = () => {
     if (firstEntry) navigate('/shelf', { replace: true });

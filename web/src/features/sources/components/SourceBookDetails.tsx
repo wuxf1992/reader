@@ -3,7 +3,6 @@ import { Sheet } from '../../../ui/sheet.tsx';
 import { Icon } from '../../../ui/icon.tsx';
 import { useEffect, useState } from 'react';
 import { useCover } from '../../../ui/use-cover.ts';
-import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { sourceChapterCount } from '../../../ui/source-results.ts';
 import type { SourceEntry } from '../../../api/sources.ts';
@@ -28,13 +27,13 @@ export function SourceBookDetails({
   onChapterCount: (ref: string, count: number) => void;
 }) {
   const { api } = useRuntime();
-  const location = useLocation();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [failedCover, setFailedCover] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [descending, setDescending] = useState(true);
-  const directoryOpen = location.state?.sourceDirectory === sourceId + ':' + entry.ref;
+  const [openedDirectory, setDirectory] = useState<string | null>(null);
+  const directoryId = JSON.stringify([sourceId, entry.ref]);
+  const directoryOpen = openedDirectory === directoryId;
   const bookCover = entry.coverUrl?.startsWith('/api/v1/books/');
   const coverPath = bookCover ? entry.coverUrl : sourceCoverUrl(sourceId, entry);
   const userId = api.currentSession()?.user.id;
@@ -92,12 +91,7 @@ export function SourceBookDetails({
           className="source-directory-trigger"
           aria-label="查看目录"
           aria-haspopup="dialog"
-          onClick={() => {
-            navigate(
-              { pathname: location.pathname, search: location.search, hash: location.hash },
-              { state: { ...location.state, sourceDirectory: sourceId + ':' + entry.ref }, preventScrollReset: true },
-            );
-          }}
+          onClick={() => setDirectory(directoryId)}
         >
           <strong>章节目录</strong>
           <span>
@@ -107,7 +101,7 @@ export function SourceBookDetails({
         </button>
       )}
       {directoryOpen && (
-        <Sheet onClose={() => navigate(-1)} title="章节目录" className="source-directory-modal" size="wide">
+        <Sheet onClose={() => setDirectory(null)} title="章节目录" className="source-directory-modal" size="wide">
           <section className="source-book-directory" aria-label={entry.title + '章节目录'}>
             <div className="source-directory-heading">
               <div>

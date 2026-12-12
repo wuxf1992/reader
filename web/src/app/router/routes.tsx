@@ -1,3 +1,4 @@
+import { LayerBackBoundary } from './LayerBackBoundary.tsx';
 import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router-dom';
 import { LIBRARY_PATH, librarySearchPath } from '../../shared/library-link.ts';
 import { AppShell, MediaLayout } from '../App.tsx';
@@ -55,7 +56,12 @@ function LibraryRedirect() {
 export const routes = [
   {
     path: '/',
-    element: <AppShell />,
+    element: (
+      <>
+        <LayerBackBoundary />
+        <AppShell />
+      </>
+    ),
     errorElement: <RouteErrorBoundary />,
     children: [
       { index: true, element: <HomePage /> },

@@ -30,6 +30,7 @@
 import { type JSX, type ReactNode, type PointerEvent as ReactPointerEvent, useLayoutEffect, useRef } from 'react';
 import { Button, IconButton } from './toolkit.tsx';
 import { placeNotifications } from './notifications.ts';
+import { registerBackLayer, restoreOpener, topBackLayer } from './back-layers.ts';
 import { startSheetDrag } from './sheet-drag.ts';
 import '../styles/sheet.css';
 
@@ -40,6 +41,8 @@ type SheetContent = ReactNode | ((requestClose: SheetCloseRequest) => ReactNode)
 export interface SheetProps {
   title: string;
   onClose(): void;
+  /** Back steps out of an internal section. The explicit close button dismisses the sheet. */
+  onBack?: (() => void) | undefined;
   children: SheetContent;
   /** Disables every exit while a write is in flight. */
   busy?: boolean;
@@ -62,6 +65,7 @@ export interface SheetProps {
 export function Sheet({
   title,
   onClose,
+  onBack,
   children,
   busy = false,
   subtitle,
@@ -87,8 +91,8 @@ export function Sheet({
   /** A backdrop tap is a press *and* a release outside, so a drag out of a field is not a close. */
   const pressedOutside = useRef(false);
   const cancelDrag = useRef<(() => void) | undefined>(undefined);
-  const state = useRef({ busy, onClose });
-  state.current = { busy, onClose };
+  const state = useRef({ busy, onClose, onBack });
+  state.current = { busy, onClose, onBack };
   const closing = useRef(false);
   const exitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const exitAnimation = useRef<Animation | null>(null);
@@ -123,6 +127,7 @@ export function Sheet({
     } else {
       dialog.setAttribute('open', '');
     }
+    const unregister = registerBackLayer(dialog, back);
     const releaseScroll = containSheetScroll(dialog);
     focusTarget?.focus({ preventScroll: true });
     placeNotifications();
@@ -136,15 +141,14 @@ export function Sheet({
     return () => {
       cancelDrag.current?.();
       cancelExit();
+      unregister();
       releaseScroll();
       if (anchor) removeEventListener('resize', place);
       if (addAutofocus) focusTarget.removeAttribute('autofocus');
       if (typeof dialog.close === 'function' && dialog.open) dialog.close();
       else dialog.removeAttribute('open');
       placeNotifications();
-      queueMicrotask(() => {
-        if (previous?.isConnected) previous.focus({ preventScroll: true });
-      });
+      restoreOpener(previous);
     };
   }, []);
 
@@ -155,10 +159,23 @@ export function Sheet({
     if (closing.current) cancelExit();
   }, [busy]);
 
-  const requestClose: SheetCloseRequest = (afterClose) => {
-    if (state.current.busy || closing.current) return;
+  const canDismiss = () => {
+    if (state.current.busy || closing.current) return false;
     const dialog = ref.current;
-    if (!dialog) return;
+    const top = topBackLayer();
+    if (dialog?.isConnected && top && top.element !== dialog) {
+      if (dialog.contains(top.element)) top.back();
+      return false;
+    }
+    return !!dialog;
+  };
+  const back = () => {
+    if (!state.current.onBack) requestClose();
+    else if (canDismiss()) state.current.onBack();
+  };
+  const requestClose: SheetCloseRequest = (afterClose) => {
+    if (!canDismiss()) return;
+    const dialog = ref.current!;
     if (typeof dialog.animate !== 'function') {
       (afterClose ?? (() => state.current.onClose()))();
       return;
@@ -242,7 +259,7 @@ export function Sheet({
       onCancel={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        requestClose();
+        back();
       }}
       onPointerDown={(event) => {
         pressedOutside.current = outside(event);
@@ -261,10 +278,11 @@ export function Sheet({
           // Keep the screen behind from reading the same key (the reader closes its
           // chrome on Escape); the platform's `cancel` event does the closing.
           event.stopPropagation();
-          if (!native.current) requestClose();
+          if (!native.current) back();
           return;
         }
-        if (event.key === 'Tab') trapTab(event.currentTarget, event);
+        if (event.key === 'Tab' && (event.target as Element).closest('dialog') === event.currentTarget)
+          trapTab(event.currentTarget, event);
       }}
     >
       <div className="sheet-grip" aria-hidden="true" onPointerDown={drag} />

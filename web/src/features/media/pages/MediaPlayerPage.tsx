@@ -95,7 +95,8 @@ export function MediaPlayerPage() {
       navigate(here('main'), { replace: true });
       return;
     }
-    navigate(-1);
+    if (window.history.state?.idx === 0) navigate(`/media/${channel}`, { replace: true });
+    else navigate(-1);
   };
   return (
     <div className={rootClassName} data-theme={immersiveTheme} data-mode={immersiveTheme ? 'dark' : undefined}>

@@ -1474,7 +1474,16 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         <div className="live-hud-inner">
           <div className="live-hud-left">
             {back && (
-              <a className="live-bar-icon" href={back} aria-label="返回频道列表">
+              <a
+                className="live-bar-icon"
+                href={back}
+                aria-label="返回频道列表"
+                onClick={(event) => {
+                  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
+                  event.preventDefault();
+                  location.replace(back);
+                }}
+              >
                 <Icon name="chevron-left" size={20} />
               </a>
             )}

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { registerBackLayer } from './back-layers.ts';
 import { Icon } from './icon.tsx';
 import type { JSX } from 'react';
 
@@ -23,6 +24,10 @@ export function SearchableSelect({
     [query, setQuery] = useState('');
   const ref = useRef<HTMLDivElement>(null),
     menu = useRef<HTMLDivElement>(null);
+  function dismiss() {
+    setOpen(false);
+    ref.current?.querySelector<HTMLElement>('.searchable-select-trigger')?.focus({ preventScroll: true });
+  }
   useEffect(() => {
     if (!open) return;
     const close = (event: MouseEvent) => {
@@ -34,6 +39,7 @@ export function SearchableSelect({
   useLayoutEffect(() => {
     if (!open || !menu.current) return;
     const panel = menu.current;
+    const unregister = registerBackLayer(panel, dismiss);
     const position = () => {
       const trigger = ref.current?.querySelector('.searchable-select-trigger');
       if (!trigger) return;
@@ -66,6 +72,7 @@ export function SearchableSelect({
     window.visualViewport?.addEventListener('resize', position);
     window.visualViewport?.addEventListener('scroll', position);
     return () => {
+      unregister();
       window.removeEventListener('resize', position);
       window.removeEventListener('scroll', position, true);
       window.visualViewport?.removeEventListener('resize', position);
@@ -114,7 +121,19 @@ export function SearchableSelect({
         <Icon name="chevron-down" size={16} />
       </button>
       {open && (
-        <div ref={menu} className="searchable-select-menu" role="listbox" aria-label={label}>
+        <div
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              dismiss();
+            }
+          }}
+          ref={menu}
+          className="searchable-select-menu"
+          role="listbox"
+          aria-label={label}
+        >
           <label className="searchable-select-search">
             <Icon name="search" size={14} />
             <input

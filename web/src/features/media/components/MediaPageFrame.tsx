@@ -70,7 +70,7 @@ export function MediaPageFrame({
             </>
           ) : (
             <div className="media-page-heading">
-              <Link className="media-back-button" to={target} aria-label={label} title={label}>
+              <Link className="media-back-button" replace to={target} aria-label={label} title={label}>
                 <Icon name="chevron-left" />
               </Link>
               <h1>{title}</h1>

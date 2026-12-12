@@ -1,3 +1,4 @@
+import { registerBackLayer } from './back-layers.ts';
 import { Icon } from './icon.tsx';
 import type { SelectHTMLAttributes, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useLayoutEffect, useRef, useState } from 'react';
@@ -112,6 +113,7 @@ export function Select({ variant = 'field', controlRef, ...props }: Props) {
       if (!host.current?.contains(event.target as Node)) setOpen(false);
     };
     const close = () => setOpen(false);
+    const unregister = registerBackLayer(menu, close);
     document.addEventListener('pointerdown', outside, true);
     document.addEventListener('focusin', outside, true);
     window.addEventListener('resize', position);
@@ -120,6 +122,7 @@ export function Select({ variant = 'field', controlRef, ...props }: Props) {
     window.visualViewport?.addEventListener('scroll', position);
     native.current?.form?.addEventListener('reset', close);
     return () => {
+      unregister();
       if (supportsPopover && menu.matches(':popover-open')) menu.hidePopover();
       document.removeEventListener('pointerdown', outside, true);
       document.removeEventListener('focusin', outside, true);

@@ -1,3 +1,4 @@
+import { registerBackLayer } from '../../../ui/back-layers.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -262,6 +263,24 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     [channelQuery, setChannelQuery] = useState('');
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [onlyHttps, setOnlyHttps] = useState(false);
+  const menuRef = useCallback(
+    (node: HTMLElement | null) => (node ? registerBackLayer(node, () => setLiveMenuOpen(false)) : undefined),
+    [],
+  );
+  const managerRef = useCallback(
+    (node: HTMLElement | null) => (node ? registerBackLayer(node, () => setSourceMgrOpen(false)) : undefined),
+    [],
+  );
+  const episodesRef = useCallback(
+    (node: HTMLElement | null) =>
+      node
+        ? registerBackLayer(node, () => {
+            setEpisodes(undefined);
+            setPlayback(undefined);
+          })
+        : undefined,
+    [],
+  );
   const [liveMenuOpen, setLiveMenuOpen] = useState(false);
   const [sourceMgrOpen, setSourceMgrOpen] = useState(false);
   const [customSources, setCustomSources] = useState<CustomLiveSourceItem[]>([]);
@@ -901,7 +920,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                 <Icon name="more" size={18} />
               </button>
               {liveMenuOpen && (
-                <div className="tv-more-menu" role="menu">
+                <div className="tv-more-menu" ref={menuRef} role="menu">
                   <button
                     type="button"
                     role="menuitemcheckbox"
@@ -1285,7 +1304,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             </div>
           </form>
           {sourceMgrOpen && (
-            <section className="tv-custom-sources" aria-label="直播源管理">
+            <section className="tv-custom-sources" ref={managerRef} aria-label="直播源管理">
               <div className="tv-custom-head">
                 <div>
                   <strong>直播源管理</strong>
@@ -1598,7 +1617,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         />
       )}
       {mode === 'vod' && active && (
-        <section className="tv-list-section" aria-label="点播结果">
+        <section className="tv-list-section" aria-label="点播结果" ref={episodes ? episodesRef : undefined}>
           <header>
             <h2>{episodes ? episodes.title : (active.sections?.[0]?.title ?? '节目')}</h2>
             {episodes && (

@@ -22,6 +22,7 @@
  * style write per pointer event — and React only hears about what changes the
  * controls: which picture, and whether it is zoomed.
  */
+import { registerBackLayer, restoreOpener } from './back-layers.ts';
 import { type JSX, type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { IconButton } from './toolkit.tsx';
 
@@ -184,12 +185,12 @@ export function ImageViewer({
         element.setAttribute('open', '');
       }
     } else element.setAttribute('open', '');
+    const unregister = registerBackLayer(element, () => element.dispatchEvent(new Event('cancel', { cancelable: true })));
     return () => {
+      unregister();
       if (typeof element.close === 'function' && element.open) element.close();
       else element.removeAttribute('open');
-      queueMicrotask(() => {
-        if (previous?.isConnected) previous.focus({ preventScroll: true });
-      });
+      restoreOpener(previous);
     };
   }, []);
 
@@ -353,6 +354,7 @@ export function ImageViewer({
       aria-label="图片查看"
       onCancel={(event) => {
         event.preventDefault();
+        event.stopPropagation();
         onClose();
       }}
       onKeyDown={(event) => {

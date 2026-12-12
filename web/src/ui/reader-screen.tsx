@@ -291,6 +291,7 @@ export class ReaderScreen {
   private loadingToken = 0;
   private overrides: ReadingOverrides = emptyOverrides();
   private toolsOpen = false;
+  private toolsFromSettings = false;
   private annotation: AnnotationTarget | null = null;
   private annotationClosedAt = -Infinity;
   /** The note being read in place, and where its link leads if the reader wants to go there. */
@@ -646,6 +647,10 @@ export class ReaderScreen {
                     }
                   }}
                   onNotes={() => this.paintNotes()}
+                  onDismiss={() => {
+                    this.toolsOpen = false;
+                    this.patch({ settingsOpen: this.toolsFromSettings });
+                  }}
                   onClose={() => {
                     this.toolsOpen = false;
                     this.patch({});
@@ -1438,6 +1443,7 @@ export class ReaderScreen {
     this.toolsSelection = this.view.selectionAnchor();
     this.annotation = null;
     if (!this.toolsReturn) this.toolsReturn = this.view.position()?.locator ?? '';
+    this.toolsFromSettings = this.chrome.settingsOpen;
     this.toolsOpen = true;
     this.patch({ tocOpen: false, settingsOpen: false });
   }

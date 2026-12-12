@@ -52,6 +52,7 @@ export interface ReadingToolsProps {
   undoOverrides(): Promise<void>;
   previewHeadings(prefix: string): Promise<string[]>;
   onNotes(): void;
+  onDismiss?(): void;
   onClose(): void;
   autoCache: boolean;
   autoCacheChapters: number;
@@ -302,7 +303,7 @@ export function ReadingTools(props: ReadingToolsProps) {
     setMessage(bookmark ? '已添加当前位置书签' : '笔记已保存');
   }
   return (
-    <Sheet title="阅读工具" busy={saving} onClose={props.onClose}>
+    <Sheet title="阅读工具" busy={saving} onClose={props.onDismiss ?? props.onClose}>
       <div className="reading-tools">
         <nav className="reading-tool-tabs" aria-label="阅读工具分类">
           {(
