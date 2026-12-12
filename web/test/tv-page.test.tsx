@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { render } from '../src/shared/ui/render-root.ts';
 import { RuntimeContext } from '../src/app/providers/runtime-context.tsx';
 import { useAuthStore } from '../src/shared/stores/auth.store.ts';
-import { TvPage } from '../src/features/tv/pages/TvPage.tsx';
+import { TvPage, rememberLivePage } from '../src/features/tv/pages/TvPage.tsx';
 vi.mock('../src/features/sources/components/SourcePlaybackPlayer.tsx', () => ({
   SourcePlaybackPlayer: ({ playback }: { playback: { title: string } }) => <div data-player>{playback.title}</div>,
 }));
@@ -521,4 +521,36 @@ it('allows selecting all-sources (value="") in VOD dropdown and searches across 
   await vi.waitFor(() =>
     expect(sourcePage).toHaveBeenCalledWith('tv-video', 'tv', 'search', { site: '', query: '三体' }),
   );
+});
+
+it('keeps recent live searches bounded and promotes reused pages', () => {
+  const cache = new Map();
+  const page = { version: '1', page: { title: 'test', forms: [] } };
+  for (let i = 0; i < 12; i++) rememberLivePage(cache, String(i), page);
+  rememberLivePage(cache, '0', page);
+  rememberLivePage(cache, '12', page);
+  expect(cache.size).toBe(12);
+  expect(cache.has('1')).toBe(false);
+  expect(cache.has('0')).toBe(true);
+});
+
+it('switches local TV history with the account and ignores unscoped history', async () => {
+  const key = 'reader.tv.v3:' + JSON.stringify(['https://reader.test', 'member', source.id]) + ':history';
+  const entry = { title: '仅当前用户', site: 'bttwoo', ref: 'test', episodeTitle: '第一集' };
+  localStorage.setItem(key, JSON.stringify([entry]));
+  localStorage.setItem('reader.tv.vodHistory', JSON.stringify([{ ...entry, title: '未归属记录' }]));
+  try {
+    mount();
+    await vi.waitFor(() => expect(root.textContent).toContain(entry.title));
+    const user = useAuthStore.getState().verifiedUser!;
+    await act(async () => useAuthStore.setState({ verifiedUser: { ...user, id: 'other' } }));
+    await vi.waitFor(() => expect(root.textContent).toContain('推荐电影'));
+    expect(root.textContent).not.toContain(entry.title);
+    expect(root.textContent).not.toContain('未归属记录');
+    await act(async () => useAuthStore.setState({ verifiedUser: user }));
+    await vi.waitFor(() => expect(root.textContent).toContain(entry.title));
+  } finally {
+    localStorage.removeItem(key);
+    localStorage.removeItem('reader.tv.vodHistory');
+  }
 });

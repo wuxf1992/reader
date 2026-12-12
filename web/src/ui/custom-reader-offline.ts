@@ -50,7 +50,7 @@ export async function prefetchFollowingChapters(params: {
   platform: Platform;
   publicationCache: PublicationCache;
   onMessage: (value: string) => void;
-  onChapterCached: () => Promise<void>;
+  onChapterCached: (href: string) => Promise<void>;
 }): Promise<void> {
   const { book, content, chapterPosition, count, signal, api, platform, publicationCache } = params;
   const message = (value: string) => {
@@ -87,7 +87,7 @@ export async function prefetchFollowingChapters(params: {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         signal.throwIfAborted();
         await publicationCache.putResource(book.id, ref, bytes);
-        if (!signal.aborted) await params.onChapterCached();
+        if (!signal.aborted) await params.onChapterCached(item.href);
       }
     }
     message(count ? `后续 ${count} 章已缓存` : '已到最后一章');
@@ -112,16 +112,28 @@ export async function findCachedNovelManifest(
   }
   if (!ref || cached.content.groups.length <= 1) return null;
   const initialGroup = cached.content.group ?? 0;
-  const groups = Array.from({ length: cached.content.groups.length }, (_, group) => group).filter(
-    (group) => group !== initialGroup,
-  );
-  const windows = await Promise.all(groups.map((group) => publicationCache.window(book.id, group)));
-  for (const win of windows) {
-    if (!win || win.revision !== cached.content.revision) continue;
+  const total = cached.content.groups.length;
+  const hint = await publicationCache.resumeGroup(book.id).catch(() => -1);
+  const check = async (group: number): Promise<Manifest | null> => {
+    const win = await publicationCache.window(book.id, group);
+    if (!win || win.revision !== cached.content?.revision) return null;
     const match = win.items.find((candidate) => candidate.href === ref);
-    if (match && (await publicationCache.resource(book.id, renditionRef(match)))?.byteLength) {
-      return { ...cached, content: win };
+    if (!match || !(await publicationCache.resource(book.id, renditionRef(match)))?.byteLength) return null;
+    if (group !== hint) void publicationCache.rememberGroup(book.id, group).catch(() => undefined);
+    return { ...cached, content: win };
+  };
+  if (Number.isInteger(hint) && hint >= 0 && hint < total && hint !== initialGroup) {
+    const hit = await check(hint);
+    if (hit) return hit;
+  }
+  // Bound outstanding reads on devices with old or stale metadata.
+  for (let start = 0; start < total; start += 4) {
+    const batch: Promise<Manifest | null>[] = [];
+    for (let group = start; group < Math.min(total, start + 4); group++) {
+      if (group !== initialGroup && group !== hint) batch.push(check(group));
     }
+    const hit = (await Promise.all(batch)).find(Boolean);
+    if (hit) return hit;
   }
   return null;
 }

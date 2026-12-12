@@ -20,7 +20,7 @@ import {
   FIT_KEY,
   FIT_ORDER,
   FIT_SHORT,
-  LAST_LIVE_KEY,
+  lastLiveKey,
   STATS_PIN_KEY,
   extractResolutionHint,
   findChannelItem,
@@ -155,7 +155,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const base = client.base;
   const back = base ? base + '/#/tv?tab=live' : '';
   const scope = workspace?.scope ?? 'source';
-  const favKey = 'reader.video.favorites:' + scope;
+  const favKey = 'reader.video.favorites:' + JSON.stringify([base, scope]);
   const anySheetOpen = drawerOpen || linesOpen || moreOpen;
 
   const flashNotice = useCallback((msg: string, tone: NoticeTone = 'neutral') => {
@@ -199,11 +199,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
 
   // Persist last watched live channel title for TvPage "Continue Watching" pill.
   useEffect(() => {
-    if (!video.title) return;
+    if (!video.title || !workspace?.scope) return;
     try {
-      localStorage.setItem(LAST_LIVE_KEY, JSON.stringify({ title: video.title, at: Date.now() }));
+      localStorage.setItem(lastLiveKey(base, workspace.scope), JSON.stringify({ title: video.title, at: Date.now() }));
     } catch {}
-  }, [video.title]);
+  }, [base, workspace?.scope, video.title]);
 
   // Auto-resume live playback smoothly when returning from iOS background / lock screen.
   useEffect(() => {
@@ -377,6 +377,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const applyWorkspace = useCallback(
     (state: Workspace, switchStream: boolean) => {
       setWorkspace(state);
+      const stateFavKey = 'reader.video.favorites:' + JSON.stringify([client.base, state.scope]);
       const nextItems = workspaceItems(state.page);
       setItems(nextItems);
       const prefs = parseLivePrefs(state.page);
@@ -385,10 +386,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         setDemoted(prefs.demoted);
         setPreferredMap(prefs.preferred);
         try {
-          localStorage.setItem(favKey, JSON.stringify(prefs.favorites));
+          if (state.scope) localStorage.setItem(stateFavKey, JSON.stringify(prefs.favorites));
         } catch {}
       } else {
-        setFavorites((prev) => (prev.length ? prev : readLocalFavs(favKey)));
+        setFavorites((prev) => (prev.length || !state.scope ? prev : readLocalFavs(stateFavKey)));
       }
       // Cache non-search group listings for instant 0ms drawer group switching.
       const src = String(state.values?.source ?? prefs?.source ?? '');
@@ -430,7 +431,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         setVideo((prev) => (prev.url === nextVideo.url && prev.title === nextVideo.title ? prev : nextVideo));
       }
     },
-    [client.base, favKey],
+    [client.base],
   );
 
   const runAction = useCallback(
@@ -730,7 +731,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       setFavorites((prev) => {
         const next = prev.includes(title) ? prev.filter((x) => x !== title) : [title, ...prev].slice(0, 500);
         try {
-          localStorage.setItem(favKey, JSON.stringify(next));
+          if (workspace?.scope) localStorage.setItem(favKey, JSON.stringify(next));
         } catch {}
         return next;
       });
@@ -748,7 +749,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         { switchStream: false },
       );
     },
-    [activeSource, activeGroup, onlyFavorites, favKey, runAction],
+    [activeSource, activeGroup, onlyFavorites, favKey, workspace?.scope, runAction],
   );
 
   const chooseFit = useCallback(

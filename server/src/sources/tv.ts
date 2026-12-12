@@ -661,17 +661,20 @@ export function createTvProvider(
               forms: [form('episodes', card.title, { site: result.value.site, ref: card.id }, '查看剧集')],
             });
         });
-        const now = Date.now();
-        // Follow TVBox searchable flag and sink recently-failed rules behind healthy ones during aggregate search.
-        const searchableRules = playable
-          .filter((rule) => rule.searchable !== false)
-          .sort((a, b) => {
-            const aCool = (ruleCooldown.get(a.id) ?? 0) > now ? 1 : 0;
-            const bCool = (ruleCooldown.get(b.id) ?? 0) > now ? 1 : 0;
-            return aCool - bCool;
-          });
+        // Freeze batch membership before applying live health hints. A failed source
+        // must not displace an unvisited source across the next round boundary.
+        const searchableRules = action === 'search' && !values.site
+          ? playable.filter((rule) => rule.searchable !== false)
+          : [];
+        const catalogVersion = createHash('sha256')
+          .update(JSON.stringify(searchableRules.map((rule) => rule.id)))
+          .digest('hex').slice(0, 16);
+        if (round > 0 && values.catalogVersion && values.catalogVersion !== catalogVersion)
+          throw badRequest('搜索来源已更新，请重新搜索');
         const batchSize = 4;
-        const batch = action === 'search' && !values.site ? searchableRules.slice(round * batchSize, round * batchSize + batchSize) : [];
+        const now = Date.now();
+        const batch = searchableRules.slice(round * batchSize, (round + 1) * batchSize)
+          .sort((a, b) => Number((ruleCooldown.get(a.id) ?? 0) > now) - Number((ruleCooldown.get(b.id) ?? 0) > now));
         const imported = await Promise.allSettled(
           batch.map((rule) =>
             tvRulePage(
@@ -710,7 +713,7 @@ export function createTvProvider(
         if (items.length && pn < 500)
           page.forms = [form(action, '第 ' + pn + ' 页', { ...values, query, page: pn + 1 }, '下一页')];
         if (action === 'search' && !values.site && (round + 1) * batchSize < searchableRules.length)
-          page.forms = [form('search', '继续搜索其他来源', { ...values, query, round: round + 1 }, '下一页')];
+          page.forms = [form('search', '继续搜索其他来源', { ...values, query, catalogVersion, round: round + 1 }, '下一页')];
         return page;
       }
       if (action !== 'episodes' && action !== 'play') throw badRequest('未知视频操作');

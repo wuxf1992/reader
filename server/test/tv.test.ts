@@ -397,3 +397,27 @@ test('TV 来源状态 stays under 65536 chars for 650+ rules, omits non-vod reas
     if (r.category === 'non-vod') assert.equal(r.reason, undefined);
   }
 });
+
+test('aggregate TV search visits every configured rule once despite first-round failures', async () => {
+  const seen: string[] = [];
+  const sites = Array.from({ length: 8 }, (_, i) => ({
+    key: 'cms-' + i, name: 'CMS' + i, type: 1, api: 'https://cms' + i + '.example.test/vod',
+  }));
+  const provider = createTvProvider({
+    open: async (url) => {
+      if (url.hostname === 'cfg.example.test') return { url, response: response(JSON.stringify({ sites })) };
+      if (url.hostname.startsWith('cms')) seen.push(url.hostname);
+      if (url.hostname === 'cms0.example.test') throw new Error('source offline');
+      return { url, response: response(JSON.stringify({ list: [] })) };
+    },
+  });
+  const ctx = context();
+  ctx.instance.config = { configUrls: ['https://cfg.example.test/search.json'] };
+  const first = await provider.page!(ctx, 'tv', 'search', { query: '测试' });
+  const continuation = first.forms![0]!.values!;
+  assert.equal(continuation.round, 1);
+  assert.ok(continuation.catalogVersion);
+  await provider.page!(ctx, 'tv', 'search', continuation);
+  await assert.rejects(provider.page!(ctx, 'tv', 'search', { ...continuation, catalogVersion: 'stale' }), /重新搜索/);
+  assert.deepEqual(seen.sort(), sites.map((site) => new URL(site.api).hostname));
+});

@@ -179,7 +179,22 @@ describe('zero-lag chapter preloading and PWA instant restore', () => {
       updatedAt: 100,
     });
 
+    const reads = vi.spyOn(env.cache, 'window');
     const found = await findCachedNovelManifest(novel, env.cache, env.offline);
+    expect(await env.cache.resumeGroup(novel.id)).toBe(1);
+    const large = makeContent(['a', 'b'], 0, 0, 1000);
+    large.groups = Array.from({ length: 500 }, (_, seq) => ({
+      id: String(seq), seq, offset: seq * 2, count: 2, title: String(seq),
+    }));
+    await env.cache.putManifest(novel.id, makeManifest(novel, large));
+    reads.mockClear();
+    expect((await findCachedNovelManifest(novel, env.cache, env.offline))?.content?.group).toBe(1);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await env.cache.rememberGroup(novel.id, 9);
+    await env.cache.putWindow(novel.id, 9, makeContent(['c', 'd'], 9, 18, 1000, 'old'));
+    reads.mockClear();
+    expect((await findCachedNovelManifest(novel, env.cache, env.offline))?.content?.group).toBe(1);
+    expect(reads.mock.calls.length).toBeLessThanOrEqual(5);
     expect(found?.content?.group).toBe(1);
     expect(found?.content?.items.map((item) => item.href)).toEqual(['chapter:c', 'chapter:d']);
   });

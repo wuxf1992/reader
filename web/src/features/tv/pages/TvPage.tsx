@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ExtensionForm, ExtensionPage } from '../../../api/sources.ts';
+import type { ExtensionForm, ExtensionPage, SourceInstance } from '../../../api/sources.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useMediaEnabled } from '../../../shared/stores/features.ts';
 import { useAuthStore } from '../../../shared/stores/auth.store.ts';
 import { SourcePlaybackPlayer } from '../../sources/components/SourcePlaybackPlayer.tsx';
 import { preloadVideoEngines } from '../../sources/source-video.ts';
+import { lastLiveKey } from '../../video/live-player-helpers.ts';
 import { parseLivePrefs, type CustomLiveSourceItem } from '../../video/player-client.ts';
 import { Button } from '../../../ui/toolkit.tsx';
 import { Select } from '../../../ui/select.tsx';
@@ -84,13 +85,13 @@ function ruleTypeLabel(rule: RuleStatusItem): string {
   return RULE_TYPE_LABELS[rule.type] ?? rule.type;
 }
 
-const FAV_STORAGE_KEY = 'reader.tv.liveFavorites';
-const VOD_HISTORY_KEY = 'reader.tv.vodHistory';
-const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
-const BOOTSTRAP_CACHE_PREFIX = 'reader.tv.bootstrap:';
-const LIVE_CACHE_PREFIX = 'reader.tv.live:';
 const MAX_LIVE_CACHE_ENTRIES = 6;
-const DEFAULT_LIVE_SOURCE_KEY = 'reader.tv.defaultLiveSource.v2';
+
+export function rememberLivePage(cache: Map<string, CachedPage>, key: string, entry: CachedPage) {
+  cache.delete(key);
+  cache.set(key, entry);
+  if (cache.size > 12) cache.delete(cache.keys().next().value!);
+}
 
 function readJson<T>(key: string): T | undefined {
   try {
@@ -107,25 +108,19 @@ function writeJson(key: string, value: unknown): void {
   } catch {}
 }
 
-function writeLiveCache(key: string, entry: CachedPage): void {
-  const stamped: CachedPage = { ...entry, at: entry.at ?? Date.now() };
+function writeLiveCache(prefix: string, key: string, entry: CachedPage): void {
+  // Maintain a compact eviction list instead of parsing every cached channel page.
+  const indexKey = prefix + 'index';
   try {
-    const others: Array<{ key: string; at: number }> = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith(LIVE_CACHE_PREFIX) && k !== key) {
-        const item = readJson<CachedPage>(k);
-        others.push({ key: k, at: typeof item?.at === 'number' ? item.at : 0 });
-      }
-    }
-    if (others.length >= MAX_LIVE_CACHE_ENTRIES) {
-      others.sort((a, b) => a.at - b.at);
-      for (const old of others.slice(0, others.length - MAX_LIVE_CACHE_ENTRIES + 1)) {
-        window.localStorage.removeItem(old.key);
-      }
-    }
+    const previous = readJson<string[]>(indexKey);
+    const keys = Array.isArray(previous)
+      ? previous.filter((k) => typeof k === 'string' && k.startsWith(prefix) && k !== key)
+      : [];
+    keys.push(key);
+    while (keys.length > MAX_LIVE_CACHE_ENTRIES) window.localStorage.removeItem(keys.shift()!);
+    writeJson(indexKey, keys);
+    writeJson(key, entry);
   } catch {}
-  writeJson(key, stamped);
 }
 
 function pageSignature(page: ExtensionPage): string {
@@ -134,12 +129,12 @@ function pageSignature(page: ExtensionPage): string {
   return JSON.stringify(page.sections ?? []) + '|' + (page.notice ?? '');
 }
 
-function readFavorites(): string[] {
+function readFavorites(FAV_STORAGE_KEY: string): string[] {
   const parsed = readJson<unknown>(FAV_STORAGE_KEY);
   return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
 }
 
-function readVodHistory(): VodHistoryEntry[] {
+function readVodHistory(VOD_HISTORY_KEY: string): VodHistoryEntry[] {
   const parsed = readJson<unknown>(VOD_HISTORY_KEY);
   return Array.isArray(parsed)
     ? parsed.filter((x): x is VodHistoryEntry =>
@@ -209,20 +204,39 @@ function prewarmPlayerAssets(baseUrl: string) {
 export function TvPage() {
   const { api } = useRuntime(),
     enabled = useMediaEnabled();
-  const queryClient = useQueryClient();
-  const admin = useAuthStore((s) => s.verifiedUser?.role === 'admin');
-  const [params, setParams] = useSearchParams();
-  const mode = params.get('tab') === 'live' ? 'live' : params.get('tab') === 'sources' ? 'sources' : 'vod';
+  const userId = useAuthStore((s) => (s.verifiedUser ?? s.session?.user)?.id);
   const sources = useQuery({
-    queryKey: ['sources', api.baseUrl],
+    queryKey: ['sources', api.baseUrl, userId],
     queryFn: () => api.sources(),
     enabled,
     staleTime: 5 * 60_000,
   });
   const source = sources.data?.find((s) => s.enabled && s.pluginId === 'reader.tv' && s.sourceType === 'video-tv');
-  const bootstrapKey = source ? `${BOOTSTRAP_CACHE_PREFIX}${api.baseUrl}:${source.id}` : '';
+  const scope = JSON.stringify([api.baseUrl, userId, source?.id]);
+  return <ScopedTvPage key={scope} scope={scope} source={source} pending={sources.isPending} failed={sources.isError} />;
+}
+
+function ScopedTvPage({ scope, source, pending, failed }: {
+  scope: string;
+  source: SourceInstance | undefined;
+  pending: boolean;
+  failed: boolean;
+}) {
+  const { api } = useRuntime();
+  const enabled = useMediaEnabled();
+  const queryClient = useQueryClient();
+  const admin = useAuthStore((s) => s.verifiedUser?.role === 'admin');
+  const [params, setParams] = useSearchParams();
+  const mode = params.get('tab') === 'live' ? 'live' : params.get('tab') === 'sources' ? 'sources' : 'vod';
+  const prefix = 'reader.tv.v3:' + scope + ':';
+  const FAV_STORAGE_KEY = prefix + 'favorites';
+  const VOD_HISTORY_KEY = prefix + 'history';
+  const LAST_LIVE_KEY = prefix + 'last';
+  const DEFAULT_LIVE_SOURCE_KEY = prefix + 'default';
+  const LIVE_CACHE_PREFIX = prefix + 'live:';
+  const bootstrapKey = source ? prefix + 'bootstrap' : '';
   const bootstrap = useQuery({
-    queryKey: ['tv-page', api.baseUrl, source?.id],
+    queryKey: ['tv-page', scope],
     queryFn: async () => {
       const next = await api.sourcePage(source!.id, 'tv');
       if (bootstrapKey) writeJson(bootstrapKey, next);
@@ -241,7 +255,7 @@ export function TvPage() {
   const [selectedVodLine, setSelectedVodLine] = useState('');
   const [activeEpisodeKey, setActiveEpisodeKey] = useState('');
   const [activeVodPoster, setActiveVodPoster] = useState<string | undefined>();
-  const [vodHistory, setVodHistory] = useState<VodHistoryEntry[]>(readVodHistory);
+  const [vodHistory, setVodHistory] = useState<VodHistoryEntry[]>(() => readVodHistory(VOD_HISTORY_KEY));
   const [live, setLive] = useState<ExtensionPage>(),
     [liveSource, setLiveSource] = useState(() => readJson<string>(DEFAULT_LIVE_SOURCE_KEY) ?? ''),
     [group, setGroup] = useState(''),
@@ -255,7 +269,7 @@ export function TvPage() {
   const [srcName, setSrcName] = useState('');
   const [srcUrl, setSrcUrl] = useState('');
   const [sourceNotice, setSourceNotice] = useState('');
-  const [favorites, setFavorites] = useState<string[]>(readFavorites);
+  const [favorites, setFavorites] = useState<string[]>(() => readFavorites(FAV_STORAGE_KEY));
   const [m3uCopied, setM3uCopied] = useState(false);
   const [activeChannelTitle, setActiveChannelTitle] = useState('');
   const [lastLiveTitle, setLastLiveTitle] = useState(() => readJson<{ title?: string }>(LAST_LIVE_KEY)?.title ?? '');
@@ -269,11 +283,12 @@ export function TvPage() {
   const generation = useRef(0);
   const m3uTimer = useRef<number | undefined>(undefined);
   const liveSearchTimer = useRef<number | undefined>(undefined);
+  const displayedLive = useRef<ExtensionPage | undefined>(undefined);
   const liveMemoryCache = useRef(new Map<string, CachedPage>());
 
   const liveCacheKey = useCallback(
-    (src: string, grp: string, q: string) => `${LIVE_CACHE_PREFIX}${api.baseUrl}:${source?.id ?? ''}:${src}:${grp}:${q}`,
-    [api.baseUrl, source?.id],
+    (src: string, grp: string, q: string) => LIVE_CACHE_PREFIX + JSON.stringify([src, grp, q]),
+    [LIVE_CACHE_PREFIX],
   );
 
   const savedConfigUrls = Array.isArray(source?.config?.configUrls) ? source.config.configUrls.join('\n') : '';
@@ -317,6 +332,12 @@ export function TvPage() {
 
   const applyLivePage = useCallback((next: ExtensionPage, cacheKey?: string, persistCache = true) => {
     const sig = pageSignature(next);
+    const previous = cacheKey && liveMemoryCache.current.get(cacheKey);
+    if (previous && previous.version === sig && previous.page === displayedLive.current) {
+      const source = parseLivePrefs(next)?.source;
+      if (source) setLiveSource(source);
+      return;
+    }
     const prefs = parseLivePrefs(next);
     if (prefs?.favorites) {
       setFavorites(prefs.favorites);
@@ -330,12 +351,11 @@ export function TvPage() {
       setCustomSources(prefs.customSources);
     }
     if (cacheKey) {
-      const prev = liveMemoryCache.current.get(cacheKey);
       const entry: CachedPage = { version: sig, page: next, at: Date.now() };
-      liveMemoryCache.current.set(cacheKey, entry);
-      if (persistCache) writeLiveCache(cacheKey, entry);
-      if (prev && prev.version === sig) return;
+      rememberLivePage(liveMemoryCache.current, cacheKey, entry);
+      if (persistCache) writeLiveCache(LIVE_CACHE_PREFIX, cacheKey, entry);
     }
+    displayedLive.current = next;
     setLive(next);
   }, []);
 
@@ -413,7 +433,8 @@ export function TvPage() {
         ...(saveSource ? { saveSource: true } : {}),
       };
       if (cached && !force && !favoritesOnlyMode) {
-        liveMemoryCache.current.set(key, cached);
+        rememberLivePage(liveMemoryCache.current, key, cached);
+        displayedLive.current = cached.page;
         setLive(cached.page);
         const prefs = parseLivePrefs(cached.page);
         if (prefs?.favorites) setFavorites(prefs.favorites);
@@ -457,11 +478,11 @@ export function TvPage() {
   }, [mode, source?.id, enabled]);
 
   useEffect(() => {
-    if (mode !== 'vod' || !source || !enabled || results || bootstrap.isPending) return;
+    if (mode !== 'vod' || !source || !enabled || results || bootstrap.isPending || (bootstrap.isPlaceholderData && bootstrap.isFetching)) return;
     void (params.get('q')?.trim()
       ? run('search', { site: activeSite, query }, '正在搜索点播…')
       : run('discover', { site: activeSite || firstSite, category }, '正在加载点播…'));
-  }, [mode, source?.id, enabled, bootstrap.isPending, results]);
+  }, [mode, source?.id, enabled, bootstrap.isPending, bootstrap.isPlaceholderData, bootstrap.isFetching, results]);
 
   // Clear stale handoff bar when returning via browser Back (bfcache).
   useEffect(() => {
@@ -475,12 +496,35 @@ export function TvPage() {
     return () => window.removeEventListener('pageshow', onPageShow);
   }, []);
 
+  // The separate player receives only the server hash of account + source.
+  const playerScope = useRef('');
+  const userId = useAuthStore((s) => (s.verifiedUser ?? s.session?.user)?.id);
+  const refreshLastChannel = useCallback(() => {
+    const local = readJson<{ title: string; at: number }>(LAST_LIVE_KEY);
+    const player = playerScope.current
+      ? readJson<{ title: string; at: number }>(lastLiveKey(api.baseUrl, playerScope.current))
+      : undefined;
+    setLastLiveTitle((player && player.at > (local?.at ?? 0) ? player : local)?.title ?? '');
+  }, [api.baseUrl, LAST_LIVE_KEY]);
+  useEffect(() => {
+    if (!source || !userId || !globalThis.crypto?.subtle) return;
+    let active = true;
+    const bytes = new TextEncoder().encode(userId + '\0' + source.id);
+    void crypto.subtle.digest('SHA-256', bytes).then((digest) => {
+      if (!active) return;
+      const hash = Array.from(new Uint8Array(digest, 0, 12), (byte) => byte.toString(16).padStart(2, '0')).join('');
+      playerScope.current = hash;
+      refreshLastChannel();
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [api.baseUrl, source, userId, refreshLastChannel]);
+
   // Silently sync favorites and preferred lines when returning from the standalone live player.
   useEffect(() => {
     if (mode !== 'live' || !source || !enabled) return;
     const onVisible = () => {
       if (document.visibilityState === 'visible') {
-        setLastLiveTitle(readJson<{ title?: string }>(LAST_LIVE_KEY)?.title ?? '');
+        refreshLastChannel();
         loadLive(liveSource, group, channelQuery, false, false, onlyFavorites);
       }
     };
@@ -490,19 +534,21 @@ export function TvPage() {
 
   // Preload top live channel groups in the background so tapping group chips renders instantly.
   useEffect(() => {
-    if (mode !== 'live' || !source || !enabled || !live) return;
+    if (mode !== 'live' || !source || !enabled || !live || document.hidden) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || connection?.effectiveType?.includes('2g')) return;
     const liveGroups =
       live.tabs
         ?.find((t) => t.id === 'live')
         ?.forms[0]?.fields.find((f) => f.key === 'group')
         ?.options?.filter((opt) => opt.value && opt.value !== group)
-        .slice(0, 4) ?? [];
+        .slice(0, window.innerWidth < 768 ? 2 : 4) ?? [];
     if (!liveGroups.length) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void (async () => {
         for (const opt of liveGroups) {
-          if (cancelled) return;
+          if (cancelled || document.hidden) return;
           const key = liveCacheKey(liveSource || 'default', opt.value, '');
           if (liveMemoryCache.current.has(key) || readJson<CachedPage>(key)) continue;
           try {
@@ -511,10 +557,10 @@ export function TvPage() {
               ...(liveSource ? { source: liveSource } : {}),
               group: opt.value,
             });
-            if (cancelled) return;
+            if (cancelled || document.hidden) return;
             const entry: CachedPage = { version: pageSignature(page), page, at: Date.now() };
-            liveMemoryCache.current.set(key, entry);
-            writeLiveCache(key, entry);
+            rememberLivePage(liveMemoryCache.current, key, entry);
+            writeLiveCache(LIVE_CACHE_PREFIX, key, entry);
           } catch {}
         }
       })();
@@ -763,7 +809,7 @@ export function TvPage() {
       const next = await api.sourcePage(source.id, 'tv', 'refresh-config', {});
       if (generation.current !== n) return;
       if (next?.outputs?.some((o) => o.title === '来源状态') || next?.tabs?.length) {
-        queryClient.setQueryData(['tv-page', api.baseUrl, source.id], next);
+        queryClient.setQueryData(['tv-page', scope], next);
         if (bootstrapKey) writeJson(bootstrapKey, next);
       } else {
         const refreshed = await bootstrap.refetch();
@@ -921,11 +967,11 @@ export function TvPage() {
           )}
         </div>
       </header>
-      {sources.isPending || (bootstrap.isPending && source && !bootstrap.data) ? (
+      {pending || (bootstrap.isPending && source && !bootstrap.data) ? (
         <BusyIndicator busy label="正在加载 TV 来源…" />
       ) : null}
-      {sources.error || bootstrap.error ? <p role="alert">TV 来源加载失败，请刷新重试。</p> : null}
-      {!sources.isPending && !source && (
+      {failed || bootstrap.error ? <p role="alert">TV 来源加载失败，请刷新重试。</p> : null}
+      {!pending && !source && (
         <p>
           还没有启用的 TV 来源。
           {admin && <Link to="/sources/manage/new?type=reader.tv%2Fvideo-tv&name=TV">添加 TV 来源</Link>}

@@ -14,7 +14,9 @@ export type LineProbe =
 
 export const FIT_KEY = 'reader.live.videoFit';
 export const STATS_PIN_KEY = 'reader.live.alwaysShowStats';
-export const LAST_LIVE_KEY = 'reader.tv.lastLiveChannel';
+export function lastLiveKey(base: string, scope: string): string {
+  return 'reader.tv.player:' + JSON.stringify([base.replace(/\/$/, ''), scope]);
+}
 export const FIT_ORDER: VideoFit[] = ['contain', 'cover', 'fill'];
 export const FIT_SHORT: Record<VideoFit, string> = {
   contain: '适应',

@@ -83,6 +83,16 @@ export class PublicationCache {
   async putOverrides(bookId: string, value: ReadingOverrides): Promise<void> {
     await this.kv.set(this.metaKey(bookId) + ':overrides', JSON.stringify(value));
   }
+  // A hint only. The caller verifies the window revision and exact chapter href.
+  async resumeGroup(bookId: string): Promise<number> {
+    const raw = await this.kv.get(this.metaKey(bookId) + ':resume-group');
+    return raw == null ? -1 : Number(raw);
+  }
+
+  async rememberGroup(bookId: string, group: number): Promise<void> {
+    await this.kv.set(this.metaKey(bookId) + ':resume-group', String(group));
+  }
+
   async window(bookId: string, group: number): Promise<BookContent | null> {
     const raw = await this.kv.get(this.metaKey(bookId) + ':window:' + group);
     try {

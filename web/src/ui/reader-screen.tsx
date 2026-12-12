@@ -258,6 +258,8 @@ export class ReaderScreen {
   private tocRun = 0;
   private tocCacheRun = 0;
   private prefetchRun: AbortController | null = null;
+  private lastResumeGroup = '';
+  private readonly recentTocWrites = new Set<string>();
   private prefetchActive = false;
   private prefetchChapter: number | null = null;
   private prefetchReady = false;
@@ -1301,7 +1303,7 @@ export class ReaderScreen {
       await this.publicationCache
         .putResource(book.id, ref, bytes)
         .then(() => {
-          if (this.chrome.tocOpen && book === this.book) void this.refreshTocCache();
+          if (this.chrome.tocOpen && book === this.book) this.markTocCached(item.href);
         })
         .catch(() => undefined);
     }
@@ -1763,8 +1765,8 @@ export class ReaderScreen {
         this.prefetchMessage = value;
         this.patch({});
       },
-      onChapterCached: async () => {
-        if (this.chrome.tocOpen) await this.refreshTocCache();
+      onChapterCached: async (href) => {
+        if (this.chrome.tocOpen && this.prefetchRun === run) this.markTocCached(href);
         if (this.prefetchRun === run) {
           const view = this.view;
           const doc = this.doc;
@@ -3180,6 +3182,16 @@ export class ReaderScreen {
     if (!position || !book) return this.progressWrite;
     this.pendingPosition = null;
     const now = Math.max(Date.now(), (this.options.offline.progressFor(book.id)?.updatedAt ?? 0) + 1);
+    if (book.format === 'chapters' && this.content?.groups.length) {
+      const group = windowIndexOf(this.content, position.chapterPosition);
+      const key = JSON.stringify([book.id, group]);
+      if (key !== this.lastResumeGroup) {
+        this.lastResumeGroup = key;
+        void this.publicationCache.rememberGroup(book.id, group).catch(() => {
+          if (this.lastResumeGroup === key) this.lastResumeGroup = '';
+        });
+      }
+    }
     this.progressWrite = this.options.offline
       .setProgress({
         bookId: book.id,
@@ -3223,7 +3235,18 @@ export class ReaderScreen {
     if (open) void this.refreshTocCache();
   }
 
+  private markTocCached(href: string): void {
+    // Keep writes that race the initial asynchronous directory scan.
+    this.recentTocWrites.add(href);
+    this.patch({
+      toc: this.chrome.toc.map((entry) =>
+        entry.id.split('#')[0] === href && !entry.cached ? { ...entry, cached: true } : entry,
+      ),
+    });
+  }
+
   private async refreshTocCache(): Promise<void> {
+    this.recentTocWrites.clear();
     const book = this.book,
       token = this.loadingToken,
       run = ++this.tocCacheRun;
@@ -3255,7 +3278,7 @@ export class ReaderScreen {
           const ref = refs.get(href) ?? href;
           return {
             ...entry,
-            cached: cached.has(OFFLINE_FILE) || cached.has(ref) || cached.has(offlineRenditionRef(book.format, ref)),
+            cached: this.recentTocWrites.has(href) || cached.has(OFFLINE_FILE) || cached.has(ref) || cached.has(offlineRenditionRef(book.format, ref)),
           };
         }),
       });
