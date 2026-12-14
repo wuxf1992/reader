@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ExtensionForm, ExtensionPage } from '../../api/sources.ts';
+import { useChannelDrawer } from './use-channel-drawer.ts';
 import { Icon } from '../../ui/icon.tsx';
 import { Select } from '../../ui/select.tsx';
 import { playSourceVideo, preloadVideoEngines, type SourceTracks } from '../sources/source-video.ts';
@@ -65,7 +66,6 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const [waitSec, setWaitSec] = useState(0);
   const [stalled, setStalled] = useState(false);
   const [lineLatencies, setLineLatencies] = useState<Record<string, LineProbe>>({});
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [linesOpen, setLinesOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -156,7 +156,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const back = base ? base + '/#/tv?tab=live' : '';
   const scope = workspace?.scope ?? 'source';
   const favKey = 'reader.video.favorites:' + JSON.stringify([base, scope]);
-  const anySheetOpen = drawerOpen || linesOpen || moreOpen;
+  const drawer = useChannelDrawer(base, !!client.initial?.workspace || !!items.length || !!workspace?.tv, locked);
+  const { open: drawerOpen, docked, toggle: setDrawerOpen } = drawer;
+  const floatingDrawer = drawerOpen && !docked;
+  const anySheetOpen = floatingDrawer || linesOpen || moreOpen;
 
   const flashNotice = useCallback((msg: string, tone: NoticeTone = 'neutral') => {
     setNotice(msg);
@@ -219,19 +222,6 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     return () => document.removeEventListener('visibilitychange', onVisible);
   }, [paused, error, autoplayBlocked]);
 
-  // Scroll ONLY the inner list container (never scrollIntoView, which scrolls outer fixed stages in WebKit).
-  useEffect(() => {
-    if (!drawerOpen) return;
-    const frame = window.requestAnimationFrame(() => {
-      const list = drawerListRef.current;
-      const current = list?.querySelector<HTMLElement>('.live-channel-row.is-current');
-      if (list && current) {
-        list.scrollTop = Math.max(0, current.offsetTop - list.clientHeight / 2 + current.clientHeight / 2);
-      }
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [drawerOpen, items]);
-
   const liveForm = workspace?.page.tabs?.find((t) => t.id === 'live')?.forms?.[0] ?? workspace?.page.forms?.[0];
   const sourceOptions = liveForm?.fields.find((f) => f.key === 'source')?.options ?? [];
   const groupOptions = liveForm?.fields.find((f) => f.key === 'group')?.options ?? [];
@@ -283,6 +273,27 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       ),
     [items, onlyFavorites, favorites, query],
   );
+
+  const selectedRow = useMemo(
+    () => findChannelItem([filteredItems], video, activeChannelId),
+    [filteredItems, video, activeChannelId],
+  );
+
+  // Only move the inner scroller, and leave visible rows in place during tuning
+  // or background refreshes. scrollIntoView can move the entire stage in WebKit.
+  useEffect(() => {
+    if (!drawerOpen || !selectedRow) return;
+    const frame = window.requestAnimationFrame(() => {
+      const list = drawerListRef.current;
+      const current = list?.querySelector<HTMLElement>('.live-channel-row.is-current');
+      if (!list || !current) return;
+      const top = current.offsetTop;
+      if (top < list.scrollTop || top + current.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = Math.max(0, top - (list.clientHeight - current.offsetHeight) / 2);
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [drawerOpen, docked, selectedRow?.id]);
 
   const adjacentChannel = useCallback(
     (delta: number) => {
@@ -1149,10 +1160,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         event.preventDefault();
         setLinesOpen(false);
         setMoreOpen(false);
-        setDrawerOpen((v) => !v);
+        setDrawerOpen(!drawerOpen);
       } else if (event.key === ' ') {
         event.preventDefault();
-        setDrawerOpen(false);
+        if (floatingDrawer) setDrawerOpen(false);
         setLinesOpen(false);
         setMoreOpen(false);
         bumpHud();
@@ -1172,7 +1183,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [anySheetOpen, drawerOpen, linesOpen, moreOpen, searchOpen, query, stepChannel, stepLine, bumpHud]);
+  }, [anySheetOpen, drawerOpen, floatingDrawer, setDrawerOpen, linesOpen, moreOpen, searchOpen, query, stepChannel, stepLine, bumpHud]);
 
   function enterFullscreen() {
     haptic();
@@ -1206,13 +1217,13 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   }
 
   function openLinesSheet() {
-    setDrawerOpen(false);
+    if (floatingDrawer) setDrawerOpen(false);
     setMoreOpen(false);
     setLinesOpen(true);
   }
 
   function openMoreSheet() {
-    setDrawerOpen(false);
+    if (floatingDrawer) setDrawerOpen(false);
     setLinesOpen(false);
     setMoreOpen(true);
   }
@@ -1246,7 +1257,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       setLinesOpen(false);
       return;
     }
-    if (drawerOpen) {
+    if (floatingDrawer) {
       setDrawerOpen(false);
       return;
     }
@@ -1357,6 +1368,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     'live-stage' +
     (hudVisible && !anySheetOpen && !locked ? ' is-hud' : '') +
     (drawerOpen ? ' is-drawer' : '') +
+    (docked ? ' is-docked' : '') +
     (linesOpen ? ' is-lines' : '') +
     (moreOpen ? ' is-more' : '') +
     (loadingStream ? ' is-buffering' : '');
@@ -1543,7 +1555,12 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       >
         <div className="live-controls-bar">
           <div className="live-bar-group">
-            <button type="button" className="live-bar-btn is-lead" onClick={openChannelDrawer}>
+            <button
+              type="button"
+              className="live-bar-btn is-lead"
+              aria-expanded={drawerOpen}
+              onClick={() => (docked ? setDrawerOpen(false) : openChannelDrawer())}
+            >
               <Icon name="menu" size={16} />
               <span>频道</span>
             </button>
@@ -1602,7 +1619,12 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               <Icon name="refresh" size={16} />
             </button>
             {canFullscreen && (
-              <button type="button" className="live-bar-icon" aria-label="全屏" onClick={enterFullscreen}>
+              <button
+                type="button"
+                className="live-bar-icon"
+                aria-label={drawer.fullscreen ? '退出全屏' : '全屏'}
+                onClick={enterFullscreen}
+              >
                 <Icon name="fullscreen" size={18} />
               </button>
             )}
@@ -1610,7 +1632,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         </div>
       </footer>
 
-      {/* TVBox-style Translucent Floating Channel Window (stays open after tuning; tap outside to hide) */}
+      {/* Shared channel list stays mounted across docking, rotation and fullscreen. */}
       <aside
         ref={drawerRef}
         className="live-drawer"
@@ -1733,7 +1755,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           <div className="live-drawer-channels-pane">
             <div ref={drawerListRef} className="live-drawer-list" role="list">
               {filteredItems.map((item) => {
-                const current = sameChannel(video, item);
+                const current = item === selectedRow;
                 const fav = favorites.includes(item.title);
                 const count = item.forms?.filter((f) => f.id === 'live-play').length ?? 0;
                 return (
@@ -1747,6 +1769,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                         if (target) {
                           haptic();
                           switchToForm(target, { title: item.title, switchKind: 'channel' });
+                          drawer.afterTune();
                         }
                       }}
                     >
@@ -1801,7 +1824,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           </div>
         </div>
 
-        {(error || autoplayBlocked) && (
+        {!docked && (error || autoplayBlocked) && (
           <div className="live-drawer-alert" role={error ? 'alert' : 'status'}>
             {autoplayBlocked && !error ? (
               <button type="button" className="live-inline-play" onClick={startFromPrompt}>

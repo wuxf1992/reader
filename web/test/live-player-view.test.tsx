@@ -89,6 +89,8 @@ afterEach(async () => {
   await act(async () => render(null, root));
   root.remove();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 it('shows tap-to-play prompt, opens manual line sheet, sends one atomic demote request, and queries cross-group favorites', async () => {
@@ -398,7 +400,9 @@ it('never silently auto-fails over to another line once video has already starte
   expect(root.querySelector('.live-error-card')?.textContent).toContain('短暂中断');
 });
 
-it('starts playing cleanly without covering video, keeps channel window open after tuning, hides on outside tap, and always shows single line and resolution', async () => {
+it('starts closed on portrait phones, keeps the list open after tuning and hides it on outside tap', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('innerHeight', 844);
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
   vi.mocked(playSourceVideo).mockImplementation(() => () => {});
   const singleLineWs: Workspace = {
@@ -521,4 +525,73 @@ it('starts playing cleanly without covering video, keeps channel window open aft
   await act(async () => canvas.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true })));
   expect(stage.classList.contains('is-hud')).toBe(true);
   expect(HTMLMediaElement.prototype.pause).toHaveBeenCalledTimes(pauseCalls);
+});
+
+function drawerClient() {
+  return {
+    base: 'https://reader.test/reader',
+    initial: baseWorkspace.playback,
+    initialVideo: () => ({ ...baseWorkspace.playback, key: 's:CCTV1' }),
+    load: async () => baseWorkspace,
+    action: async () => baseWorkspace,
+  } as unknown as SourcePlayerClient;
+}
+
+it('docks channels alongside working controls, restores the dock after fullscreen and remembers manual collapse', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const client = drawerClient();
+  const mount = async () => {
+    await act(async () => render(<LivePlayerView client={client} />, root));
+  };
+  await mount();
+  const stage = root.querySelector('.live-stage')!;
+  const video = root.querySelector('video');
+  const click = (selector: string) => act(() => root.querySelector<HTMLElement>(selector)!.click());
+  expect(stage.classList.contains('is-docked')).toBe(true);
+  click('.live-canvas');
+  expect(stage.classList.contains('is-hud')).toBe(true);
+  click('[aria-label="直播设置"]');
+  expect(stage.classList.contains('is-docked')).toBe(true);
+  click('[aria-label="关闭设置"]');
+  const fullscreen = (element: Element | null) => {
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: element });
+    act(() => { document.dispatchEvent(new Event('fullscreenchange')); });
+  };
+  try {
+    fullscreen(stage);
+    expect(stage.classList.contains('is-drawer')).toBe(false);
+    fullscreen(null);
+    expect(stage.classList.contains('is-docked')).toBe(true);
+    click('[aria-label="关闭频道菜单"]');
+    fullscreen(stage);
+    fullscreen(null);
+    expect(stage.classList.contains('is-drawer')).toBe(false);
+    expect(root.querySelector('video')).toBe(video);
+  } finally {
+    Reflect.deleteProperty(document, 'fullscreenElement');
+  }
+  act(() => render(null, root));
+  await mount();
+  expect(root.querySelector('.is-drawer')).toBeNull();
+  click('.live-bar-btn.is-lead');
+  expect(root.querySelector('.is-docked')).toBeTruthy();
+});
+
+it('opens on phone landscape, auto-hides after tuning and preserves next visit defaults', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  vi.stubGlobal('innerWidth', 844);
+  vi.stubGlobal('innerHeight', 390);
+  const client = drawerClient();
+  await act(async () => render(<LivePlayerView client={client} />, root));
+  expect(root.querySelector('.is-drawer')).toBeTruthy();
+  expect(root.querySelector('.is-docked')).toBeNull();
+  await act(async () => root.querySelector<HTMLButtonElement>('.live-channel-btn')!.click());
+  expect(root.querySelector('.is-drawer')).toBeNull();
+  act(() => render(null, root));
+  await act(async () => render(<LivePlayerView client={client} />, root));
+  expect(root.querySelector('.is-drawer')).toBeTruthy();
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('innerHeight', 844);
+  act(() => { window.dispatchEvent(new Event('resize')); });
+  expect(root.querySelector('.is-drawer')).toBeNull();
 });

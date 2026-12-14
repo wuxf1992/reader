@@ -1221,6 +1221,30 @@
   }
 }
 
+/* Reserve a real column for the list. Keep controls aligned to the video
+   without resizing the decoding surface on every animation frame. */
+@media (min-width: 721px) and (min-height: 540px), (min-width: 1024px) {
+  .live-stage {
+    --channel-width: clamp(18rem, 29vw, 23rem);
+    --channel-edge: max(var(--space-3), var(--safe-left));
+  }
+  /* Keep the same dimensions through the exit transition. */
+  .live-stage:not(:fullscreen) .live-drawer {
+    width: var(--channel-width);
+    left: var(--channel-edge);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+.live-stage.is-docked .live-canvas,
+.live-stage.is-docked .live-hud-top,
+.live-stage.is-docked .live-hud-bottom {
+  left: calc(var(--channel-edge) + var(--channel-width) + var(--space-3));
+}
+.live-stage.is-docked .live-hud-top,
+.live-stage.is-docked .live-hud-bottom {
+  padding-left: var(--space-3);
+}
 @media (min-width: 768px) and (min-height: 540px) {
   .live-channel-btn strong {
     font-size: var(--text-body);
