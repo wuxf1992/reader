@@ -174,7 +174,8 @@ export class OfflineStore {
       this.snapshot.continueReading = this.snapshot.continueReading.filter((book) => !ids.includes(book.id));
     for (const id of ids) {
       delete this.snapshot.books[id];
-      delete this.snapshot.progress[id];
+      // Hiding a book must not discard the only copy of an unsent reading position.
+      if (!this.snapshot.dirtyProgress.includes(id)) delete this.snapshot.progress[id];
     }
     await this.persist();
   }

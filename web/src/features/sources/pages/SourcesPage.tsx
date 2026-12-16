@@ -1,3 +1,4 @@
+import { useSourceShelf } from '../hooks/useSourceShelf.ts';
 import { Select } from '../../../ui/select.tsx';
 import { describeError } from '../../../api/errors.ts';
 import { Icon } from '../../../ui/icon.tsx';
@@ -11,7 +12,7 @@ import { Button, Callout, IconTextButton } from '../../../ui/toolkit.tsx';
 import { SourcesHeader } from '../components/SourcesHeader.tsx';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ExtensionField, SourceEntry, SourcePage } from '../../../api/sources.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
@@ -108,10 +109,15 @@ export function SourcesPage() {
     queryFn: () => runtime.api.sourceDetail(selectedSourceId, detail!.ref),
     enabled: !!detail,
   });
-  const acquire = useMutation({
-    mutationFn: ({ ref, option }: { ref: string; option?: string }) =>
-      runtime.api.acquireSource(selectedSourceId, ref, option),
-    onError: (reason) => notify(reason instanceof Error ? reason.message : '加入书架失败', { kind: 'error' }),
+  const {
+    bookIdFor,
+    acquireEntry,
+    acquiring,
+    busyId: removingBookId,
+    changeShelf,
+  } = useSourceShelf(selectedSourceId, (entry, id) => {
+    notify(`《${entry.title}》已加入书架`, { kind: 'success' });
+    setAcquired({ id, ref: entry.ref, title: entry.title });
   });
   const hasChapters = !!selectedSource?.descriptor?.capabilities.includes('content.manifest');
   const grouped =
@@ -192,18 +198,6 @@ export function SourcesPage() {
       }
     }
   };
-  const acquireEntry = (entry: SourceEntry, option?: string) =>
-    acquire.mutate(option === undefined ? { ref: entry.ref } : { ref: entry.ref, option }, {
-      onSuccess: (result) => {
-        if (result.kind === 'action-required') notify(result.action?.label ?? '请先完成授权', { kind: 'error' });
-        else if (result.publicationId) {
-          void queryClient.invalidateQueries({ queryKey: ['shelf'] });
-          void queryClient.invalidateQueries({ queryKey: ['source-detail'] });
-          notify(`《${entry.title}》已加入书架`, { kind: 'success' });
-          setAcquired({ id: result.publicationId, ref: entry.ref, title: entry.title });
-        }
-      },
-    });
   const mutateSubscription = async (id: string, patch?: { enabled?: boolean; intervalMinutes?: number }) => {
     setBusy(id);
     try {
@@ -262,7 +256,6 @@ export function SourcesPage() {
   useEffect(() => {
     if (detail && detailQuery.data) setDetail({ ...detail, ...detailQuery.data });
   }, [detailQuery.data]);
-  const detailInShelf = !!detail && (acquired?.ref === detail.ref || !!detail.shelfBookId);
   // After the reset above: a linked keyword is searched once, on the source it arrived for.
   useEffect(() => {
     const query = linkedQuery.current;
@@ -271,8 +264,13 @@ export function SourcesPage() {
     setKeyword(query);
     void searchSources(false, query);
   }, [selectedSourceId]);
-  // 发现 appears once a source can be browsed; it is a place of its own, not a mode of 搜书.
-  const exploreSources = enabledSources.filter((source) => source.descriptor?.capabilities.includes('browse'));
+
+  const exploreSources = enabledSources.filter(
+    (source) =>
+      source.descriptor?.capabilities.includes('browse') ||
+      source.descriptor?.capabilities.includes('acquire.file') ||
+      source.descriptor?.capabilities.includes('acquire.chapters'),
+  );
   const tabList = [
     ['search', '搜书'],
     ...(exploreSources.length || tab === 'explore' ? [['explore', '浏览']] : []),
@@ -541,20 +539,33 @@ export function SourcesPage() {
                               <button className="button" type="button" onClick={() => setDetail(group.entry)}>
                                 详情
                               </button>
-                              {(group.entry.options?.length
-                                ? group.entry.options
-                                : [{ id: '', label: '加入书架' }]
-                              ).map((option) => (
-                                <button
-                                  className="button primary"
-                                  type="button"
-                                  key={option.id}
-                                  disabled={option.available === false || acquire.isPending}
-                                  onClick={() => acquireEntry(group.entry, option.id)}
-                                >
-                                  {option.label}
-                                </button>
-                              ))}
+                              {(() => {
+                                const shelfBookId = bookIdFor(group.entry);
+                                if (shelfBookId) {
+                                  return (
+                                    <button
+                                      className="button primary"
+                                      type="button"
+                                      onClick={() => navigate(`/book/${encodeURIComponent(shelfBookId)}`)}
+                                    >
+                                      阅读
+                                    </button>
+                                  );
+                                }
+                                return (
+                                  group.entry.options?.length ? group.entry.options : [{ id: '', label: '加入书架' }]
+                                ).map((option) => (
+                                  <button
+                                    className="button primary"
+                                    type="button"
+                                    key={option.id}
+                                    disabled={option.available === false || acquiring}
+                                    onClick={() => acquireEntry(group.entry, option.id)}
+                                  >
+                                    {option.label}
+                                  </button>
+                                ));
+                              })()}
                             </div>
                           )}
                         </article>
@@ -685,6 +696,7 @@ export function SourcesPage() {
             </p>
             {activeGroup.entries.map((entry) => {
               const option = entry.options?.[0];
+              const shelfBookId = bookIdFor(entry);
               return (
                 <article className="catalog-source-item" key={entry.ref}>
                   <div>
@@ -697,14 +709,19 @@ export function SourcesPage() {
                     <Button className="button" onClick={() => setDetail(entry)}>
                       详情
                     </Button>
-                    <Button
-                      className="button primary"
-                      disabled={option?.available === false}
-                      busy={acquire.isPending}
-                      onClick={() => acquireEntry(entry, option?.id)}
-                    >
-                      {option?.label ?? '加入书架'}
-                    </Button>
+                    {shelfBookId ? (
+                      <Button className="primary" onClick={() => navigate(`/book/${encodeURIComponent(shelfBookId)}`)}>
+                        阅读
+                      </Button>
+                    ) : (
+                      <Button
+                        className="primary"
+                        disabled={option?.available === false || acquiring}
+                        onClick={() => acquireEntry(entry, option?.id)}
+                      >
+                        {option?.label ?? '加入书架'}
+                      </Button>
+                    )}
                   </div>
                 </article>
               );
@@ -717,12 +734,19 @@ export function SourcesPage() {
           detail={detail}
           sourceId={selectedSourceId}
           sourceName={selectedSource?.name}
-          inShelf={detailInShelf ? true : detail.shelfBookId === null ? false : undefined}
+          publicationId={bookIdFor(detail)}
+          removing={removingBookId !== null}
+          onRead={(id) => navigate('/book/' + encodeURIComponent(id))}
+          onGoToShelf={() => navigate('/shelf')}
+          onRemoveFromShelf={async (entry, id) => {
+            if (await changeShelf(id, 'remove', entry))
+              setAcquired((previous) => (previous?.id === id ? null : previous));
+          }}
           canPreview={hasChapters && !detailQuery.isFetching}
           onChapterCount={updateChapterCount}
           pending={detailQuery.isPending}
           error={detailQuery.error}
-          acquiring={acquire.isPending}
+          acquiring={acquiring}
           onAcquire={acquireEntry}
           onClose={() => setDetail(null)}
         />

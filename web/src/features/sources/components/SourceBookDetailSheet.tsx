@@ -1,24 +1,29 @@
-import type { SourceEntry } from '../../../api/sources.ts';
-import { FloatingNotice } from '../../../ui/floating-notice.tsx';
-import { Sheet } from '../../../ui/sheet.tsx';
-import { Button, Callout } from '../../../ui/toolkit.tsx';
 import { SourceBookDetails } from './SourceBookDetails.tsx';
+import type { SourceEntry } from '../../../api/sources.ts';
+import { Sheet } from '../../../ui/sheet.tsx';
+import { SHELF_ACTION_LABELS } from '../../../ui/shelf-membership.ts';
+import { Button, Callout } from '../../../ui/toolkit.tsx';
+import { FloatingNotice } from '../../../ui/floating-notice.tsx';
 
 /**
- * A source result's detail, shared by the source hub, explore view, and a single source's catalog:
- * they show the same entry and offer the same 加入书架 choices.
+ * A source result's detail, shared by the source hub and a single source's catalog:
+ * they show the same entry and offer the same 加入书架 / 阅读 / 从书架拿掉 choices.
  */
 export function SourceBookDetailSheet({
   detail,
   sourceId,
   sourceName,
-  inShelf,
   canPreview,
   onChapterCount,
   pending,
   error,
   acquiring,
+  publicationId,
+  removing = false,
   onAcquire,
+  onRead,
+  onRemoveFromShelf,
+  onGoToShelf,
   onClose,
   onEdit,
   onChangeCover,
@@ -26,50 +31,84 @@ export function SourceBookDetailSheet({
   detail: SourceEntry;
   sourceId: string;
   sourceName: string | undefined;
-  inShelf: boolean | undefined;
   canPreview: boolean;
   onChapterCount: (ref: string, count: number) => void;
   pending: boolean;
   error: Error | null;
   acquiring: boolean;
+  /** When set, this entry is already on the caller's shelf under this book id. */
+  publicationId?: string | undefined;
+  removing?: boolean;
   onAcquire(entry: SourceEntry, option?: string): void;
+  onRead?(bookId: string): void;
+  onRemoveFromShelf?(entry: SourceEntry, bookId: string): void;
+  onGoToShelf?(): void;
   onClose(): void;
   /** 书库's own books only: their metadata and cover are the server's to change. */
   onEdit?(): void;
   onChangeCover?(): void;
 }) {
   const options = detail.options ?? [];
-  const added = Boolean(inShelf);
+  const shelfBookId = publicationId;
   return (
-    <Sheet onClose={onClose} title={detail.title || '书籍详情'}>
+    <Sheet
+      title={detail.title || '书籍详情'}
+      onClose={onClose}
+      footer={
+        shelfBookId ? (
+          <>
+            {onRemoveFromShelf && (
+              <Button
+                className="danger"
+                disabled={removing || acquiring}
+                onClick={() => onRemoveFromShelf(detail, shelfBookId)}
+              >
+                {removing ? '处理中…' : SHELF_ACTION_LABELS.remove}
+              </Button>
+            )}
+            {onGoToShelf && (
+              <Button disabled={removing} onClick={onGoToShelf}>
+                前往书架
+              </Button>
+            )}
+            {onRead && (
+              <Button className="primary" disabled={removing} onClick={() => onRead(shelfBookId)}>
+                阅读
+              </Button>
+            )}
+          </>
+        ) : options.length ? (
+          options.map((option) => (
+            <Button
+              key={option.id}
+              className="primary"
+              disabled={option.available === false || acquiring}
+              onClick={() => onAcquire(detail, option.id)}
+            >
+              {option.label}
+            </Button>
+          ))
+        ) : (
+          <Button className="primary" disabled={acquiring} onClick={() => onAcquire(detail)}>
+            加入书架
+          </Button>
+        )
+      }
+    >
+      {pending && <FloatingNotice message="正在读取书籍详情…" busy />}
+      {error && <Callout tone="error">{error.message}</Callout>}
       <div className="sheet-form">
-        {pending && <FloatingNotice message="正在读取书籍详情…" busy />}
-        {error && <Callout tone="error">{error.message}</Callout>}
         <SourceBookDetails
           key={sourceId + ':' + detail.ref}
           entry={detail}
           sourceId={sourceId}
           sourceName={sourceName}
-          inShelf={inShelf}
+          inShelf={
+            shelfBookId ? true : detail.shelfBookId !== undefined || detail.metadata?.shelfState ? false : undefined
+          }
           canPreview={canPreview}
           onChapterCount={onChapterCount}
         />
-        {options.length ? (
-          options.map((option) => (
-            <Button
-              key={option.id}
-              disabled={added || option.available === false}
-              busy={acquiring}
-              onClick={() => onAcquire(detail, option.id)}
-            >
-              {added ? '已加入书架' : option.label}
-            </Button>
-          ))
-        ) : (
-          <Button disabled={added} busy={acquiring} onClick={() => onAcquire(detail)}>
-            {added ? '已加入书架' : '加入书架'}
-          </Button>
-        )}
         {(onEdit || onChangeCover) && (
           <div className="book-detail-manage">
             {onEdit && <Button onClick={onEdit}>编辑信息</Button>}

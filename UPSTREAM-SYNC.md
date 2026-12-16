@@ -41,6 +41,35 @@ git merge-tree --write-tree custom "$reader_target"
 
 发布继续记录源码标签、实际构建摘要和插件版本。紧急回移分支只保存发布点，后续功能仍进 custom；完成完整验证后将线上与 custom 的发布点收敛，避免同时维护两个开发版本。个人 origin 备份未接入时持续保留已验证的本地 bundle，并明确它仍是本机备份。
 
+## 每次合并前评估定制模块（2026-12-16 起）
+
+目标是让同一条业务规则只改一次。先找上游实现和现有共享模块，再决定保留、抽离或退场。上游改了某个页面时，先逐项比较行为，不把整个页面复制到 custom 目录，也不靠 Git 自动偏向某一侧来消除冲突。
+
+### 预审和验收
+
+1. 上面的两份文件清单取交集，连同 `git merge-tree` 的冲突清单一起保存。对交集中的生产代码查调用方、数据归属、写入点和测试。能自动合并的路由、类型、样式和缓存逻辑也要审阅。
+2. 对每个重复改动点记录「上游已覆盖什么、个人版还差什么、由谁持有状态、验证入口、退场条件」。同一业务规则出现在多个调用方，或上游反复修改同一段代码且定制有独立边界时，优先提取到就近的函数、Hook 或组件。页面负责布局、路由和交互，服务负责权限和事务，模块只接管那条定制规则。
+3. 保留上游能独立演进的主体。单次调用、逻辑很短且依赖所在生命周期的改动可原地保留。不要为减少行数拆事务、另建状态仓库或复制上游整段逻辑。把新测例放在对应模块或现有场景测试中，既验证调用方，也验证跨入口实际结果。
+4. 在整合分支用 `git diff --stat "$reader_target" HEAD -- <相关路径>` 看仍改动了哪些上游文件，并与 `git diff --stat "$reader_base" custom -- <相关路径>` 对照。提交前可用 `git diff --cached "$reader_target" -- <相关路径>`。记录仍需人工适配的部分。行数、文件数只用于定位，下一次同步再实测冲突变化。
+5. 上游等价后先让现有回归跑在上游路径上，确认兼容性后删除旧模块、调用点和过期字段。保留跨入口测试，写清已删除的重复实现和仍保留的例外。对旧 PWA 仍依赖的字段，先验证新旧客户端交叉使用。
+
+### 当前维护入口与退场条件
+
+| 规则 | 模块与接入边界 | 下次验证及退场条件 |
+| --- | --- | --- |
+| 新章节数字角标 | `server/src/services/custom-shelf-badges.ts` 集中章节归属联表和未读数量表达式。书架、单本、批量续读及按来源已获取列表由 `shelf.ts` 复用。可见性和分页留在服务中。 | 用不同的旧累计数和待阅 ID 数验证四条查询，检查跨账号、读完、换源及隐藏后重新加入。上游也按当前用户的待阅 ID 计数且兼容旧列后退场。见 `chapter-publications-api.test.ts`、`sources-api.test.ts`。 |
+| 来源书架操作 | `web/src/features/sources/hooks/useSourceShelf.ts` 供搜书、单源目录、浏览和首页跨源搜索共用。后端 `SourceHost.enrichEntries` 按账号查验，旧详情字段 `shelfBookId` 由核验后的 `metadata.publicationId` 派生。首页保留按条目的并行反馈，各页自行决定跳转。 | 验证空目录、同名不同来源、并行加入、切源、账号切换、拒绝跨账号删除与移出后重新加入。上游覆盖并发、离线与账号隔离后改用其共享入口。见 `source-explore`、`source-search`、`source-search-bridge`、`sources-flow` 测试。 |
+| 缓存失效 | `web/src/api/custom-navigation.ts` 只补书库浏览、筛选和订阅的失效条件。通用入架、移出和删除由上游 `api/query.ts` 负责。书籍阅读状态需要精确匹配 ID，仍在原分支处理。React 查询刷新由 `invalidateSourceShelf` 处理，不能另建一份书架缓存。 | 对照 `web/test/api-query.test.ts` 检查各排序、分页、续读、订阅、详情和无关书籍的请求次数。上游每覆盖一条就删去对应补充规则。 |
+| 详情和目录 | 共用上游详情操作区，`SourceBookDetails.tsx` 负责本地封面、简介和按需目录，`ui/source-results.ts` 负责分组、排序及章节数。保留 `SourceExplore` 的浏览层级与翻页逻辑。 | 在手机及桌面检查目录缓存、封面延迟、返回时保留父弹层和阅读入口。上游等价后先移除重复展示逻辑。见 `web/tools/ui-review/source-discovery.mjs`。 |
+
+### 来源数据的三类操作
+
+- 从书架拿掉只隐藏书，不走删除副本接口。清理本机列表和续读摘要仍要保留未同步的进度。用 `offline-reading-cache.test.ts` 验证重开后的待同步队列。
+- 清理设备下载只影响本机缓存，沿用原下载管理入口。
+- 永久删除来源副本必须明确提示最后一份副本涉及的进度、笔记、书签和追更记录，单独确认。有本机待同步进度或笔记时先阻止操作。验证其他账号仍引用的文件、本地书库原件和仍在架的条目都保留。所有删除用例仅使用隔离数据。
+
+下次优先检查 `SourceExplore.tsx` 的翻页和 `SourcesPage.tsx` 的搜索会话是否又与上游重复。只有出现重复实现或可单测的独立状态时再拆。此次保留上游的已获取列表、权限核对和删除事务，避免把上游新增功能整体搬走。阅读器、TV 继续沿用文末列出的已有模块和回归约定。
+
 ## 必须保留或验证的定制
 
 | 定制 | 维护入口与验证重点 |
@@ -126,6 +155,8 @@ node web/tools/ui-review/manual-background-download.mjs
 node web/tools/pwa/smoke.mjs
 node web/tools/pwa/startup.mjs
 node web/tools/ui-review/react-app.mjs
+node web/tools/ui-review/source-discovery.mjs
+npm run ui:sources --prefix web
 ```
 
 检查手机/桌面截图、页面错误和横向溢出；覆盖 Chromium/WebKit、小说和 EPUB、翻页取消、封面缓存、离线重开、账号切换、进度及 PWA 更新。涉及安全区/旋转时另做对应检查。浏览器模拟结果须注明；iPhone 真机与完整 Android APK 未测时不可写“全部平台通过”。
@@ -661,7 +692,7 @@ React 全流程浏览器回归已通过，40 张手机 / 桌面截图，无页�
 
 每次合并 `upstream/main` 后，必须核对以下三项后端核心定制契约未被主线覆盖：
 
-1. **远程视频设备直连（`server/src/api/media.ts`）**：外部/远程视频强制走设备直连，不回退服务端流代理；旧 TV 转流入口持续返回 `410`。
+1. **远程视频设备直连（`server/src/http/routes/media.ts`、`server/src/media/playback.ts`、`server/src/http/routes/source-playback.ts`）**：外部/远程视频强制走设备直连，不回退服务端流代理；旧 TV 转流入口持续返回 `410`。
 2. **共享全文索引与 AI 伴读原文隔离（`server/src/services/ai-companion.ts`、`server/src/services/library-fts.ts`）**：共享缓存只基于原始正文（`raw:` 键隔离，绝不混入个人 `ReadingOverrideService` 纠错），且保留 `text_version = 1` 校验。
 3. **新章节角标数据库列与向后兼容（`server/src/db/schema.ts`）**：保留 `chapter_subscriptions.pending_chapter_ids` 及平滑迁移，旧 `new_chapters` 累计列维持兼容。
 

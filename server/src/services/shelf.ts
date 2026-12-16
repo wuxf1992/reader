@@ -1,3 +1,4 @@
+import { chapterBadgeColumn, chapterBadgeJoins } from './custom-shelf-badges.ts';
 import { createHash } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import { applyOverrides, type BaseMetadata } from './merge.ts';
@@ -316,7 +317,7 @@ export class ShelfService {
     const orderColumn = sortColumn;
     const join = library
       ? 'LEFT JOIN user_books ub ON ub.book_id = b.id AND ub.user_id = ?'
-      : 'JOIN user_books ub ON ub.book_id = b.id LEFT JOIN reading_progress rp ON rp.user_id = ub.user_id AND rp.book_id = b.id LEFT JOIN chapter_publications cp ON cp.book_id=b.id AND cp.user_id=ub.user_id LEFT JOIN chapter_subscriptions cs ON cs.book_id=cp.book_id';
+      : `JOIN user_books ub ON ub.book_id = b.id LEFT JOIN reading_progress rp ON rp.user_id = ub.user_id AND rp.book_id = b.id ${chapterBadgeJoins('ub.user_id')}`;
     const joinParams: Array<string | number> = library ? [userId] : [];
     /*
      * `hidden` is selected only in library scope: on the shelf every row is
@@ -325,7 +326,7 @@ export class ShelfService {
      */
     const shelfColumn = library
       ? ', ub.hidden AS shelf_hidden'
-      : `, (${READING_STATE}) AS reading_state, COALESCE(json_array_length(cs.pending_chapter_ids),0) AS new_chapters`;
+      : `, (${READING_STATE}) AS reading_state, ${chapterBadgeColumn}`;
 
     const totalRow = this.db.get<{ n: number }>(
       `SELECT COUNT(*) AS n FROM books b ${join} WHERE ${whereSql}`,
@@ -350,26 +351,94 @@ export class ShelfService {
     return { items: rows.map((row) => this.toDto(row)), total: totalRow?.n ?? 0, page, pageSize };
   }
 
+  /**
+   * Books this account has acquired from one external source (downloaded files or
+   * chapter snapshots), whether currently on the shelf or hidden from it.
+   */
+  listSourceAcquired(
+    userId: string,
+    sourceId: string,
+    options: { page?: number; pageSize?: number } = {},
+  ): {
+    items: Array<{ book: BookDto; kind: 'file' | 'chapters'; canDeleteFile: boolean }>;
+    total: number;
+    page: number;
+    pageSize: number;
+  } {
+    const page = Math.max(1, options.page ?? 1);
+    const pageSize = Math.min(200, Math.max(1, options.pageSize ?? 50));
+    const whereSql = `b.id IN (
+        SELECT DISTINCT book_id FROM source_acquisitions WHERE source_id = ? AND user_id = ?
+        UNION
+        SELECT book_id FROM chapter_publications WHERE source_id = ? AND user_id = ?
+      )
+      AND (
+        EXISTS (SELECT 1 FROM chapter_publications c WHERE c.book_id = b.id AND c.user_id = ?)
+        OR EXISTS (SELECT 1 FROM acquired_files af WHERE af.book_id = b.id)
+        OR EXISTS (SELECT 1 FROM book_files bf WHERE bf.book_id = b.id AND bf.missing = 0)
+      )`;
+    const whereParams = [sourceId, userId, sourceId, userId, userId];
+    const totalRow = this.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM books b WHERE ${whereSql}`, ...whereParams);
+    const rows = this.db.all<BookRow & { acquired_kind: 'file' | 'chapters'; can_delete_file: number }>(
+      `SELECT ${BOOK_COLUMNS.split(',')
+        .map((c) => `b.${c.trim()}`)
+        .join(', ')},
+        ub.added_at,
+        ub.hidden AS shelf_hidden, ${chapterBadgeColumn},
+        CASE
+          WHEN EXISTS (SELECT 1 FROM chapter_publications c WHERE c.book_id = b.id AND c.user_id = ?) THEN 'chapters'
+          ELSE 'file'
+        END AS acquired_kind,
+        CASE
+          WHEN EXISTS (SELECT 1 FROM chapter_publications c WHERE c.book_id = b.id AND c.user_id = ?)
+            OR EXISTS (SELECT 1 FROM acquired_files af WHERE af.book_id = b.id) THEN 1
+          ELSE 0
+        END AS can_delete_file
+       FROM books b
+       LEFT JOIN user_books ub ON ub.book_id = b.id AND ub.user_id = ?
+       ${chapterBadgeJoins('ub.user_id')}
+       WHERE ${whereSql}
+       ORDER BY COALESCE(ub.added_at, b.updated_at) DESC, b.title ASC, b.id ASC
+       LIMIT ? OFFSET ?`,
+      userId,
+      userId,
+      userId,
+      ...whereParams,
+      pageSize,
+      (page - 1) * pageSize,
+    );
+    return {
+      items: rows.map((row) => ({
+        book: this.toDto(row),
+        kind: row.acquired_kind,
+        canDeleteFile: row.can_delete_file === 1,
+      })),
+      total: totalRow?.n ?? 0,
+      page,
+      pageSize,
+    };
+  }
+
   get(userId: string, bookId: string, includeLibrary = false): BookDto {
     const row = this.db.get<BookRow>(
       `SELECT ${BOOK_COLUMNS.split(',')
         .map((c) => `b.${c.trim()}`)
-        .join(', ')}, COALESCE(json_array_length(cs.pending_chapter_ids),0) AS new_chapters
-       FROM books b LEFT JOIN chapter_publications cp ON cp.book_id=b.id AND cp.user_id=?
-       LEFT JOIN chapter_subscriptions cs ON cs.book_id=cp.book_id WHERE b.id=?`,
+        .join(', ')}, ${chapterBadgeColumn}
+       FROM books b ${chapterBadgeJoins('?')} WHERE b.id=?`,
       userId,
       bookId,
     );
     if (!row) throw notFound('book not found');
-    const visible = this.db.get<{ n: number }>(
-      `SELECT (EXISTS (SELECT 1 FROM user_books WHERE user_id = ? AND book_id = ? AND hidden = 0)
-            OR (? AND EXISTS (SELECT 1 FROM book_files WHERE book_id = ? AND missing = 0))) AS n`,
+    const visible = this.db.get<{ on_shelf: number; in_library: number }>(
+      `SELECT EXISTS (SELECT 1 FROM user_books WHERE user_id = ? AND book_id = ? AND hidden = 0) AS on_shelf,
+              (? AND EXISTS (SELECT 1 FROM book_files WHERE book_id = ? AND missing = 0)) AS in_library`,
       userId,
       bookId,
       Number(includeLibrary && row.format !== 'chapters'),
       bookId,
     );
-    if (!visible?.n) throw notFound('book not found');
+    if (!visible?.on_shelf && !visible?.in_library) throw notFound('book not found');
+    if (includeLibrary) row.shelf_hidden = visible.on_shelf ? 0 : 1;
     return this.toDto(row);
   }
 
@@ -425,10 +494,9 @@ export class ShelfService {
     const rows = this.db.all<BookRow>(
       `SELECT ${BOOK_COLUMNS.split(',')
         .map((c) => `b.${c.trim()}`)
-        .join(', ')}, ub.added_at, COALESCE(json_array_length(cs.pending_chapter_ids),0) AS new_chapters
+        .join(', ')}, ub.added_at, ${chapterBadgeColumn}
        FROM books b JOIN user_books ub ON ub.book_id = b.id
-       LEFT JOIN chapter_publications cp ON cp.book_id=b.id AND cp.user_id=ub.user_id
-       LEFT JOIN chapter_subscriptions cs ON cs.book_id=cp.book_id
+       ${chapterBadgeJoins('ub.user_id')}
        WHERE ub.user_id = ? AND ub.hidden = 0 AND b.id IN (${unique.map(() => '?').join(',')})`,
       userId,
       ...unique,

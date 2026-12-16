@@ -36,3 +36,24 @@ it('persists an authoritative empty response and keeps old cache formats readabl
   await reopened.load();
   expect(reopened.current.continueReading).toEqual([]);
 });
+
+it('removes the offline continuation but retains unsent progress after reopening', async () => {
+  const kv = new MemoryKv();
+  const store = new OfflineStore(kv);
+  await store.setScope('reader');
+  await store.cacheContinueReading([book]);
+  const progress = {
+    bookId: book.id,
+    locator: 'chapter:12',
+    percentage: 0.5,
+    chapterTitle: '12',
+    device: 'phone',
+    updatedAt: 21,
+  };
+  await store.setProgress(progress);
+  await store.removeBooks([book.id]);
+  const reopened = new OfflineStore(kv);
+  await reopened.setScope('reader');
+  expect(reopened.current.continueReading).toEqual([]);
+  expect(reopened.outbox().progress).toEqual([progress]);
+});

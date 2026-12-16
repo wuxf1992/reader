@@ -1,19 +1,26 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { invalidateSourceShelf, useSourceShelf } from '../hooks/useSourceShelf.ts';
+import { safeHttpUrl, sourceCoverUrl } from '../source-search-bridge.ts';
+import { withChapterCount } from '../../../ui/source-results.ts';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import type { SourceEntry, SourceInstance, SourcePage } from '../../../api/sources.ts';
+import { describeError } from '../../../api/errors.ts';
+import type { SourceAcquiredItem, SourceEntry, SourceInstance, SourcePage } from '../../../api/sources.ts';
 import type { LibraryScanResult } from '../../../api/types.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useAuthStore } from '../../../shared/stores/auth.store.ts';
 import { useSettingsStore } from '../../../shared/stores/settings.store.ts';
+import { ActionMenu, type MenuItems } from '../../../ui/action-menu.tsx';
+import { ConfirmSheet } from '../../../ui/sheet.tsx';
 import { LazyCover } from '../../../ui/lazy-cover.tsx';
 import { notify } from '../../../ui/notifications.ts';
+import { Pager } from '../../../ui/pager.tsx';
 import { SearchableSelect } from '../../../ui/searchable-select.tsx';
+import { SHELF_ACTION_LABELS } from '../../../ui/shelf-membership.ts';
 import { Button, Callout, Icon } from '../../../ui/toolkit.tsx';
 import { SourceBookDetailSheet } from './SourceBookDetailSheet.tsx';
 import { BookMetadataSheet } from '../../../ui/book-metadata-sheet.tsx';
 import { ChangeCoverSheet, type CoverBook } from '../../../ui/change-cover-sheet.tsx';
-import { safeHttpUrl, sourceCoverUrl } from '../source-search-bridge.ts';
 
 /** What a scan found, in the words of ui.md §4: what changed, or that nothing did. */
 export function describeScan(result: LibraryScanResult): string {
@@ -48,11 +55,23 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
   // and a reload stays where it was.
   const [params, setParams] = useSearchParams();
   const sourceId = params.get('source') ?? '';
+  const requestedView = params.get('view');
   const setSourceId = (id: string) =>
     setParams(
       (previous) => {
         const next = new URLSearchParams(previous);
         next.set('source', id);
+        next.delete('view');
+        return next;
+      },
+      { replace: true },
+    );
+  const setExploreView = (nextView: 'remote' | 'acquired') =>
+    setParams(
+      (previous) => {
+        const next = new URLSearchParams(previous);
+        if (nextView === 'remote') next.delete('view');
+        else next.set('view', 'acquired');
         return next;
       },
       { replace: true },
@@ -67,6 +86,10 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
   const layout = useSettingsStore((state) => state.settings.exploreLayout);
   // The local library is the one source a reader can add files to from here.
   const local = selected?.pluginId === 'reader.local';
+  const canBrowse = !selected?.descriptor || selected.descriptor.capabilities.includes('browse');
+  const hasAcquiredApi = typeof runtime.api.sourceAcquired === 'function';
+  const view: 'remote' | 'acquired' =
+    local || !hasAcquiredApi ? 'remote' : !canBrowse || requestedView === 'acquired' ? 'acquired' : 'remote';
   const admin = useAuthStore((state) => state.verifiedUser?.role === 'admin');
   const uploadAccess = useQuery({
     queryKey: ['library-upload', runtime.api.baseUrl],
@@ -81,10 +104,20 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('');
   const [detail, setDetail] = useState<SourceEntry | null>(null);
-  const [acquired, setAcquired] = useState<Record<string, string>>({});
+  const { bookIdFor, acquireEntry, acquiring, busyId: shelfBusyId, changeShelf } = useSourceShelf(selectedId);
+  const updateChapterCount = useCallback((ref: string, count: number) => {
+    setPage((previous) => withChapterCount(previous, ref, count));
+  }, []);
+  const [acquiredPage, setAcquiredPage] = useState(1);
+  const [deleteTarget, setDeleteTarget] = useState<SourceAcquiredItem | null>(null);
   const epoch = useRef(0);
+  const acquiredQuery = useQuery({
+    queryKey: ['source-acquired', runtime.api.baseUrl, selectedId, acquiredPage],
+    queryFn: ({ signal }) => runtime.api.sourceAcquired(selectedId, { page: acquiredPage, pageSize: 50 }, { signal }),
+    enabled: !!selectedId && !local && hasAcquiredApi,
+  });
   const open = async (crumbs: Crumb[], ref?: string) => {
-    if (!selectedId) return;
+    if (!selectedId || !canBrowse) return;
     const run = ++epoch.current;
     setBusy(true);
     setError('');
@@ -156,8 +189,7 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
     }
   };
   const changed = () => {
-    for (const key of ['shelf', 'search', 'library-files', 'source-detail'])
-      void queryClient.invalidateQueries({ queryKey: [key] });
+    invalidateSourceShelf(queryClient);
     void open(trail.slice(0, -1), current?.ref);
   };
   const loadMore = async () => {
@@ -200,12 +232,13 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
     setDetail(null);
     setEditing(null);
     setCovering(null);
-    setAcquired({});
-    if (selectedId) void open([]);
+    setDeleteTarget(null);
+    setAcquiredPage(1);
+    if (selectedId && canBrowse) void open([]);
     return () => {
       ++epoch.current;
     };
-  }, [selectedId]);
+  }, [selectedId, canBrowse]);
   const detailQuery = useQuery({
     queryKey: ['source-detail', runtime.api.baseUrl, selectedId, detail?.ref],
     queryFn: () => runtime.api.sourceDetail(selectedId, detail!.ref),
@@ -214,35 +247,31 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
   useEffect(() => {
     if (detail && detailQuery.data) setDetail({ ...detail, ...detailQuery.data });
   }, [detailQuery.data]);
-  const acquire = useMutation({
-    mutationFn: ({ ref, option }: { ref: string; option?: string }) =>
-      runtime.api.acquireSource(selectedId, ref, option),
-    onError: (reason) => notify(reason instanceof Error ? reason.message : '加入书架失败', { kind: 'error' }),
-  });
-  const acquireEntry = (entry: SourceEntry, option?: string) =>
-    acquire.mutate(option === undefined ? { ref: entry.ref } : { ref: entry.ref, option }, {
-      onSuccess: (result) => {
-        if (result.kind === 'action-required') notify(result.action?.label ?? '请先完成授权', { kind: 'error' });
-        else if (result.publicationId) {
-          setAcquired((previous) => ({ ...previous, [entry.ref]: result.publicationId! }));
-          notify(`已加入书架：《${entry.title}》`, { kind: 'success' });
-          void queryClient.invalidateQueries({ queryKey: ['shelf'] });
-        }
-      },
-    });
+  const toggleAcquiredShelf = async (item: SourceAcquiredItem, action: 'add' | 'remove' | 'delete') => {
+    const run = epoch.current;
+    if (!(await changeShelf(item.book.id, action)) || run !== epoch.current) return;
+    if (action === 'delete' && acquiredPage > 1 && acquiredQuery.data?.items.length === 1)
+      setAcquiredPage((p) => p - 1);
+    if (canBrowse && page) void open(trail.slice(0, -1), current?.ref);
+  };
   if (!sources.length)
     return (
       <section className="sources-card">
-        <p className="muted">暂无可浏览的来源。添加并启用支持分类浏览的来源后，可在这里选择分类和榜单。</p>
+        <p className="muted">还没有支持发现的书源。添加并启用带发现规则的书源库后，就能在这里按分类浏览。</p>
       </section>
     );
   const links = page?.navigation ?? [],
     shown = links.filter((link) => link.title.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const canUpload = local && uploadAccess.data?.allowed === true && uploadAccess.data.writable;
+  const acquiredItems = acquiredQuery.data?.items ?? [];
+  const acquiredTotal = acquiredQuery.data?.total ?? 0;
+  const acquiredPages = acquiredQuery.data
+    ? Math.max(1, Math.ceil(acquiredQuery.data.total / acquiredQuery.data.pageSize))
+    : 1;
   // What a book offers: read it if it is (or has just become) a shelf book, else add it.
   const action = (entry: SourceEntry, quiet = false) => {
     const option = entry.options?.[0],
-      bookId = acquired[entry.ref] ?? entry.metadata?.publicationId;
+      bookId = bookIdFor(entry);
     return bookId ? (
       <Button className={quiet ? '' : 'primary'} onClick={() => navigate(`/book/${encodeURIComponent(bookId)}`)}>
         阅读
@@ -250,16 +279,43 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
     ) : (
       <Button
         className={quiet ? '' : 'primary'}
-        disabled={option?.available === false || acquire.isPending}
+        disabled={option?.available === false || acquiring}
         onClick={() => acquireEntry(entry, option?.id)}
       >
         {option?.label ?? '加入书架'}
       </Button>
     );
   };
+  const acquiredMenu = (item: SourceAcquiredItem): MenuItems => {
+    const onShelf = item.book.shelfState === 'on';
+    const busyItem = shelfBusyId === item.book.id;
+    return [
+      onShelf
+        ? {
+            label: SHELF_ACTION_LABELS.remove,
+            disabled: busyItem,
+            onSelect: () => void toggleAcquiredShelf(item, 'remove'),
+          }
+        : {
+            label: SHELF_ACTION_LABELS.add,
+            disabled: busyItem,
+            onSelect: () => void toggleAcquiredShelf(item, 'add'),
+          },
+      onShelf && {
+        label: '前往书架',
+        onSelect: () => navigate('/shelf'),
+      },
+      item.canDeleteFile && {
+        label: '永久删除来源副本',
+        danger: true,
+        disabled: busyItem,
+        onSelect: () => setDeleteTarget(item),
+      },
+    ];
+  };
   return (
     <>
-      <section className="sources-card explore" aria-busy={busy}>
+      <section className="sources-card explore" aria-busy={view === 'remote' ? busy : acquiredQuery.isPending}>
         {/* One bar: which source, what the local library adds, and how the books are laid out. */}
         <div className="explore-tools">
           <SearchableSelect
@@ -336,118 +392,284 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
             ))}
           </div>
         </div>
-        <nav className="explore-trail" aria-label="当前位置">
-          {trail.map((crumb, index) =>
-            index === trail.length - 1 ? (
-              <strong key={index} aria-current="page">
-                {crumb.title}
-              </strong>
-            ) : (
-              <span key={index}>
-                <button type="button" disabled={busy} onClick={() => void open(trail.slice(0, index), crumb.ref)}>
-                  {crumb.title}
+        {!local && hasAcquiredApi && (
+          <div className="explore-view-bar">
+            <div className="segmented explore-view-switch" role="group" aria-label="来源视图">
+              {canBrowse && (
+                <button type="button" aria-pressed={view === 'remote'} onClick={() => setExploreView('remote')}>
+                  远端目录
                 </button>
-                <Icon name="chevron-right" size={14} />
-              </span>
-            ),
-          )}
-          {!trail.length && <strong>浏览</strong>}
-        </nav>
-        {error && (
-          <Callout tone="error" onDismiss={() => setError('')}>
-            {error}
-          </Callout>
-        )}
-        {busy && !page && (
-          <p className="muted" role="status">
-            正在加载…
-          </p>
-        )}
-        {links.length > 16 && (
-          <input
-            className="explore-filter"
-            type="search"
-            aria-label="筛选"
-            placeholder={`在 ${links.length} 项中筛选`}
-            value={filter}
-            onChange={(event) => setFilter(event.currentTarget.value)}
-          />
-        )}
-        {links.length > 0 && (
-          <div className="explore-links">
-            {shown.map((link) => (
-              <button
-                type="button"
-                className="explore-link"
-                key={link.ref}
-                disabled={busy}
-                onClick={() => void open(trail, link.ref)}
-              >
-                {link.title}
+              )}
+              <button type="button" aria-pressed={view === 'acquired'} onClick={() => setExploreView('acquired')}>
+                {acquiredTotal > 0 ? `已获取 (${acquiredTotal})` : '已获取'}
               </button>
-            ))}
-            {!shown.length && <p className="muted">没有匹配的项</p>}
+            </div>
           </div>
         )}
-        {page &&
-          page.items.length > 0 &&
-          (layout === 'grid' ? (
-            <div className="explore-grid">
-              {page.items.map((entry) => (
-                <article className="explore-card" key={entry.ref}>
+        {view === 'remote' ? (
+          <>
+            <nav className="explore-trail" aria-label="当前位置">
+              {trail.map((crumb, index) =>
+                index === trail.length - 1 ? (
+                  <strong key={index} aria-current="page">
+                    {crumb.title}
+                  </strong>
+                ) : (
+                  <span key={index}>
+                    <button type="button" disabled={busy} onClick={() => void open(trail.slice(0, index), crumb.ref)}>
+                      {crumb.title}
+                    </button>
+                    <Icon name="chevron-right" size={14} />
+                  </span>
+                ),
+              )}
+              {!trail.length && <strong>浏览</strong>}
+            </nav>
+            {error && (
+              <Callout tone="error" onDismiss={() => setError('')}>
+                {error}
+              </Callout>
+            )}
+            {busy && !page && (
+              <p className="muted" role="status">
+                正在加载…
+              </p>
+            )}
+            {links.length > 16 && (
+              <input
+                className="explore-filter"
+                type="search"
+                aria-label="筛选"
+                placeholder={`在 ${links.length} 项中筛选`}
+                value={filter}
+                onChange={(event) => setFilter(event.currentTarget.value)}
+              />
+            )}
+            {links.length > 0 && (
+              <div className="explore-links">
+                {shown.map((link) => (
                   <button
                     type="button"
-                    className="explore-card-open"
-                    aria-label={`${entry.title} 详情`}
-                    onClick={() => setDetail(entry)}
+                    className="explore-link"
+                    key={link.ref}
+                    disabled={busy}
+                    onClick={() => void open(trail, link.ref)}
                   >
-                    <LazyCover url={sourceCoverUrl(selectedId, entry)} title={entry.title} />
-                    <strong>{entry.title}</strong>
-                    <small>{entry.authors?.join(' / ') || '作者未知'}</small>
+                    {link.title}
                   </button>
-                  {action(entry, true)}
-                </article>
+                ))}
+                {!shown.length && <p className="muted">没有匹配的项</p>}
+              </div>
+            )}
+            {page &&
+              page.items.length > 0 &&
+              (layout === 'grid' ? (
+                <div className="explore-grid">
+                  {page.items.map((entry) => (
+                    <article className="explore-card" key={entry.ref}>
+                      <button
+                        type="button"
+                        className="explore-card-open"
+                        aria-label={`${entry.title} 详情`}
+                        onClick={() => setDetail(entry)}
+                      >
+                        <LazyCover url={sourceCoverUrl(selectedId, entry)} title={entry.title} />
+                        <strong>{entry.title}</strong>
+                        <small>{entry.authors?.join(' / ') || '作者未知'}</small>
+                      </button>
+                      {action(entry, true)}
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="explore-books">
+                  {page.items.map((entry) => (
+                    <article className="explore-book" key={entry.ref}>
+                      <LazyCover url={sourceCoverUrl(selectedId, entry)} title={entry.title} />
+                      <div className="explore-book-text">
+                        <strong>{entry.title}</strong>
+                        <small>
+                          {entry.authors?.join(' / ') || '作者未知'}
+                          {entry.latestChapter ? ` · ${entry.latestChapter}` : ''}
+                        </small>
+                        {entry.description && <p>{entry.description}</p>}
+                      </div>
+                      <div className="explore-book-actions">
+                        <Button onClick={() => setDetail(entry)}>详情</Button>
+                        {action(entry)}
+                      </div>
+                    </article>
+                  ))}
+                </div>
               ))}
-            </div>
-          ) : (
-            <div className="explore-books">
-              {page.items.map((entry) => (
-                <article className="explore-book" key={entry.ref}>
-                  <LazyCover url={sourceCoverUrl(selectedId, entry)} title={entry.title} />
-                  <div className="explore-book-text">
-                    <strong>{entry.title}</strong>
-                    <small>
-                      {entry.authors?.join(' / ') || '作者未知'}
-                      {entry.latestChapter ? ` · ${entry.latestChapter}` : ''}
-                    </small>
-                    {entry.description && <p>{entry.description}</p>}
+            {page && !busy && !links.length && !page.items.length && (
+              <div className="catalog-empty">
+                <strong>
+                  {local ? '这个文件夹里还没有书' : acquiredTotal > 0 ? '远端目录当前为空' : '这里还没有内容'}
+                </strong>
+                <p>
+                  {local
+                    ? canUpload
+                      ? '用上方的“上传书籍”添加，或把文件放进书库目录后等待扫描。'
+                      : '把文件放进书库目录后，扫描完成就会出现在这里。'
+                    : acquiredTotal > 0
+                      ? `你已从该来源获取了 ${acquiredTotal} 本书，可在“已获取”视图中阅读或管理。`
+                      : '远端目录暂无可浏览条目，可切换到“搜书”按书名检索，或换一个分类试试。'}
+                </p>
+                {!local && (
+                  <div className="catalog-empty-actions">
+                    {acquiredTotal > 0 && hasAcquiredApi && (
+                      <Button className="primary" onClick={() => setExploreView('acquired')}>
+                        查看已获取 ({acquiredTotal})
+                      </Button>
+                    )}
+                    {selected?.descriptor?.capabilities.includes('search') && (
+                      <Link className="button" to={`/sources?source=${encodeURIComponent(selectedId)}`}>
+                        去搜书
+                      </Link>
+                    )}
                   </div>
-                  <div className="explore-book-actions">
-                    <Button onClick={() => setDetail(entry)}>详情</Button>
-                    {action(entry)}
-                  </div>
-                </article>
+                )}
+              </div>
+            )}
+            {page?.nextCursor && (
+              <div className="catalog-pagination">
+                <button className="button" type="button" disabled={more || busy} onClick={() => void loadMore()}>
+                  {more ? '正在加载…' : '加载更多'}
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            {acquiredQuery.error && (
+              <Callout
+                tone="error"
+                title="加载已获取书籍失败"
+                action={{ label: '重试', onClick: () => void acquiredQuery.refetch() }}
+              >
+                {describeError(acquiredQuery.error)}
+              </Callout>
+            )}
+            {acquiredQuery.isPending && (
+              <p className="muted" role="status">
+                正在加载已获取书籍…
+              </p>
+            )}
+            {!acquiredQuery.isPending && !acquiredQuery.error && acquiredItems.length === 0 && (
+              <div className="catalog-empty">
+                <strong>还没有从这个来源获取书籍</strong>
+                <p>从“搜书”或“远端目录”加入书架后，这里会集中展示该来源已获取的书籍，便于阅读、下架或清理文件。</p>
+                <div className="catalog-empty-actions">
+                  {selected?.descriptor?.capabilities.includes('search') && (
+                    <Link className="button primary" to={`/sources?source=${encodeURIComponent(selectedId)}`}>
+                      去搜书
+                    </Link>
+                  )}
+                  {canBrowse && <Button onClick={() => setExploreView('remote')}>浏览远端目录</Button>}
+                </div>
+              </div>
+            )}
+            {acquiredItems.length > 0 &&
+              (layout === 'grid' ? (
+                <div className="explore-grid">
+                  {acquiredItems.map((item) => {
+                    const onShelf = item.book.shelfState === 'on';
+                    return (
+                      <article className="explore-card explore-acquired-card" key={item.book.id}>
+                        <button
+                          type="button"
+                          className="explore-card-open"
+                          onClick={() =>
+                            onShelf
+                              ? navigate(`/book/${encodeURIComponent(item.book.id)}`)
+                              : void toggleAcquiredShelf(item, 'add')
+                          }
+                        >
+                          <LazyCover url={item.book.coverUrl} title={item.book.title} />
+                          <strong>{item.book.title}</strong>
+                          <small>
+                            {item.book.author || '作者未知'} · {onShelf ? '在书架' : '已移出书架'}
+                          </small>
+                        </button>
+                        <div className="explore-acquired-card-actions">
+                          {onShelf ? (
+                            <Button onClick={() => navigate(`/book/${encodeURIComponent(item.book.id)}`)}>阅读</Button>
+                          ) : (
+                            <Button
+                              className="primary"
+                              disabled={shelfBusyId === item.book.id}
+                              onClick={() => void toggleAcquiredShelf(item, 'add')}
+                            >
+                              {SHELF_ACTION_LABELS.add}
+                            </Button>
+                          )}
+                          <ActionMenu
+                            label={`${item.book.title} 管理`}
+                            title={`《${item.book.title}》`}
+                            items={acquiredMenu(item)}
+                          />
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="explore-books">
+                  {acquiredItems.map((item) => {
+                    const onShelf = item.book.shelfState === 'on';
+                    return (
+                      <article className="explore-book" key={item.book.id}>
+                        <LazyCover url={item.book.coverUrl} title={item.book.title} />
+                        <div className="explore-book-text">
+                          <strong>{item.book.title}</strong>
+                          <small>
+                            {item.book.author || '作者未知'} ·{' '}
+                            {item.kind === 'chapters' ? '连载' : item.book.format.toUpperCase()} ·{' '}
+                            <span className={onShelf ? 'explore-shelf-tag is-on' : 'explore-shelf-tag'}>
+                              {onShelf ? '在书架' : '已移出书架'}
+                            </span>
+                          </small>
+                          {item.book.description && <p>{item.book.description}</p>}
+                        </div>
+                        <div className="explore-book-actions">
+                          {onShelf ? (
+                            <Button
+                              className="primary"
+                              onClick={() => navigate(`/book/${encodeURIComponent(item.book.id)}`)}
+                            >
+                              阅读
+                            </Button>
+                          ) : (
+                            <Button
+                              className="primary"
+                              disabled={shelfBusyId === item.book.id}
+                              onClick={() => void toggleAcquiredShelf(item, 'add')}
+                            >
+                              {SHELF_ACTION_LABELS.add}
+                            </Button>
+                          )}
+                          <ActionMenu
+                            label={`${item.book.title} 管理`}
+                            title={`《${item.book.title}》`}
+                            items={acquiredMenu(item)}
+                          />
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
               ))}
-            </div>
-          ))}
-        {page && !busy && !links.length && !page.items.length && (
-          <div className="catalog-empty">
-            <strong>{local ? '这个文件夹里还没有书' : '这里还没有内容'}</strong>
-            <p>
-              {local
-                ? canUpload
-                  ? '用上方的“上传书籍”添加，或把文件放进书库目录后等待扫描。'
-                  : '把文件放进书库目录后，扫描完成就会出现在这里。'
-                : '换一个分类或书源试试。'}
-            </p>
-          </div>
-        )}
-        {page?.nextCursor && (
-          <div className="catalog-pagination">
-            <button className="button" type="button" disabled={more || busy} onClick={() => void loadMore()}>
-              {more ? '正在加载…' : '加载更多'}
-            </button>
-          </div>
+            {acquiredPages > 1 && (
+              <Pager
+                className="shelf-pager"
+                page={acquiredPage}
+                pageCount={acquiredPages}
+                busy={acquiredQuery.isFetching}
+                onGo={(nextPage) => setAcquiredPage(nextPage)}
+              />
+            )}
+          </>
         )}
       </section>
       {detail && (
@@ -455,19 +677,17 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
           detail={detail}
           sourceId={selectedId}
           sourceName={selected?.name}
-          inShelf={!!(acquired[detail.ref] || detail.shelfBookId || detail.metadata?.publicationId)}
           canPreview={!!selected?.descriptor?.capabilities.includes('acquire.chapters') && !detailQuery.isFetching}
-          onChapterCount={(ref, count) =>
-            setDetail((previous) =>
-              previous?.ref === ref
-                ? { ...previous, metadata: { ...previous.metadata, chapterCount: count } }
-                : previous,
-            )
-          }
+          onChapterCount={updateChapterCount}
           pending={detailQuery.isPending}
           error={detailQuery.error}
-          acquiring={acquire.isPending}
+          acquiring={acquiring}
+          publicationId={bookIdFor(detail)}
+          removing={shelfBusyId !== null && shelfBusyId === bookIdFor(detail)}
           onAcquire={acquireEntry}
+          onRead={(bookId) => navigate(`/book/${encodeURIComponent(bookId)}`)}
+          onRemoveFromShelf={(entry, bookId) => void changeShelf(bookId, 'remove', entry)}
+          onGoToShelf={() => navigate('/shelf')}
           onClose={() => setDetail(null)}
           {...(local && admin
             ? {
@@ -475,9 +695,25 @@ export function SourceExplore({ sources }: { sources: SourceInstance[] }) {
                   setEditing(detail.ref);
                   setDetail(null);
                 },
-                onChangeCover: () => void changeCover(detail.ref),
+                onChangeCover: () => {
+                  void changeCover(detail.ref);
+                },
               }
             : {})}
+        />
+      )}
+      {deleteTarget && (
+        <ConfirmSheet
+          title="永久删除来源副本？"
+          text={`将移除《${deleteTarget.book.title}》在此来源的获取记录。删除最后一份副本会永久删除阅读进度、笔记、书签和追更记录。其他账号仍在使用的文件和本地书库原文件会保留。仅想隐藏时，请选择“${SHELF_ACTION_LABELS.remove}”。`}
+          confirmText="永久删除"
+          danger
+          onCancel={() => setDeleteTarget(null)}
+          onConfirm={() => {
+            const target = deleteTarget;
+            setDeleteTarget(null);
+            void toggleAcquiredShelf(target, 'delete');
+          }}
         />
       )}
       {editing && <BookMetadataSheet bookId={editing} onClose={() => setEditing(null)} onSaved={changed} />}

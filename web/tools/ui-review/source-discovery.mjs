@@ -148,8 +148,10 @@ try {
         const group = page.getByRole('dialog', { name: '书源列表', exact: true });
         await group.getByRole('button', { name: '详情', exact: true }).click();
         const detail = page.getByRole('dialog', { name: entry.title, exact: true });
-        await detail.getByRole('button', { name: '已加入书架', exact: true }).waitFor();
-        assert.equal(await detail.getByRole('button', { name: '已加入书架', exact: true }).isDisabled(), true);
+        await detail.getByText('已加入书架', { exact: true }).waitFor();
+        assert.equal(await detail.getByRole('button', { name: '加入书架', exact: true }).count(), 0);
+        for (const name of ['阅读', '从书架拿掉', '前往书架'])
+          assert.equal(await detail.getByRole('button', { name, exact: true }).isEnabled(), true);
         await page.waitForFunction(
           () => document.querySelector('.source-book-detail-cover img')?.naturalWidth > 0,
           undefined,

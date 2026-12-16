@@ -519,7 +519,7 @@ describe('cross-homepage source search UI', () => {
     )!;
     await act(async () => addButton.click());
 
-    await vi.waitFor(() => expect(runtime.api.acquireSource).toHaveBeenCalledWith('novel-1', 'novel-ref-1'));
+    await vi.waitFor(() => expect(runtime.api.acquireSource).toHaveBeenCalledWith('novel-1', 'novel-ref-1', undefined));
     await vi.waitFor(() => expect(root.querySelector('a[href="/book/book-acquired-1"]')?.textContent).toBe('开始阅读'));
   });
 

@@ -36,6 +36,7 @@ import type {
   SourcePlugin,
   SourceEntry,
   SourcePage,
+  SourceAcquiredPage,
   SourceAcquisition,
   ChapterSubscription,
   SourceChapter,
@@ -590,6 +591,23 @@ export class ReaderApi {
       entryRef,
       ...(optionId ? { optionId } : {}),
     });
+  }
+  async sourceAcquired(
+    id: string,
+    query: { page?: number; pageSize?: number } = {},
+    options: RequestOptions = {},
+  ): Promise<SourceAcquiredPage> {
+    const params = new URLSearchParams();
+    if (query.page !== undefined) params.set('page', String(query.page));
+    if (query.pageSize !== undefined) params.set('pageSize', String(query.pageSize));
+    const suffix = params.size > 0 ? `?${params.toString()}` : '';
+    return this.get(`/api/v1/sources/${encodeURIComponent(id)}/acquired${suffix}`, options);
+  }
+  async deleteSourceAcquired(
+    id: string,
+    bookId: string,
+  ): Promise<{ ok: true; deletedFile: boolean; retainedOnShelf?: boolean }> {
+    return this.call(`/api/v1/sources/${encodeURIComponent(id)}/acquired/${encodeURIComponent(bookId)}`, 'DELETE');
   }
   async subscriptions(): Promise<ChapterSubscription[]> {
     return (await this.get<{ subscriptions: ChapterSubscription[] }>('/api/v1/subscriptions')).subscriptions;
@@ -1319,8 +1337,7 @@ export class ReaderApi {
         // Availability-bearing media resources are shared while in flight but
         // always revalidated, so an explicit refresh reaches the server.
         ...(options.fresh ||
-        (/^\/api\/v1\/books\?/.test(path) &&
-          new URLSearchParams(path.split('?')[1]).get('sort') === 'updated') ||
+        (/^\/api\/v1\/books\?/.test(path) && new URLSearchParams(path.split('?')[1]).get('sort') === 'updated') ||
         isLiveNavigationQuery(path)
           ? { staleTime: 0 }
           : {}),

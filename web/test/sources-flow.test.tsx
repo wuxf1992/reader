@@ -415,7 +415,9 @@ it('shows source details, expands the full description and reflects an existing 
   expect(detail.textContent).toContain('第八章 新的故事');
   expect(detail.textContent).toContain('作者');
   expect(detail.textContent).toContain('已加入书架');
-  expect(button(detail, '已加入书架').disabled).toBe(true);
+  expect(button(detail, '阅读').disabled).toBe(false);
+  expect(button(detail, '从书架拿掉').disabled).toBe(false);
+  expect([...detail.querySelectorAll('button')].some((b) => b.textContent === '加入书架')).toBe(false);
   expect(detail.textContent).not.toContain('完整简介结尾');
   await act(async () => button(detail, '展开完整简介').click());
   expect(detail.textContent).toContain('完整简介结尾');

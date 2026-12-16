@@ -13,6 +13,7 @@ import { SourceRegistry } from '../sources/registry.ts';
 import { createLocalProvider } from '../sources/local.ts';
 import { createOpdsProvider } from '../sources/opds.ts';
 import type {
+  CatalogEntry,
   SourceContext,
   SourceInstance,
   SourceProvider,
@@ -272,7 +273,7 @@ export class SourceHost {
     request: { ref?: string; cursor?: string; limit?: number },
     signal?: AbortSignal,
   ) {
-    return this.call(
+    const page = await this.call(
       userId,
       id,
       (provider, ctx) =>
@@ -281,6 +282,7 @@ export class SourceHost {
           : Promise.reject(badRequest('source does not support browse', 'SOURCE_UNSUPPORTED')),
       signal,
     );
+    return { ...page, items: this.enrichEntries(userId, id, page.items) };
   }
 
   isTvSource(id: string): boolean {
@@ -307,7 +309,7 @@ export class SourceHost {
     );
   }
   async search(userId: string, id: string, request: SearchRequest, signal?: AbortSignal) {
-    return this.call(
+    const page = await this.call(
       userId,
       id,
       (provider, ctx) =>
@@ -316,6 +318,7 @@ export class SourceHost {
           : Promise.reject(badRequest('source does not support search', 'SOURCE_UNSUPPORTED')),
       signal,
     );
+    return { ...page, items: this.enrichEntries(userId, id, page.items) };
   }
   async cancelSearch(userId: string, id: string, sessionId: string) {
     // Cancellation must still get through when normal request slots are occupied.
@@ -422,33 +425,194 @@ export class SourceHost {
     );
   }
   async detail(userId: string, id: string, ref: string, signal?: AbortSignal) {
-    return this.call(
-      userId,
-      id,
-      async (provider, ctx) => {
-        const entry = await provider.detail(ctx, ref);
-        const acquired = this.db.get<{ book_id: string }>(
-          `SELECT a.book_id FROM source_acquisitions a
-        JOIN user_books u ON u.book_id = a.book_id AND u.user_id = a.user_id AND u.hidden = 0
-        WHERE a.user_id = ? AND a.source_id = ? AND a.entry_ref = ? LIMIT 1`,
+    const entry = await this.call(userId, id, (provider, ctx) => provider.detail(ctx, ref), signal);
+    const detail = this.enrichEntries(userId, id, [entry])[0]!;
+    // Older PWA clients still read shelfBookId. Derive it from the same host-verified result.
+    const publicationId = detail.metadata?.publicationId;
+    const shelfBookId = typeof publicationId === 'string' ? publicationId : null;
+    const cachedCover = shelfBookId && !detail.coverUrl ? this.shelf().get(userId, shelfBookId).coverUrl : null;
+    return { ...detail, shelfBookId, ...(cachedCover ? { coverUrl: cachedCover } : {}) };
+  }
+
+  /**
+   * Lists books acquired by this account from an external source (both on-shelf and
+   * removed-from-shelf), so 发现 → external source can manage them even when the remote
+   * catalog home page is empty.
+   */
+  listAcquired(userId: string, sourceId: string, options: { page?: number; pageSize?: number } = {}) {
+    const row = this.instance(sourceId);
+    if (row.plugin_id === 'reader.local') {
+      return {
+        items: [],
+        total: 0,
+        page: Math.max(1, options.page ?? 1),
+        pageSize: Math.min(200, Math.max(1, options.pageSize ?? 50)),
+      };
+    }
+    return this.shelf().listSourceAcquired(userId, sourceId, options);
+  }
+
+  /**
+   * Deletes an account's acquired copy from an external source (distinct from hiding
+   * it from the shelf). Shared files referenced by another account or the local library
+   * stay on disk while this account's acquisition record is removed.
+   */
+  async removeAcquired(
+    userId: string,
+    sourceId: string,
+    bookId: string,
+  ): Promise<{ ok: true; deletedFile: boolean; retainedOnShelf: boolean }> {
+    const row = this.instance(sourceId);
+    if (row.plugin_id === 'reader.local') {
+      throw badRequest('local library books are managed in the file manager', 'SOURCE_UNSUPPORTED');
+    }
+    const owned =
+      this.db.get(
+        'SELECT 1 FROM source_acquisitions WHERE source_id = ? AND user_id = ? AND book_id = ? LIMIT 1',
+        sourceId,
+        userId,
+        bookId,
+      ) ||
+      this.db.get(
+        'SELECT 1 FROM chapter_publications WHERE source_id = ? AND user_id = ? AND book_id = ? LIMIT 1',
+        sourceId,
+        userId,
+        bookId,
+      );
+    if (!owned) throw notFound('acquired book not found', 'BOOK_NOT_FOUND');
+
+    let fileToRemove: string | null = null;
+    const coversToRemove: string[] = [];
+    let deletedChapter = false;
+    let retainedOnShelf = false;
+
+    this.db.transaction(() => {
+      this.db.run(
+        'DELETE FROM source_acquisitions WHERE source_id = ? AND user_id = ? AND book_id = ?',
+        sourceId,
+        userId,
+        bookId,
+      );
+      const chapter = this.db.get(
+        'SELECT 1 FROM chapter_publications WHERE source_id = ? AND user_id = ? AND book_id = ? LIMIT 1',
+        sourceId,
+        userId,
+        bookId,
+      );
+      if (chapter) {
+        deletedChapter = true;
+        this.db.run(
+          'DELETE FROM chapter_publications WHERE source_id = ? AND user_id = ? AND book_id = ?',
+          sourceId,
           userId,
-          id,
-          ref,
+          bookId,
         );
-        const isLocal = ctx.instance.pluginId === 'reader.local' && ctx.instance.sourceType === 'local';
-        const local = isLocal
-          ? this.db.get<{ book_id: string }>(
-              'SELECT book_id FROM user_books WHERE user_id = ? AND book_id = ? AND hidden = 0',
-              userId,
-              ref,
-            )
-          : undefined;
-        const shelfBookId = acquired?.book_id ?? local?.book_id ?? null;
-        const cachedCover = !isLocal && shelfBookId ? this.shelf().get(userId, shelfBookId).coverUrl : null;
-        return { ...entry, shelfBookId, ...(cachedCover ? { coverUrl: cachedCover } : {}) };
-      },
-      signal,
-    );
+      }
+      const stillAccessible =
+        this.db.get('SELECT 1 FROM source_acquisitions WHERE user_id = ? AND book_id = ? LIMIT 1', userId, bookId) ||
+        this.db.get('SELECT 1 FROM chapter_publications WHERE user_id = ? AND book_id = ? LIMIT 1', userId, bookId) ||
+        this.db.get('SELECT 1 FROM book_files WHERE book_id = ? AND missing = 0 LIMIT 1', bookId);
+      if (!stillAccessible) {
+        this.db.run('DELETE FROM user_books WHERE user_id = ? AND book_id = ?', userId, bookId);
+      }
+      if (stillAccessible) {
+        retainedOnShelf = !!this.db.get(
+          'SELECT 1 FROM user_books WHERE user_id = ? AND book_id = ? AND hidden = 0',
+          userId,
+          bookId,
+        );
+      }
+      const anyAcquisitionLeft = this.db.get('SELECT 1 FROM source_acquisitions WHERE book_id = ? LIMIT 1', bookId);
+      if (!anyAcquisitionLeft) {
+        const file = this.db.get<{ rel_path: string }>('SELECT rel_path FROM acquired_files WHERE book_id = ?', bookId);
+        if (file) {
+          fileToRemove = file.rel_path;
+          this.db.run('DELETE FROM acquired_files WHERE book_id = ?', bookId);
+        }
+      }
+      const anyBackingLeft =
+        this.db.get('SELECT 1 FROM book_files WHERE book_id = ? LIMIT 1', bookId) ||
+        this.db.get('SELECT 1 FROM acquired_files WHERE book_id = ? LIMIT 1', bookId) ||
+        this.db.get('SELECT 1 FROM chapter_publications WHERE book_id = ? LIMIT 1', bookId);
+      if (!anyBackingLeft) {
+        const bookCover = this.db.get<{ cover_path: string | null }>(
+          'SELECT cover_path FROM books WHERE id = ?',
+          bookId,
+        )?.cover_path;
+        if (bookCover) coversToRemove.push(bookCover);
+        const manualCover = this.db.get<{ value: string }>(
+          "SELECT value FROM metadata_overrides WHERE book_id = ? AND field = 'cover'",
+          bookId,
+        )?.value;
+        if (manualCover && manualCover !== bookCover) coversToRemove.push(manualCover);
+        this.db.run('DELETE FROM books WHERE id = ?', bookId);
+      }
+    });
+
+    if (fileToRemove) {
+      await rm(resolveInside(this.config.dataDir, fileToRemove), { force: true }).catch(() => undefined);
+    }
+    for (const cover of coversToRemove) {
+      await rm(resolveInside(this.config.dataDir, cover), { force: true }).catch(() => undefined);
+    }
+    return { ok: true, deletedFile: Boolean(fileToRemove || deletedChapter), retainedOnShelf };
+  }
+
+  /**
+   * Attaches host-verified shelf ownership (`metadata.publicationId` and `shelfState`)
+   * onto entries returned by external providers, stripping any spoofed host ids.
+   */
+  private enrichEntries(userId: string, sourceId: string, entries: readonly CatalogEntry[]): CatalogEntry[] {
+    if (!entries.length) return [...entries];
+    const row = this.db.get<{ plugin_id: string }>('SELECT plugin_id FROM source_instances WHERE id = ?', sourceId);
+    if (row?.plugin_id === 'reader.local') return [...entries];
+    const refs = [...new Set(entries.map((entry) => entry.ref))];
+    const rows: Array<{ entry_ref: string; option_id: string; book_id: string; hidden: number }> = [];
+    for (let offset = 0; offset < refs.length; offset += 400) {
+      const slice = refs.slice(offset, offset + 400);
+      rows.push(
+        ...this.db.all<{ entry_ref: string; option_id: string; book_id: string; hidden: number }>(
+          `SELECT a.entry_ref, a.option_id, a.book_id, COALESCE(ub.hidden, 1) AS hidden
+           FROM source_acquisitions a
+           LEFT JOIN user_books ub ON ub.user_id = a.user_id AND ub.book_id = a.book_id
+           WHERE a.source_id = ? AND a.user_id = ? AND a.entry_ref IN (${slice.map(() => '?').join(',')})
+             AND (
+               EXISTS (SELECT 1 FROM chapter_publications c WHERE c.book_id = a.book_id AND c.user_id = a.user_id)
+               OR EXISTS (SELECT 1 FROM acquired_files f WHERE f.book_id = a.book_id)
+               OR EXISTS (SELECT 1 FROM book_files bf WHERE bf.book_id = a.book_id AND bf.missing = 0)
+             )`,
+          sourceId,
+          userId,
+          ...slice,
+        ),
+      );
+    }
+    const onShelf = new Map<string, string>();
+    const acquired = new Set<string>();
+    for (const match of rows) {
+      acquired.add(match.entry_ref);
+      if (match.hidden === 0 && (!onShelf.has(match.entry_ref) || match.option_id === '')) {
+        onShelf.set(match.entry_ref, match.book_id);
+      }
+    }
+    return entries.map((provided) => {
+      // The legacy top-level id is host-owned too. Never trust a provider's value.
+      const { shelfBookId: _legacy, ...entry } = provided as CatalogEntry & { shelfBookId?: unknown };
+      const rest: Record<string, unknown> = entry.metadata ? { ...entry.metadata } : {};
+      delete rest.publicationId;
+      delete rest.shelfState;
+      const publicationId = onShelf.get(entry.ref);
+      if (publicationId) {
+        return { ...entry, metadata: { ...rest, publicationId, shelfState: 'on' } };
+      }
+      if (acquired.has(entry.ref)) {
+        return { ...entry, metadata: { ...rest, shelfState: 'off' } };
+      }
+      if (entry.metadata && ('publicationId' in entry.metadata || 'shelfState' in entry.metadata)) {
+        return Object.keys(rest).length ? { ...entry, metadata: rest } : { ...entry, metadata: undefined };
+      }
+      return entry;
+    });
   }
 
   async acquire(userId: string, id: string, entryRef: string, optionId?: string, signal?: AbortSignal) {

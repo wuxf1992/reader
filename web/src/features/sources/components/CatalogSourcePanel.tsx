@@ -1,11 +1,11 @@
+import { useSourceShelf } from '../hooks/useSourceShelf.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useMutation, useMutationState, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { describeError } from '../../../api/errors.ts';
 import type { SourcePage } from '../../../api/sources.ts';
 import { newId } from '../../../core/id.ts';
 import { LazyCover } from '../../../ui/lazy-cover.tsx';
-import { notify } from '../../../ui/notifications.ts';
 import { groupSourceResults, mergePages, sourceChapterLabel } from '../../../ui/source-results.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { Icon } from '../../../ui/icon.tsx';
@@ -32,7 +32,7 @@ export function CatalogSourcePanel({
   returnState: { returnTo: string };
 }) {
   const runtime = useRuntime();
-  const queryClient = useQueryClient();
+  const { acquiringRefs, bookIdFor, acquireEntry } = useSourceShelf(item.source.id);
   const hasFilters = Boolean(item.source.descriptor?.capabilities.includes('search.filters'));
   const canLoadFilters = hasFilters && typeof runtime.api.sourceFilters === 'function';
   const filtersQuery = useQuery({
@@ -56,7 +56,6 @@ export function CatalogSourcePanel({
   const [status, setStatus] = useState<'idle' | 'searching' | 'stopped' | 'complete' | 'error'>('idle');
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(false);
-  const [acquiredMap, setAcquiredMap] = useState<Record<string, string>>({});
   const runRef = useRef<AbortController | null>(null);
   const lastSearchedRef = useRef('');
 
@@ -112,29 +111,6 @@ export function CatalogSourcePanel({
       runRef.current = null;
     };
   }, [request, pool, filtersReady, runSearch]);
-
-  type AcquisitionRequest = { ref: string; title: string };
-  const acquisitionKey = ['source-bridge-acquire', runtime.api.baseUrl, item.source.id];
-  const acquiringRefs = useMutationState({
-    filters: { mutationKey: acquisitionKey, exact: true, status: 'pending' },
-    select: (mutation) => (mutation.state.variables as AcquisitionRequest).ref,
-  });
-  const acquire = useMutation({
-    mutationKey: acquisitionKey,
-    mutationFn: ({ ref }: AcquisitionRequest) => runtime.api.acquireSource(item.source.id, ref),
-    onSuccess: (result, { ref, title }) => {
-      if (result.kind === 'action-required') {
-        notify(result.action?.label ?? '请先完成授权', { kind: 'error' });
-      } else if (result.publicationId) {
-        const publicationId = result.publicationId;
-        setAcquiredMap((previous) => ({ ...previous, [ref]: publicationId }));
-        void queryClient.invalidateQueries({ queryKey: ['shelf'] });
-        void queryClient.invalidateQueries({ queryKey: ['search', 'books'] });
-        notify(`《${title}》已加入书架`, { kind: 'success' });
-      }
-    },
-    onError: (reason) => notify(describeError(reason), { kind: 'error' }),
-  });
 
   const groups = useMemo(() => groupSourceResults(page?.items ?? [], true), [page?.items]);
   const visibleGroups = expanded ? groups : groups.slice(0, COMPACT_LIMIT);
@@ -214,7 +190,7 @@ export function CatalogSourcePanel({
           {visibleGroups.map((group) => {
             const entry = group.entry;
             const acquiring = acquiringRefs.includes(entry.ref);
-            const shelfId = acquiredMap[entry.ref] ?? entry.shelfBookId ?? entry.metadata?.publicationId;
+            const shelfId = bookIdFor(entry);
             const chapterLabel = sourceChapterLabel(entry);
             const metaParts = [
               entry.authors?.join(' / ') || (item.channel === 'comic' ? '' : '作者未知'),
@@ -243,7 +219,7 @@ export function CatalogSourcePanel({
                     className="source-bridge-action"
                     disabled={acquiring}
                     aria-busy={acquiring}
-                    onClick={() => acquire.mutate({ ref: entry.ref, title: entry.title })}
+                    onClick={() => acquireEntry(entry)}
                   >
                     {acquiring ? '加入中…' : '加入书架'}
                   </button>
