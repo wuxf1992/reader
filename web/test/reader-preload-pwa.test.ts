@@ -563,4 +563,112 @@ describe('zero-lag chapter preloading and PWA instant restore', () => {
     screenAny.onPosition({ ...screenAny.view.position(), sectionId: 'chapter:b' });
     expect(paintSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('shows chapter loading status during uncached cross-chapter turn and drops duplicate taps', async () => {
+    const env = await setup(undefined, undefined, { mode: 'paged' });
+    const win = makeContent(['a', 'b', 'c']);
+    let releaseB!: () => void;
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('resource%3Ar1%3Ab') || req.url.includes('resource:r1:b')) {
+        return new Promise((resolve) => {
+          releaseB = () => resolve({ status: 200, headers: {}, bytes: new TextEncoder().encode('第二章正文') });
+        });
+      }
+      if (req.url.includes('/assets?'))
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      chrome: { statusState: string; statusText: string };
+      view: { position(): { sectionId: string } };
+      turnPage(direction: 'next' | 'previous'): Promise<void>;
+    };
+
+    const first = screenAny.turnPage('next');
+    await vi.waitFor(() => expect(releaseB).toBeDefined());
+    expect(screenAny.chrome.statusState).toBe('loading');
+    expect(screenAny.chrome.statusText).toBe('正在加载：章节 b');
+
+    // Duplicate same-direction taps while loading must not pile up and overshoot into chapter c.
+    const dup1 = screenAny.turnPage('next');
+    const dup2 = screenAny.turnPage('next');
+
+    releaseB();
+    await Promise.all([first, dup1, dup2]);
+    expect(screenAny.view.position().sectionId).toBe('chapter:b');
+    expect(screenAny.chrome.statusState).toBe('idle');
+    expect(env.transport.countMatching((req) => req.url.includes('/assets?'))).toBe(2);
+  });
+
+  it('shows loading status and navigating lock on uncached same-window goToSection', async () => {
+    const env = await setup();
+    const win = makeContent(['a', 'b']);
+    let releaseB!: () => void;
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('resource%3Ar1%3Ab') || req.url.includes('resource:r1:b')) {
+        return new Promise((resolve) => {
+          releaseB = () => resolve({ status: 200, headers: {}, bytes: new TextEncoder().encode('第二章正文') });
+        });
+      }
+      if (req.url.includes('/assets?'))
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      chrome: { statusState: string; statusText: string; navigating: boolean };
+      view: { position(): { sectionId: string } };
+      goToSection(spine: number): Promise<void>;
+    };
+
+    const jump = screenAny.goToSection(1);
+    await vi.waitFor(() => expect(releaseB).toBeDefined());
+    expect(screenAny.chrome.navigating).toBe(true);
+    expect(screenAny.chrome.statusState).toBe('loading');
+    expect(screenAny.chrome.statusText).toBe('正在加载：章节 b');
+
+    releaseB();
+    await jump;
+    expect(screenAny.chrome.navigating).toBe(false);
+    expect(screenAny.chrome.statusState).toBe('idle');
+    expect(screenAny.view.position().sectionId).toBe('chapter:b');
+  });
+
+  it('resets loading guard on failed cross-chapter fetch so a retry turn succeeds', async () => {
+    const env = await setup(undefined, undefined, { mode: 'paged' });
+    const win = makeContent(['a', 'b']);
+    let attempts = 0;
+    env.transport.respondWith((req) => {
+      if (req.url.endsWith('/manifest')) return { status: 200, headers: {}, json: makeManifest(novel, win) };
+      if (req.url.includes('resource%3Ar1%3Ab') || req.url.includes('resource:r1:b')) {
+        attempts += 1;
+        if (attempts === 1)
+          return { status: 502, headers: {}, json: { error: { code: 'UPSTREAM', message: '源站超时' } } };
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第二章重试成功') };
+      }
+      if (req.url.includes('/assets?'))
+        return { status: 200, headers: {}, bytes: new TextEncoder().encode('第一章正文') };
+      return { status: 200, headers: {}, json: { progress: null } };
+    });
+
+    await env.screen.open(novel);
+    const screenAny = env.screen as unknown as {
+      chrome: { statusState: string };
+      view: { position(): { sectionId: string } };
+      turnPage(direction: 'next' | 'previous'): Promise<void>;
+    };
+
+    await screenAny.turnPage('next');
+    expect(screenAny.view.position().sectionId).toBe('chapter:a');
+    expect(screenAny.chrome.statusState).toBe('error');
+
+    await screenAny.turnPage('next');
+    expect(screenAny.view.position().sectionId).toBe('chapter:b');
+    expect(screenAny.chrome.statusState).toBe('idle');
+  });
 });

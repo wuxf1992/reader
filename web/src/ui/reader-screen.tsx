@@ -278,6 +278,9 @@ export class ReaderScreen {
   private pageTurnEpoch = 0;
   private pageTurnSeq = 0;
   private turningPage = false;
+  private turningDirection: 'next' | 'previous' | null = null;
+  private sectionLoading = false;
+  private sectionLoadingStatus = false;
   private paintedNotesKey = '';
   private readonly noticeId = Symbol('reader-status');
   private disposed = false;
@@ -2426,6 +2429,9 @@ export class ReaderScreen {
     this.stopPrefetch();
     this.warmer.stop();
     this.prefetchChapter = null;
+    this.sectionLoading = false;
+    this.sectionLoadingStatus = false;
+    this.turningDirection = null;
     const epoch = ++this.viewEpoch;
     this.clearGlossary();
     this.detachGestures?.();
@@ -2503,6 +2509,21 @@ export class ReaderScreen {
         return true;
       },
       onNoteLink: (link) => epoch === this.viewEpoch && this.previewNote(link.ref, link.fragment),
+      onSectionLoading: (section) => {
+        if (epoch !== this.viewEpoch || this.disposed) return;
+        this.sectionLoading = section !== null;
+        if (section) {
+          if (this.positionReady && (this.chrome.statusState !== 'loading' || this.sectionLoadingStatus)) {
+            this.sectionLoadingStatus = true;
+            this.setStatus('loading', section.label ? `正在加载：${section.label}` : '正在加载章节…');
+          }
+          return;
+        }
+        if (this.sectionLoadingStatus) {
+          this.sectionLoadingStatus = false;
+          if (this.chrome.statusState === 'loading') this.hideStatus();
+        }
+      },
       onChapterChange: (index, section) => {
         if (epoch !== this.viewEpoch) return;
         this.annotation = null;
@@ -2576,7 +2597,7 @@ export class ReaderScreen {
         if (!this.followingDrag && Math.hypot(deltaX, deltaY) <= 12) return;
         if (this.chromeVisible) this.setChromeVisible(false);
         const view = this.view;
-        if (!view || this.navigating || this.chrome.switching || this.chrome.refreshing) return;
+        if (!view || this.navigating || this.sectionLoading || this.chrome.switching || this.chrome.refreshing) return;
         if (!this.followingDrag) {
           if (Math.abs(deltaX) <= Math.abs(deltaY) || !view.beginDrag()) return;
           this.followingDrag = true;
@@ -2718,7 +2739,13 @@ export class ReaderScreen {
 
   private turnPage(direction: 'next' | 'previous', dragged = false, velocityX = 0): Promise<void> {
     const view = this.view;
-    if (!view || this.chrome.refreshing || this.navigating || this.chrome.switching) {
+    if (
+      !view ||
+      this.chrome.refreshing ||
+      this.navigating ||
+      this.chrome.switching ||
+      (this.sectionLoading && this.turningDirection === direction)
+    ) {
       if (dragged) view?.cancelDrag();
       return Promise.resolve();
     }
@@ -2747,6 +2774,7 @@ export class ReaderScreen {
       const before = this.pendingPosition ?? view.position();
       let moved: boolean;
       this.turningPage = true;
+      this.turningDirection = direction;
       try {
         moved = direction === 'next' ? await view.next() : await view.previous();
       } catch (error) {
@@ -2757,6 +2785,7 @@ export class ReaderScreen {
         return;
       } finally {
         this.turningPage = false;
+        this.turningDirection = null;
       }
       if (epoch !== this.pageTurnEpoch || this.disposed || view !== this.view) return;
       if (!moved) {
@@ -3579,10 +3608,22 @@ export class ReaderScreen {
     // not one — the two meet only through the window's own offset.
     const local = spine - view.windowOffset;
     if (local >= 0 && local < view.sectionCount) {
+      const section = this.doc?.sections[local];
+      const staged = !!(this.doc as (BookDoc & { staged?: unknown }) | null)?.staged;
+      const ready = !staged || (!!section && (section.html !== undefined || section.image !== undefined));
+      if (!ready) {
+        this.navigating = true;
+        this.patch({ navigating: true });
+      }
       try {
         await view.open(local, 0);
       } catch (error) {
-        this.handleLoadError(error);
+        if (view === this.view && !this.disposed) this.handleLoadError(error);
+      } finally {
+        if (!ready) {
+          this.navigating = false;
+          this.patch({ navigating: false });
+        }
       }
       return;
     }

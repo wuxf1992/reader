@@ -43,6 +43,8 @@ export interface ReaderViewOptions {
   /** Called on every position change, throttled by the caller via the view. */
   onPositionChange?: (position: Position) => void;
   onChapterChange?: (index: number, section: Section) => void;
+  /** Called while a foreground `open()` awaits an unloaded staged section, and with null when finished. */
+  onSectionLoading?(section: Section | null): void;
   /**
    * A link *inside* a chapter that points at another chapter.
    *
@@ -266,6 +268,7 @@ export class ReaderView {
   private settings: ViewSettings;
   private sectionIndex = 0;
   private openingEpoch = 0;
+  private sectionLoading = false;
   private sectionOffset = 0;
   private lastEmitted = '';
   /**
@@ -1121,9 +1124,17 @@ export class ReaderView {
     return this.usesColumns() ? this.host.flow : this.host;
   }
 
+  private setSectionLoading(section: Section | null): void {
+    const active = section !== null;
+    if (!active && !this.sectionLoading) return;
+    this.sectionLoading = active;
+    this.options.onSectionLoading?.(section);
+  }
+
   /** An explicit jump supersedes a chapter fetch already in flight. */
   cancelPendingOpen(): void {
     this.openingEpoch++;
+    this.setSectionLoading(null);
     this.animatePage('none');
   }
 
@@ -1132,7 +1143,9 @@ export class ReaderView {
     const section = this.doc.sections[index];
     if (!section) return;
     const epoch = ++this.openingEpoch;
+    const needsLoad = !!this.staged && section.html === undefined && section.image === undefined;
 
+    this.setSectionLoading(needsLoad ? section : null);
     // A staged section has no body until it is asked for. Doing it here, rather
     // than in the loader, is what keeps "opening a book" and "showing a chapter"
     // from both needing to know about windows.
@@ -1141,6 +1154,8 @@ export class ReaderView {
     } catch (error) {
       if (epoch !== this.openingEpoch) return;
       throw error;
+    } finally {
+      if (needsLoad && epoch === this.openingEpoch) this.setSectionLoading(null);
     }
     if (epoch !== this.openingEpoch) return;
     // A background directory update can move this chapter while its body is loading.
