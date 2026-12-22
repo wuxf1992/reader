@@ -343,6 +343,7 @@ export function VodPlayerView({
     media.current = element;
     element.playsInline = true;
     element.autoplay = true;
+    element.setAttribute('x-webkit-airplay', 'allow');
     element.style.objectFit = vodFitRef.current;
     const preferredRate = readRate();
     element.defaultPlaybackRate = preferredRate;
@@ -603,7 +604,8 @@ export function VodPlayerView({
     (currentIndex >= 0 && currentIndex + 1 < queue.current.items.length) ||
     queue.current.offset + 100 < queue.current.total ||
     queue.current.pager.some((e) => e.submit.includes('下一页'));
-  const videoRef = media.current;
+  const selectedSubtitle = subtitles.find((s) => s.id === subtitle);
+  const castSubtitleUrl = library && selectedSubtitle ? library.subtitleCastUrl(selectedSubtitle.id) : undefined;
 
   return (
     <main ref={root} className={'vod-workspace' + (full ? ' is-fullscreen' : '') + (panel ? ' has-panel' : '')}>
@@ -851,18 +853,6 @@ export function VodPlayerView({
                 画中画
               </button>
             )}
-            {videoRef && 'webkitShowPlaybackTargetPicker' in videoRef && !videoRef.disableRemotePlayback && (
-              <button
-                type="button"
-                onClick={() =>
-                  (
-                    media.current as HTMLVideoElement & { webkitShowPlaybackTargetPicker(): void }
-                  ).webkitShowPlaybackTargetPicker()
-                }
-              >
-                AirPlay
-              </button>
-            )}
             <label>
               倍速
               <Select
@@ -964,8 +954,17 @@ export function VodPlayerView({
               </label>
             )}
           </div>
-          {video && !media.current?.disableRemotePlayback && (
-            <SourceCastControls media={media} url={video.url} kind={video.kind} title={video.title} />
+          {video && (
+            <SourceCastControls
+              media={media}
+              url={video.url}
+              kind={video.kind}
+              title={video.title}
+              subtitleUrl={castSubtitleUrl}
+              subtitleLabel={selectedSubtitle?.label}
+              subtitleLanguage={selectedSubtitle?.language}
+              remoteDisabled={Boolean(media.current?.disableRemotePlayback)}
+            />
           )}
           {video && (
             <div className="vod-external">

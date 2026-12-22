@@ -336,4 +336,17 @@ export class LibraryPlayerClient {
       signal,
     );
   }
+  /** Ticket-authenticated WebVTT URL for external cast receivers (never a blob URL). */
+  subtitleCastUrl(id: string): string | undefined {
+    const session = this.session;
+    if (!session || !id) return undefined;
+    try {
+      const stream = new URL(session.streamUrl, this.base);
+      const ticket = stream.searchParams.get('ticket');
+      if (!ticket || !/^\/api\/v1\/media\/streams\//.test(stream.pathname)) return undefined;
+      return `${this.base}${stream.pathname.replace(/\/$/, '')}/subtitles/${encodeURIComponent(id)}?ticket=${encodeURIComponent(ticket)}`;
+    } catch {
+      return undefined;
+    }
+  }
 }

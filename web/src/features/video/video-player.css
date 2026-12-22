@@ -1115,6 +1115,27 @@
   color: var(--color-muted);
   font-variant-numeric: tabular-nums;
 }
+.live-more-sheet .source-cast-controls {
+  gap: var(--space-1);
+}
+.live-more-sheet .source-cast-controls .button {
+  min-height: 2.25rem;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--cinema-glass-pill);
+  color: var(--reader-viewer-ink);
+  font-size: var(--text-label);
+  font-weight: 500;
+}
+.live-more-sheet .source-cast-controls > p,
+.live-more-sheet .source-cast-controls > details {
+  font-size: var(--text-meta);
+  color: var(--color-muted);
+}
+.live-more-sheet .source-cast-controls summary {
+  padding-block: var(--space-1);
+}
 
 .live-toast {
   position: absolute;
@@ -1162,6 +1183,9 @@
   .live-ext-row a:hover {
     opacity: 1;
     color: var(--reader-viewer-ink);
+  }
+  .live-more-sheet .source-cast-controls .button:hover:not(:disabled) {
+    background: var(--cinema-glass-active);
   }
 }
 

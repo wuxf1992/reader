@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '../src/shared/ui/render-root.ts';
-import { SourcePlayerClient, type Workspace } from '../src/features/video/player-client.ts';
+import { LibraryPlayerClient, SourcePlayerClient, type Workspace } from '../src/features/video/player-client.ts';
 import { VodPlayerView } from '../src/features/video/VodPlayerView.tsx';
 
 vi.mock('artplayer', () => ({
@@ -141,5 +141,101 @@ describe('VodPlayerView', () => {
       vi.advanceTimersByTime(15_000);
     });
     expect(root.querySelector('[role="alert"]')?.textContent).toContain('缓冲超时');
+  });
+
+  it('removes duplicate standalone AirPlay button, keeps cast fallback when remoteDisabled, and wires server subtitle URL', async () => {
+    const library = Object.create(LibraryPlayerClient.prototype) as LibraryPlayerClient;
+    const session = {
+      id: 'sess-1',
+      partId: 'part-1',
+      streamUrl: '/api/v1/media/streams/sess-1?ticket=tok123',
+      contentType: 'video/mp4',
+      expiresAt: Date.now() + 600_000,
+      position: 0,
+      start: 0,
+      end: null,
+      revision: 0,
+    };
+    Object.assign(library, {
+      base: 'https://reader.test',
+      grant: 'a'.repeat(43),
+      selected: 'part-1',
+      back: 'https://reader.test/#/media/video',
+      session,
+      playlist: vi.fn().mockResolvedValue({
+        items: [{ id: 'part-1', title: '演示电影' }],
+        total: 1,
+        offset: 0,
+      }),
+      select: vi.fn().mockResolvedValue({
+        title: '演示电影',
+        url: 'https://reader.test/api/v1/media/streams/sess-1?ticket=tok123',
+        kind: 'file' as const,
+        mode: 'vod' as const,
+        key: 'part-1',
+      }),
+      subtitles: vi.fn().mockResolvedValue({
+        items: [{ id: 'sub-zh', label: '简体中文', language: 'zh' }],
+      }),
+      subtitle: vi.fn().mockResolvedValue({ webvtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n你好\n' }),
+      save: vi.fn().mockResolvedValue(undefined),
+      renew: vi.fn().mockResolvedValue(undefined),
+    });
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn().mockReturnValue('blob:https://reader.test/sub-blob');
+    URL.revokeObjectURL = vi.fn();
+    try {
+      await act(async () => {
+        render(<VodPlayerView client={library} />, root);
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const video = root.querySelector('video')! as HTMLVideoElement & { webkitShowPlaybackTargetPicker?: () => void };
+      expect(video.getAttribute('x-webkit-airplay')).toBe('allow');
+      video.webkitShowPlaybackTargetPicker = vi.fn();
+
+      await act(async () => {
+        root.querySelector<HTMLButtonElement>('.vod-settings-btn')!.click();
+      });
+      // Only SourceCastControls renders AirPlay ("AirPlay 投屏"), never a duplicate standalone "AirPlay" button.
+      const airplayButtons = [...root.querySelectorAll('.vod-settings-sheet button')].filter((b) =>
+        b.textContent?.includes('AirPlay'),
+      );
+      expect(airplayButtons).toHaveLength(1);
+      expect(airplayButtons[0]!.textContent).toBe('AirPlay 投屏');
+
+      // Selecting a subtitle wires the ticket-authenticated server WebVTT URL (never blob:) to Web Video Caster.
+      const subSelect = root.querySelector<HTMLSelectElement>('select[aria-label="字幕"]')!;
+      await act(async () => {
+        subSelect.value = 'sub-zh';
+        subSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const wvcHref = root.querySelector<HTMLAnchorElement>('.vod-settings-sheet a.source-cast-link')!.getAttribute('href')!;
+      expect(wvcHref).toContain(
+        '&subtitle=' + encodeURIComponent('https://reader.test/api/v1/media/streams/sess-1/subtitles/sub-zh?ticket=tok123'),
+      );
+      expect(wvcHref).not.toContain('blob:');
+
+      // Even when disableRemotePlayback is true (e.g. mpegts/flv), SourceCastControls stays mounted with fallback actions.
+      video.disableRemotePlayback = true;
+      await act(async () => {
+        root.querySelector<HTMLButtonElement>('[aria-label="关闭设置"]')!.click();
+      });
+      await act(async () => {
+        root.querySelector<HTMLButtonElement>('.vod-settings-btn')!.click();
+      });
+      expect(root.querySelector('.vod-settings-sheet .source-cast-controls')).not.toBeNull();
+      expect(root.querySelector('.vod-settings-sheet a.source-cast-link')).not.toBeNull();
+      expect([...root.querySelectorAll('.vod-settings-sheet button')].some((b) => b.textContent === '复制直链')).toBe(true);
+    } finally {
+      await act(async () => render(null, root));
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 });

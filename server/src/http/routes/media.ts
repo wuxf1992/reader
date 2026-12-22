@@ -1537,7 +1537,10 @@ export function registerMediaRoutes(
     async (request, reply) => {
       const started = performance.now(),
         mode = settings.read('playback').mode;
-      reply.header('cache-control', 'private, no-store').header('referrer-policy', 'no-referrer');
+      reply
+        .header('cache-control', 'private, no-store')
+        .header('referrer-policy', 'no-referrer')
+        .header('access-control-allow-origin', '*');
       try {
         const { part } = playback.authorizeStream(request.params.id, request.query.ticket);
         const video = /\.(?:mp4|m4v|webm|mkv|mov|avi|ts|m2ts|mpg|mpeg)$/i.test(part.ref);
@@ -1594,6 +1597,31 @@ export function registerMediaRoutes(
           return reply.status(404).send({ error: { code: 'MEDIA_MISSING', message: 'media resource is missing' } });
         throw error;
       }
+    },
+  );
+  app.get<{ Params: { id: string; subtitleId: string }; Querystring: { ticket: string } }>(
+    '/api/v1/media/streams/:id/subtitles/:subtitleId',
+    {
+      logLevel: 'silent',
+      schema: {
+        querystring: {
+          type: 'object',
+          required: ['ticket'],
+          properties: {
+            ticket: { type: 'string', minLength: 40, maxLength: 100 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      reply
+        .header('cache-control', 'private, no-store')
+        .header('referrer-policy', 'no-referrer')
+        .header('access-control-allow-origin', '*');
+      const { actor, part } = playback.authorizeStream(request.params.id, request.query.ticket);
+      const { webvtt } = await subtitles.read(actor, part.asset_id, request.params.subtitleId);
+      playback.authorizeStream(request.params.id, request.query.ticket);
+      return reply.type('text/vtt; charset=utf-8').send(webvtt);
     },
   );
 }

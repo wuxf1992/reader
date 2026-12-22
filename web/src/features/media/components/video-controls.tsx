@@ -8,6 +8,7 @@ import type { Detail, MediaApi } from '../api/media-api.ts';
 import { MediaLoading } from './loading.tsx';
 import { MediaScreenError } from './screen-error.tsx';
 import { PlaybackProblem } from './playback-problem.tsx';
+import { SourceCastControls } from '../../sources/components/SourceCastControls.tsx';
 
 type Tool = 'episodes' | 'subtitles' | 'tracks' | 'volume' | 'more' | 'versions' | 'speed';
 const titles: Record<Tool, string> = {
@@ -181,6 +182,41 @@ function Volume({ player }: { player: MediaPlayer }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => (host.current ? player.mountVolumeControl(host.current) : undefined), [player]);
   return <div ref={host} />;
+}
+
+function VideoCastSection({ player, title }: { player: MediaPlayer; title: string }) {
+  useSyncExternalStore(
+    (notify) => {
+      player.addEventListener('change', notify);
+      player.subtitleControls?.addEventListener('change', notify);
+      return () => {
+        player.removeEventListener('change', notify);
+        player.subtitleControls?.removeEventListener('change', notify);
+      };
+    },
+    () =>
+      `${player.castStreamUrl ?? ''}|${player.castSubtitle?.url ?? ''}|${Boolean(player.video?.disableRemotePlayback)}`,
+  );
+  const mediaRef = useRef<HTMLVideoElement | null>(player.video ?? null);
+  mediaRef.current = player.video ?? null;
+  const streamUrl = player.castStreamUrl;
+  if (!player.isWebVideo || !streamUrl || !player.video) return null;
+  const subtitle = player.castSubtitle;
+  return (
+    <div className="media-video-cast">
+      <p className="media-video-more-label">投屏</p>
+      <SourceCastControls
+        media={mediaRef}
+        url={streamUrl}
+        kind={player.castStreamKind ?? 'file'}
+        title={title}
+        subtitleUrl={subtitle?.url}
+        subtitleLabel={subtitle?.label}
+        subtitleLanguage={subtitle?.language}
+        remoteDisabled={Boolean(player.video.disableRemotePlayback)}
+      />
+    </div>
+  );
 }
 
 function ToolSheet({
@@ -586,6 +622,7 @@ export function VideoControls({ player, api, onBack }: { player: MediaPlayer; ap
                 </button>
               </div>
               <SleepTimerOptions player={player} />
+              <VideoCastSection player={player} title={item?.title || player.title} />
               {player.canOpenNativeVideo && (
                 <button onClick={() => void player.openNativeVideo()}>打开 Android 视频播放器</button>
               )}

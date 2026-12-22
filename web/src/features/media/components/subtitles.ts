@@ -252,6 +252,11 @@ export class SubtitleControls extends EventTarget {
   get value(): string {
     return this.select.value;
   }
+  /** Currently selected server-side subtitle (never browser-embedded or local blob). */
+  get selectedServerSubtitle(): { id: string; label: string; language: string } | undefined {
+    const item = this.items.find((candidate) => candidate.id === this.externalSelection);
+    return item ? { id: item.id, label: item.label, language: item.language } : undefined;
+  }
   get message(): string {
     return this.status.textContent ?? '';
   }

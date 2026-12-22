@@ -595,3 +595,22 @@ it('opens on phone landscape, auto-hides after tuning and preserves next visit d
   act(() => { window.dispatchEvent(new Event('resize')); });
   expect(root.querySelector('.is-drawer')).toBeNull();
 });
+
+it('sets x-webkit-airplay and renders SourceCastControls in the live settings sheet', async () => {
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const client = drawerClient();
+  await act(async () => render(<LivePlayerView client={client} />, root));
+  const video = root.querySelector('video')!;
+  expect(video.getAttribute('x-webkit-airplay')).toBe('allow');
+
+  await act(async () => root.querySelector<HTMLElement>('.live-canvas')!.click());
+  await act(async () => root.querySelector<HTMLButtonElement>('[aria-label="直播设置"]')!.click());
+
+  const cast = root.querySelector('.live-more-sheet .source-cast-controls')!;
+  expect(cast).not.toBeNull();
+  const wvc = cast.querySelector<HTMLAnchorElement>('a.source-cast-link')!;
+  expect(wvc.getAttribute('href')).toBe(
+    'wvc-x-callback://open?url=' + encodeURIComponent('http://cdn.test/1.m3u8') + '&title=' + encodeURIComponent('CCTV1'),
+  );
+  expect([...cast.querySelectorAll('button')].some((b) => b.textContent === '复制直链')).toBe(true);
+});

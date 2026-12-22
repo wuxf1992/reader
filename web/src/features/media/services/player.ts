@@ -110,6 +110,38 @@ export class MediaPlayer extends EventTarget {
   get isWebVideo() {
     return this.isVideo && !this.nativeActive;
   }
+  /** Absolute http(s) stream URL for casting (empty for native playback or when inactive). */
+  get castStreamUrl(): string {
+    if (!this.isWebVideo || !this.session) return '';
+    try {
+      const raw = this.api.streamUrl(this.session);
+      const resolved = new URL(raw, window.location.href);
+      return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.href : '';
+    } catch {
+      return '';
+    }
+  }
+  get castStreamKind(): 'hls' | 'file' {
+    return /mpegurl|mp2t|flv/i.test(this.session?.contentType ?? '') ? 'hls' : 'file';
+  }
+  /** Absolute http(s) WebVTT subtitle URL for casting, if a server subtitle is selected. */
+  get castSubtitle(): { url: string; label: string; language: string } | undefined {
+    if (!this.isWebVideo || !this.session) return undefined;
+    const selected = this.subtitles.selectedServerSubtitle;
+    if (!selected) return undefined;
+    try {
+      const stream = new URL(this.api.streamUrl(this.session), window.location.href);
+      const ticket = stream.searchParams.get('ticket');
+      if (!ticket || (stream.protocol !== 'http:' && stream.protocol !== 'https:')) return undefined;
+      const url = new URL(
+        `${stream.pathname.replace(/\/$/, '')}/subtitles/${encodeURIComponent(selected.id)}?ticket=${encodeURIComponent(ticket)}`,
+        stream.origin,
+      ).href;
+      return { url, label: selected.label, language: selected.language };
+    } catch {
+      return undefined;
+    }
+  }
   get canOpenNativeVideo() {
     return !!this.native && this.active && this.media === this.video;
   }
@@ -493,6 +525,7 @@ export class MediaPlayer extends EventTarget {
     this.audio.controls = false;
     this.video.controls = true;
     this.video.playsInline = true;
+    this.video.setAttribute('x-webkit-airplay', 'allow');
     for (const media of [this.audio, this.video]) {
       media.preload = 'metadata';
       media.addEventListener('loadedmetadata', () => {

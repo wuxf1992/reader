@@ -126,3 +126,68 @@ it('keeps the speed summary and chips in sync with player and media rate changes
   await act(async () => p.speed(NaN));
   expect(summary()).toBe('倍速 · 2.0×');
 });
+it('renders casting controls in the more sheet with stream URL and selected server subtitle URL', async () => {
+  const api = {
+    detail: vi.fn().mockResolvedValue(film()),
+    streamUrl: (session: { streamUrl: string }) => 'https://reader.test' + session.streamUrl,
+    request: vi.fn().mockImplementation(async (path: string) => {
+      if (path.endsWith('/subtitles')) {
+        return { items: [{ id: 'sub-1', label: '中文', language: 'zh', format: 'srt', source: 'external' }] };
+      }
+      if (path.includes('/subtitles/sub-1')) {
+        return { webvtt: 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n你好\n' };
+      }
+      return { probe: { info: null } };
+    }),
+  } as unknown as MediaApi;
+  const origCreate = URL.createObjectURL;
+  const origRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn().mockReturnValue('blob:https://reader.test/local-sub');
+  URL.revokeObjectURL = vi.fn();
+  try {
+    const p = new MediaPlayer(api);
+    expect(p.video.getAttribute('x-webkit-airplay')).toBe('allow');
+    // Put player in web-video mode with an active ticketed playback session.
+    Object.assign(p as unknown as Record<string, unknown>, {
+      media: p.video,
+      active: true,
+      title: '电影',
+      session: {
+        id: 'sess-9',
+        itemId: 'film',
+        partId: 'part-1',
+        streamUrl: '/api/v1/media/streams/sess-9?ticket=tk9',
+        contentType: 'video/mp4',
+        expiresAt: Date.now() + 600_000,
+        position: 0,
+        start: 0,
+        end: null,
+        revision: 0,
+      },
+    });
+    await p.subtitleControls.load('asset-1');
+    p.subtitleControls.pick('sub-1');
+    await vi.waitFor(() =>
+      expect(p.castSubtitle?.url).toBe('https://reader.test/api/v1/media/streams/sess-9/subtitles/sub-1?ticket=tk9'),
+    );
+
+    await act(async () => render(<VideoControls api={api} player={p} />, root));
+    await act(async () => root.querySelector<HTMLButtonElement>('[aria-label="更多播放选项"]')!.click());
+    const cast = document.querySelector('.media-video-sheet .source-cast-controls')!;
+    expect(cast).not.toBeNull();
+    const wvcHref = cast.querySelector<HTMLAnchorElement>('a.source-cast-link')!.getAttribute('href')!;
+    expect(wvcHref).toBe(
+      'wvc-x-callback://open?url=' +
+        encodeURIComponent('https://reader.test/api/v1/media/streams/sess-9?ticket=tk9') +
+        '&title=' +
+        encodeURIComponent('电影') +
+        '&subtitle=' +
+        encodeURIComponent('https://reader.test/api/v1/media/streams/sess-9/subtitles/sub-1?ticket=tk9'),
+    );
+    expect([...cast.querySelectorAll('button')].some((b) => b.textContent === '复制直链')).toBe(true);
+  } finally {
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+    vi.restoreAllMocks();
+  }
+});

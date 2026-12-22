@@ -17,7 +17,19 @@ import type { AppConfig } from '../config/index.ts';
  * defensible — a malicious page cannot ride an ambient session, it would have to
  * already hold the token. `CORS_ORIGINS` narrows it for public deployments.
  */
+const PUBLIC_MEDIA_STREAM_PATH = /^\/api\/v1\/media\/streams\/([^/]+)(?:\/subtitles\/([^/]+))?$/;
+
+/** Ticket-authenticated stream and cast subtitle routes must be readable by Chromecast/external cast receivers. */
+export function isPublicMediaStreamRequest(request: FastifyRequest): boolean {
+  if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'OPTIONS') return false;
+  const path = (request.raw?.url ?? request.url ?? '').split(/[?#]/, 1)[0] ?? '';
+  const match = PUBLIC_MEDIA_STREAM_PATH.exec(path);
+  if (!match) return false;
+  return match[1] !== '.' && match[1] !== '..' && match[2] !== '.' && match[2] !== '..';
+}
+
 export function resolveCorsOrigin(config: AppConfig, request: FastifyRequest): string {
+  if (isPublicMediaStreamRequest(request)) return '*';
   const origin = request.headers.origin;
   // Non-browser clients (curl, the Android native layer) send no Origin; the
   // header is then irrelevant and echoing nothing is correct.
@@ -40,6 +52,7 @@ export function resolveCorsOrigin(config: AppConfig, request: FastifyRequest): s
 }
 
 export function isOriginAllowed(config: AppConfig, request: FastifyRequest): boolean {
+  if (isPublicMediaStreamRequest(request)) return true;
   const origin = request.headers.origin;
   if (!origin) return true;
   // The Android shell serves the shared client from WebViewAssetLoader. This

@@ -3,6 +3,7 @@ import type { ExtensionForm, ExtensionPage } from '../../api/sources.ts';
 import { useChannelDrawer } from './use-channel-drawer.ts';
 import { Icon } from '../../ui/icon.tsx';
 import { Select } from '../../ui/select.tsx';
+import { SourceCastControls } from '../sources/components/SourceCastControls.tsx';
 import { playSourceVideo, preloadVideoEngines, type SourceTracks } from '../sources/source-video.ts';
 import { playerEndpoint } from '../sources/device-playback.ts';
 import {
@@ -848,6 +849,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   useEffect(() => {
     const element = media.current;
     if (!element || !video.url) return;
+    element.setAttribute('x-webkit-airplay', 'allow');
     let disposed = false;
     let failed = false;
     let hasPlayed = false;
@@ -2121,23 +2123,6 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               </button>
             )}
 
-            {videoEl && 'webkitShowPlaybackTargetPicker' in videoEl && !videoEl.disableRemotePlayback && (
-              <button
-                type="button"
-                className="live-more-item"
-                onClick={() =>
-                  (
-                    media.current as HTMLVideoElement & { webkitShowPlaybackTargetPicker(): void }
-                  ).webkitShowPlaybackTargetPicker()
-                }
-              >
-                <span className="live-more-item-lead">
-                  <Icon name="external" size={16} />
-                  <span>AirPlay</span>
-                </span>
-              </button>
-            )}
-
             {onSwitchToVod && workspace?.tv && (
               <button
                 type="button"
@@ -2154,6 +2139,20 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               </button>
             )}
           </div>
+
+          {video.url && (
+            <div className="live-more-section">
+              <span className="live-more-label">投屏</span>
+              <SourceCastControls
+                media={media}
+                url={video.url}
+                kind={video.kind}
+                title={video.title}
+                isLive
+                remoteDisabled={Boolean(videoEl?.disableRemotePlayback)}
+              />
+            </div>
+          )}
 
           <div className="live-more-footer">
             {video.url && (
