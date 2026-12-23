@@ -14,6 +14,7 @@ try {
     try {
       for (const width of [390, 1120]) {
         const context = await browser.newContext({
+          locale: 'zh-CN',
           viewport: { width, height: width === 390 ? 844 : 900 },
           serviceWorkers: 'block',
         });

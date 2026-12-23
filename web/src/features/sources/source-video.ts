@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n/index.ts';
 export type VideoFormat = 'hls' | 'file' | 'mpegts' | 'flv';
 export type SourceVideoStats = {
   speedBps?: number;
@@ -152,7 +153,7 @@ export function playSourceVideo(
     if (format === 'file') {
       video.addEventListener('error', nativeError);
       video.src = streamUrl;
-      mode('设备原生播放 · 直连源站');
+      mode(t('customSources.playback.nativeDirect'));
       tryPlay();
       return;
     }
@@ -162,7 +163,7 @@ export function playSourceVideo(
       // iPhone ManagedMediaSource requires an AirPlay alternative or disabled remote playback.
       video.disableRemotePlayback = true;
       if (!mpegts.isSupported()) {
-        fail('当前浏览器不支持设备端转封装，请使用 iOS 17.1 以上版本或本机播放器。');
+        fail(t('customSources.playback.remuxUnsupported'));
         return;
       }
       const player = mpegts.createPlayer(
@@ -178,7 +179,7 @@ export function playSourceVideo(
           liveBufferLatencyMinRemain: 1.5,
         },
       );
-      const decodeError = () => fail('此线路的音视频编码无法在当前设备解码，请换线路或使用本机播放器。');
+      const decodeError = () => fail(t('customSources.playback.deviceCodecUnsupported'));
       video.addEventListener('error', decodeError);
       destroyEngine = () => {
         video.removeEventListener('error', decodeError);
@@ -195,9 +196,7 @@ export function playSourceVideo(
           player.destroy();
         } catch {}
       };
-      player.on(mpegts.Events.ERROR, () =>
-        fail('设备端播放失败，源站可能禁止跨域读取，或音视频编码不兼容。请换线路或使用本机播放器。'),
-      );
+      player.on(mpegts.Events.ERROR, () => fail(t('customSources.playback.directFailed')));
       player.on(mpegts.Events.STATISTICS_INFO, (info: { speed?: number }) => {
         if (!disposed && typeof info?.speed === 'number' && Number.isFinite(info.speed)) {
           onStats({ speedBps: Math.max(0, info.speed * 1024) });
@@ -206,7 +205,7 @@ export function playSourceVideo(
       player.attachMediaElement(video);
       player.load();
       tryPlay(player.play());
-      mode('设备端转封装 · 直连源站');
+      mode(t('customSources.playback.remuxDirect'));
       return;
     }
     const canNativeHls = Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
@@ -216,7 +215,7 @@ export function playSourceVideo(
       if (forceNativeHls) nativeFallback = true;
       video.addEventListener('error', nativeError);
       video.src = streamUrl;
-      mode('设备原生 HLS · 直连源站');
+      mode(t('customSources.playback.nativeHlsDirect'));
       tryPlay();
       return;
     }
@@ -227,7 +226,7 @@ export function playSourceVideo(
         await start('hls', streamUrl, true);
         return;
       }
-      fail('当前浏览器不支持此视频格式，请使用本机播放器。');
+      fail(t('customSources.playback.formatUnsupported'));
       return;
     }
     const player = new Hls({
@@ -274,18 +273,18 @@ export function playSourceVideo(
       }
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
         if (typeof code === 'number' && code >= 400) {
-          fail(`源站返回 ${code}，请切换其他线路`);
+          fail(t('customSources.playback.sourceStatusError', { status: code }));
         } else if (String(data.details ?? '').includes('TimeOut')) {
-          fail('源站响应超时，请重试或切换线路');
+          fail(t('customSources.playback.sourceTimeout'));
         } else if (code === 0) {
-          fail('源站拒绝跨域或无法直连，请切换线路或使用本机播放器');
+          fail(t('customSources.playback.crossOriginBlocked'));
         } else {
-          fail('网络连接失败，请重试或切换线路');
+          fail(t('customSources.playback.connectionFailed'));
         }
         return;
       }
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-        fail('此线路音视频编码不兼容，请切换线路或使用本机播放器');
+        fail(t('customSources.playback.lineCodecUnsupported'));
         return;
       }
       fail();
@@ -299,7 +298,7 @@ export function playSourceVideo(
         })),
         audio: player.audioTracks.map((track, value) => ({
           value,
-          label: track.name || track.lang || `音轨 ${value + 1}`,
+          label: track.name || track.lang || t('customSources.playback.audioTrackNumber', { number: value + 1 }),
         })),
         quality: (value) => {
           player.currentLevel = value;
@@ -327,13 +326,13 @@ export function playSourceVideo(
     });
     player.loadSource(streamUrl);
     player.attachMedia(video);
-    mode('设备端 HLS · 直连源站');
+    mode(t('customSources.playback.deviceHlsDirect'));
   }
 
   function nativeError() {
     video.removeEventListener('error', nativeError);
     if (nativeFallback || activeFormat === 'file') {
-      fail('源站拒绝跨域或无法直连，请切换线路或使用本机播放器');
+      fail(t('customSources.playback.crossOriginBlocked'));
       return;
     }
     nativeFallback = true;
@@ -344,21 +343,26 @@ export function playSourceVideo(
   const parsed = new URL(url);
   const pathname = parsed.pathname;
   const search = parsed.search;
-  const known: VideoFormat | undefined = /\.flv$/i.test(pathname) || /[=&]flv(?:&|$)/i.test(search)
-    ? 'flv'
-    : /\.ts$/i.test(pathname)
-      ? 'mpegts'
-      : /\.(?:mp4|m4v|webm|mkv|mov|avi)$/i.test(pathname)
-        ? 'file'
-        : /\.m3u8$/i.test(pathname) || /m3u8/i.test(search)
-          ? 'hls'
-          : undefined;
+  const known: VideoFormat | undefined =
+    /\.flv$/i.test(pathname) || /[=&]flv(?:&|$)/i.test(search)
+      ? 'flv'
+      : /\.ts$/i.test(pathname)
+        ? 'mpegts'
+        : /\.(?:mp4|m4v|webm|mkv|mov|avi)$/i.test(pathname)
+          ? 'file'
+          : /\.m3u8$/i.test(pathname) || /m3u8/i.test(search)
+            ? 'hls'
+            : undefined;
   if (known !== 'file') preloadVideoEngines();
   // On Apple Safari native HLS, skip CORS-sensitive probe on extensionless live URLs unless likely FLV;
   // nativeError falls back to probe + MSE if the stream is actually FLV/TS.
   const likelyFlvRedirect = /\/(?:huya|douyu|yy)\//i.test(pathname);
   const skipProbeForNativeHls =
-    !known && kind === 'hls' && !likelyFlvRedirect && isAppleSafari() && Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
+    !known &&
+    kind === 'hls' &&
+    !likelyFlvRedirect &&
+    isAppleSafari() &&
+    Boolean(video.canPlayType('application/vnd.apple.mpegurl'));
   void (
     known
       ? start(known)

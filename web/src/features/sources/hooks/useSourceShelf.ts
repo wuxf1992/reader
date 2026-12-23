@@ -1,3 +1,4 @@
+import { t, formatApiError, useI18n } from '../../../shared/i18n/index.ts';
 import { useMutation, useMutationState, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { SourceEntry } from '../../../api/sources.ts';
@@ -19,6 +20,7 @@ function sourceBookId(entry: SourceEntry) {
 // Keep only successful changes made since the displayed catalog was loaded.
 // Provider references are opaque (even "__proto__" is a valid key) and scoped to one source.
 export function useSourceShelf(sourceId: string, onAdded?: (entry: SourceEntry, id: string) => void) {
+  useI18n();
   const { api, offline } = useRuntime();
   const client = useQueryClient();
   const account = () => JSON.stringify([api.baseUrl, api.currentSession()?.user.id]);
@@ -49,16 +51,17 @@ export function useSourceShelf(sourceId: string, onAdded?: (entry: SourceEntry, 
       api.acquireSource(sourceId, entry.ref, option),
     onSuccess(result, { entry, run }) {
       if (result.kind === 'action-required') {
-        notify(result.action?.label ?? '请先完成授权', { kind: 'error' });
+        notify(result.action?.label ?? t('sources.acquire.authorize'), { kind: 'error' });
       } else if (result.publicationId) {
         invalidateSourceShelf(client);
         if (run !== active.current || account() !== owner) return;
         remember(entry.ref, result.publicationId);
         if (onAdded) onAdded(entry, result.publicationId);
-        else notify(`《${entry.title}》已加入书架`, { kind: 'success' });
+        else notify(t('customSources.shelf.added', { title: entry.title }), { kind: 'success' });
       }
     },
-    onError: (reason) => notify(reason instanceof Error ? reason.message : '加入书架失败', { kind: 'error' }),
+    onError: (reason) =>
+      notify(reason instanceof Error ? formatApiError(reason) : t('sources.acquire.failed'), { kind: 'error' }),
   });
   const acquireEntry = (entry: SourceEntry, option?: string) =>
     acquire.mutate({ entry, run: active.current, ...(option !== undefined ? { option } : {}) });
@@ -69,7 +72,7 @@ export function useSourceShelf(sourceId: string, onAdded?: (entry: SourceEntry, 
     if (action === 'delete') {
       const pending = offline.outbox();
       if (pending.progress.some((item) => item.bookId === id) || pending.notes.some((item) => item.bookId === id)) {
-        notify('此书有尚未同步的进度或笔记，请同步后再删除。', { kind: 'error' });
+        notify(t('customSources.shelf.syncBeforeDeleting'), { kind: 'error' });
         return false;
       }
     }
@@ -86,16 +89,21 @@ export function useSourceShelf(sourceId: string, onAdded?: (entry: SourceEntry, 
       invalidateSourceShelf(client);
       if (account() !== owner) return false;
       if (action === 'remove' || ('deletedFile' in result && !result.retainedOnShelf)) {
-        await offline.removeBooks([id]).catch(() => notify('书架已更新，本机离线列表未能保存', { kind: 'error' }));
+        await offline
+          .removeBooks([id])
+          .catch(() => notify(t('customSources.shelf.offlineSaveFailed'), { kind: 'error' }));
       }
       if (run !== active.current || account() !== owner) return false;
       if (entry) remember(entry.ref, null);
       else setChanges(new Map());
       if ('deletedFile' in result)
-        notify(result.deletedFile ? '已删除该来源的副本' : '已移除获取记录，保留共享文件', { kind: 'success' });
+        notify(
+          result.deletedFile ? t('customSources.shelf.sourceCopyDeleted') : t('customSources.shelf.sharedFileRetained'),
+          { kind: 'success' },
+        );
       return true;
     } catch (reason) {
-      notify(reason instanceof Error ? reason.message : '操作失败，请稍后重试。', { kind: 'error' });
+      notify(reason instanceof Error ? formatApiError(reason) : t('sources.explore.actionFailed'), { kind: 'error' });
       return false;
     } finally {
       if (run === active.current) setBusyId(null);

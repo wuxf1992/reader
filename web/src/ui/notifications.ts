@@ -1,6 +1,7 @@
 import { Notyf, NotyfEvent, type NotyfNotification } from 'notyf';
 import 'notyf/notyf.min.css';
 import '../styles/notifications.css';
+import { subscribeLocale, t } from '../shared/i18n/index.ts';
 
 export type NoticeKind = 'info' | 'success' | 'error' | 'loading';
 export interface NoticeOptions {
@@ -17,7 +18,6 @@ const active = new Map<symbol, ActiveNotice>();
 const pending = new Map<symbol, { timer: ReturnType<typeof setTimeout>; message: string; options: NoticeOptions }>();
 let library: Notyf | undefined;
 let container: HTMLElement | undefined;
-let announcer: HTMLElement | undefined;
 
 function service(): Notyf {
   if (!library) {
@@ -33,11 +33,17 @@ function service(): Notyf {
       })),
     });
     container = document.querySelector<HTMLElement>('.notyf')!;
-    announcer = document.querySelector<HTMLElement>('.notyf-announcer')!;
-    container.setAttribute('aria-label', '全局消息提示');
-    // Each visible message supplies the appropriate status/alert semantics.
-    announcer.setAttribute('aria-live', 'off');
-    announcer.setAttribute('aria-hidden', 'true');
+
+    container.setAttribute('aria-label', t('common.notice.region'));
+    // Re-word the region and open close buttons on a language switch; the library lives as long as the page.
+    subscribeLocale(() => {
+      container?.setAttribute('aria-label', t('common.notice.region'));
+      for (const notice of active.values()) {
+        notice.node.querySelector('button')?.setAttribute('aria-label', t('common.notice.dismiss'));
+      }
+    });
+    // Each toast already owns its live region. The duplicate announcer replays stale text after a locale change.
+    document.querySelector('.notyf-announcer')?.remove();
   }
   placeNotifications();
   return library;
@@ -48,7 +54,6 @@ export function placeNotifications(): void {
   if (!container) return;
   const target = [...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].at(-1) ?? document.body;
   if (container.parentElement !== target) target.append(container);
-  if (announcer && announcer.parentElement !== target) target.append(announcer);
 }
 
 export function dismissNotice(id: symbol): void {
@@ -123,7 +128,7 @@ function showNotice(message: string, options: NoticeOptions, id: symbol): symbol
   const close = node.querySelector('button');
   if (close) {
     close.type = 'button';
-    close.setAttribute('aria-label', '关闭提示');
+    close.setAttribute('aria-label', t('common.notice.dismiss'));
   }
   active.set(id, { notification, node, message, kind });
   notification.on(NotyfEvent.Dismiss, () => dismissNotice(id));

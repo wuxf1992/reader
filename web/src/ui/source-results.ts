@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts';
 import type { SourceEntry, SourcePage } from '../api/sources.ts';
 
 export function mergePages(current: SourcePage | undefined, page: SourcePage): SourcePage {
@@ -26,7 +27,11 @@ export interface SourceResultGroup {
   entries: SourceEntry[];
 }
 const normalize = (value: string) => value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
-const normalizeTitle = (value: string) => normalize(value).replace(/[《》「」『』·：:，,。.!！?？()（）]/gu, '');
+const normalizeTitle = (value: string) =>
+  normalize(value).replace(
+    /[\u300a\u300b\u300c\u300d\u300e\u300f·\uff1a:\uff0c,\u3002.!\uff01?\uff1f()\uff08\uff09]/gu,
+    '',
+  );
 
 /** Group display rows, retaining every opaque reference for detail and acquisition. */
 export function groupSourceResults(items: SourceEntry[], merge: boolean): SourceResultGroup[] {
@@ -76,7 +81,9 @@ export function sourceChapterCount(entry: SourceEntry): number | undefined {
 }
 export function sourceChapterLabel(entry: SourceEntry): string {
   const count = sourceChapterCount(entry);
-  return count === undefined ? '章数待获取' : `共 ${count} 章`;
+  return count === undefined
+    ? t('customSources.detail.chapterCountUnavailable')
+    : t('customSources.detail.chapterCount', { count: count });
 }
 export function withChapterCount(page: SourcePage | undefined, ref: string, count: number): SourcePage | undefined {
   return (

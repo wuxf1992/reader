@@ -1,3 +1,4 @@
+import { t } from '../../../shared/i18n/index.ts';
 import { queryOptions } from '@tanstack/react-query';
 import type { AppRuntime } from '../../../app/runtime.ts';
 import type { ContinueReadingItem } from '../../../api/types.ts';
@@ -44,7 +45,7 @@ export function readingQuery(runtime: AppRuntime) {
           runtime.api.continueReading(1, { signal: combined.signal, fresh: true }),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(() => {
-              reject(new ApiError('offline', '读取在读的书超时', 'TIMEOUT'));
+              reject(new ApiError('offline', t('custom.resumeTimeout'), 'TIMEOUT'));
               controller.abort(new DOMException('request timed out', 'TimeoutError'));
             }, 8000);
           }),

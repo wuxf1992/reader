@@ -1,3 +1,4 @@
+import { useI18n } from '../shared/i18n/index.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { registerBackLayer } from './back-layers.ts';
 import { Icon } from './icon.tsx';
@@ -20,6 +21,7 @@ export function SearchableSelect({
   disabled?: boolean;
   onChange: (value: string) => void;
 }): JSX.Element {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false),
     [query, setQuery] = useState('');
   const ref = useRef<HTMLDivElement>(null),
@@ -96,7 +98,7 @@ export function SearchableSelect({
       >
         {!options.some((option) => option.value === '') && (
           <option key="empty" value="" disabled>
-            请选择一个来源
+            {t('common.select.chooseSource')}
           </option>
         )}
         {options.map((option) => (
@@ -139,8 +141,8 @@ export function SearchableSelect({
             <input
               type="search"
               value={query}
-              placeholder="搜索选项"
-              aria-label={`搜索${label}`}
+              placeholder={t('common.select.searchPlaceholder')}
+              aria-label={t('common.select.searchLabel', { label })}
               onInput={(event) => setQuery(event.currentTarget.value)}
             />
           </label>
@@ -162,7 +164,7 @@ export function SearchableSelect({
                 </button>
               ))
             ) : (
-              <p>没有匹配选项</p>
+              <p>{t('common.select.noMatch')}</p>
             )}
           </div>
         </div>

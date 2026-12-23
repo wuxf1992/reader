@@ -1,3 +1,4 @@
+import { formatApiError, useI18n } from '../../../shared/i18n/index.ts';
 import { Button } from '../../../ui/toolkit.tsx';
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -9,6 +10,7 @@ import { resolveReaderBook } from '../resolve-book.ts';
 
 export function ReaderPage() {
   const runtime = useRuntime();
+  const { t } = useI18n();
   const navigate = useNavigate();
   const { bookId = '' } = useParams();
   const location = useLocation();
@@ -93,16 +95,16 @@ export function ReaderPage() {
   if (error)
     return (
       <div className="page-state" role="alert">
-        <h2>无法打开这本书</h2>
-        <p>{error instanceof Error ? error.message : '请求失败'}</p>
-        <Button onClick={() => back.current()}>返回</Button>
+        <h2>{t('reader.open.failed')}</h2>
+        <p>{error instanceof Error ? formatApiError(error) : t('reader.open.requestFailed')}</p>
+        <Button onClick={() => back.current()}>{t('common.action.back')}</Button>
       </div>
     );
   if (!book)
     return (
       <div className="page-state" role="status">
         <div className="spinner" aria-hidden="true" />
-        <p>正在打开书籍…</p>
+        <p>{t('reader.open.opening')}</p>
       </div>
     );
   return <div ref={host} className="reader-route-host" />;

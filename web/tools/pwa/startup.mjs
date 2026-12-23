@@ -82,7 +82,7 @@ try {
   for (const [engine, type] of Object.entries({ chromium, webkit })) {
     mode = 'online';
     const profile = await mkdtemp(join(tmpdir(), `reader-offline-${engine}-`));
-    const options = { headless: true, viewport: { width: 390, height: 844 } };
+    const options = { headless: true, locale: 'zh-CN', viewport: { width: 390, height: 844 } };
     let context = await type.launchPersistentContext(profile, options);
     try {
       let page = await context.newPage();

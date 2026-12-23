@@ -5,4 +5,6 @@ import './styles/glass.css';
 import { createRoot } from 'react-dom/client';
 import { VideoPlayerPage } from './features/video/VideoPlayerPage.tsx';
 
-createRoot(document.getElementById('device-player')!).render(<VideoPlayerPage />);
+import { initI18n } from './shared/i18n/index.ts';
+
+void initI18n().then(() => createRoot(document.getElementById('device-player')!).render(<VideoPlayerPage />));

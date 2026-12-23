@@ -125,6 +125,7 @@ it('keeps the speed summary and chips in sync with player and media rate changes
   expect(chip('1.5×').getAttribute('aria-pressed')).toBe('false');
   await act(async () => p.speed(NaN));
   expect(summary()).toBe('倍速 · 2.0×');
+  await act(async () => p.destroy());
 });
 it('renders casting controls in the more sheet with stream URL and selected server subtitle URL', async () => {
   const api = {

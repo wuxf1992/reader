@@ -32,7 +32,7 @@ try {
   ]) {
     const browser = await engine.launch();
     try {
-      const context = await browser.newContext({ ...phone, serviceWorkers: 'block' });
+      const context = await browser.newContext({ locale: 'zh-CN', ...phone, serviceWorkers: 'block' });
       let release,
         waiting = Promise.resolve(),
         heldRef = '',

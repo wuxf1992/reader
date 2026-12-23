@@ -41,7 +41,7 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   for (const base of ['/', '/nested/']) {
     updated = false;
-    const context = await browser.newContext();
+    const context = await browser.newContext({ locale: 'zh-CN' });
     await context.route('https://wuxf.top/**', (route) => route.abort());
     let page = await context.newPage();
     await page.goto(`${origin}${base}`);

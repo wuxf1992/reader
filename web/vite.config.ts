@@ -30,6 +30,7 @@ export default defineConfig({
         device: resolve(import.meta.dirname, 'device-player.html'),
       },
       output: {
+        manualChunks: (id) => (/\/shared\/i18n\/locales\/en\//.test(id) ? 'locale-en' : undefined),
         entryFileNames: (chunk) =>
           chunk.name === 'device' ? 'assets/device-player-[hash].js' : 'assets/client-[hash].js',
         chunkFileNames: 'assets/[name]-[hash].js',

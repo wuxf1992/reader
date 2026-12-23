@@ -1,3 +1,4 @@
+import { useI18n } from '../shared/i18n/index.ts';
 /**
  * A cover fetched through the API only once it scrolls into view.
  *
@@ -21,6 +22,7 @@ export function LazyCover({
 }): JSX.Element {
   const { api } = useRuntime();
   const client = useQueryClient();
+  const { t } = useI18n();
   const frame = useRef<HTMLSpanElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const bytes = url ? client.getQueryData(['book-cover', api.baseUrl, api.currentSession()?.user.id, url]) : null;
@@ -69,7 +71,9 @@ export function LazyCover({
       style={instant && !failed ? undefined : { position: 'relative' }}
       aria-hidden="true"
     >
-      {!ready && <span className="lazy-cover-placeholder">{title.trim().slice(0, 1) || '书'}</span>}
+      {!ready && (
+        <span className="lazy-cover-placeholder">{title.trim().slice(0, 1) || t('reader.cover.placeholder')}</span>
+      )}
       {src && !failed && (
         <img
           ref={imgRef}

@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n/index.ts';
 import { safeHttpUrl } from './source-search-bridge.ts';
 import type { ExtensionPage } from '../../api/sources.ts';
 
@@ -51,7 +52,7 @@ export function libraryPlaybackUrl(
   back = window.location.href,
 ): string {
   const endpoint = playerEndpoint(source, baseUrl);
-  if (!endpoint) throw new Error('此视频需要 HTTP 播放入口，请更新 Reader 后重试。');
+  if (!endpoint) throw new Error(t('customSources.playback.httpPlayerRequired'));
   const url = new URL(endpoint);
   url.hash = new URLSearchParams({ library: baseUrl, grant, part, back: safeHttpUrl(back, 8192) ?? '' }).toString();
   return url.href;
@@ -62,11 +63,12 @@ export function navigateToVideo(url: string) {
 }
 
 export function readDevicePlayback(hash: string): Playback & { info?: string; workspace?: string } {
-  if (hash.length > 32_768) throw new Error('播放地址过长，请返回 Reader 重选频道。');
+  if (hash.length > 32_768) throw new Error(t('customSources.playback.addressTooLong'));
   const values = new URLSearchParams(hash.replace(/^#/, ''));
   const url = safeHttpUrl(values.get('url'), 8192);
   const kind = values.get('kind');
-  if (!url || !['hls', 'file', 'audio'].includes(kind ?? '')) throw new Error('播放地址无效，请从 Reader 打开。');
+  if (!url || !['hls', 'file', 'audio'].includes(kind ?? ''))
+    throw new Error(t('customSources.playback.invalidAddress'));
   const candidate = safeHttpUrl(values.get('info'), 8192);
   const info =
     candidate && /^\/.*api\/v1\/sources\/playback\/[\w-]{24}\/[\w-]{24}\/info$/.test(new URL(candidate).pathname)
@@ -75,7 +77,7 @@ export function readDevicePlayback(hash: string): Playback & { info?: string; wo
   return {
     url,
     kind: kind as Playback['kind'],
-    title: values.get('title')?.slice(0, 300) || '设备直连播放',
+    title: values.get('title')?.slice(0, 300) || t('customSources.playback.directDevice'),
     path: '/device-playback',
     mode: values.get('mode') === 'live' ? 'live' : 'vod',
     ...(info ? { info, workspace: info.replace(/\/info$/, '/workspace') } : {}),

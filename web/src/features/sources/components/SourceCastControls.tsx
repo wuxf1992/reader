@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { useEffect, useState, type RefObject } from 'react';
 import { Button } from '../../../ui/toolkit.tsx';
 import '../styles/playback.css';
@@ -72,7 +73,7 @@ export function loadCastSdk(): Promise<void> {
       else {
         script.remove();
         loading = undefined;
-        reject(new Error('无法加载 Google Cast，请检查浏览器或网络。'));
+        reject(new Error(t('customSources.cast.loadGoogleFailed')));
       }
     }
     castWindow().__onGCastApiAvailable = (available) => {
@@ -108,6 +109,7 @@ export function SourceCastControls({
   remoteDisabled?: boolean | undefined;
   isLive?: boolean | undefined;
 }) {
+  useI18n();
   const [airplay, setAirplay] = useState(false);
   const [remote, setRemote] = useState(false);
   const [ready, setReady] = useState(false);
@@ -141,14 +143,14 @@ export function SourceCastControls({
     setConnected(false);
   }, [media, url, remoteDisabled]);
 
-  const failed = () => setMessage('未能连接电视。请确认手机和电视在同一局域网，且电视支持对应协议。');
+  const failed = () => setMessage(t('customSources.cast.connectionFailed'));
 
   async function copyUrl() {
     if (!castUrl) return;
     try {
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(castUrl);
-        setMessage('已复制直链，可粘贴到投屏应用或播放器。');
+        setMessage(t('customSources.cast.directUrlCopied'));
         return;
       }
       const textarea = document.createElement('textarea');
@@ -160,9 +162,9 @@ export function SourceCastControls({
       textarea.select();
       const copied = typeof document.execCommand === 'function' && document.execCommand('copy');
       textarea.remove();
-      setMessage(copied ? '已复制直链，可粘贴到投屏应用或播放器。' : '复制失败，请手动复制视频地址。');
+      setMessage(copied ? t('customSources.cast.directUrlCopied') : t('customSources.cast.copyFailed'));
     } catch {
-      setMessage('复制失败，请手动复制视频地址。');
+      setMessage(t('customSources.cast.copyFailed'));
     }
   }
 
@@ -178,7 +180,7 @@ export function SourceCastControls({
             }
           }}
         >
-          AirPlay 投屏
+          {t('customSources.cast.airplay')}
         </Button>
       )}
       {canGoogle && (
@@ -187,7 +189,7 @@ export function SourceCastControls({
           onClick={() => {
             if (!ready) {
               setBusy(true);
-              setMessage('正在准备 Google Cast…');
+              setMessage(t('customSources.cast.preparingGoogle'));
               void loadCastSdk()
                 .then(() => {
                   const w = castWindow();
@@ -196,7 +198,7 @@ export function SourceCastControls({
                     autoJoinPolicy: w.chrome!.cast.AutoJoinPolicy.ORIGIN_SCOPED,
                   });
                   setReady(true);
-                  setMessage('已准备好，请点击 Google Cast 投屏选择电视。');
+                  setMessage(t('customSources.cast.googleReady'));
                 })
                 .catch(failed)
                 .finally(() => setBusy(false));
@@ -222,7 +224,7 @@ export function SourceCastControls({
                   track.trackContentId = castSubtitleUrl;
                   track.trackContentType = 'text/vtt';
                   track.subtype = sdk.TextTrackType?.SUBTITLES ?? 'SUBTITLES';
-                  track.name = subtitleLabel || '字幕';
+                  track.name = subtitleLabel || t('media.subtitle.label');
                   if (subtitleLanguage) track.language = subtitleLanguage;
                   info.tracks = [track];
                 }
@@ -233,13 +235,17 @@ export function SourceCastControls({
                 await session.loadMedia(request);
                 media.current?.pause();
                 setConnected(true);
-                setMessage('已将视频源地址发送到电视。');
+                setMessage(t('customSources.cast.sentToTv'));
               })
               .catch(failed)
               .finally(() => setBusy(false));
           }}
         >
-          {busy ? '正在连接…' : ready ? 'Google Cast 投屏' : '准备 Google Cast'}
+          {busy
+            ? t('customSources.cast.connecting')
+            : ready
+              ? t('customSources.cast.google')
+              : t('customSources.cast.prepareGoogle')}
         </Button>
       )}
       {canRemote && (
@@ -247,13 +253,13 @@ export function SourceCastControls({
           onClick={() => {
             const video = media.current as RemoteVideo | null;
             if (!video || video.currentSrc.startsWith('blob:')) {
-              setMessage('此浏览器无法直接投屏当前流，请使用 Web Video Caster 或复制直链。');
+              setMessage(t('customSources.cast.streamUnsupported'));
               return;
             }
             void video.remote?.prompt().catch(failed);
           }}
         >
-          选择投屏设备
+          {t('customSources.cast.selectDevice')}
         </Button>
       )}
       {connected && (
@@ -261,10 +267,10 @@ export function SourceCastControls({
           onClick={() => {
             castWindow().cast?.framework.CastContext.getInstance().getCurrentSession()?.endSession(true);
             setConnected(false);
-            setMessage('已停止电视播放。');
+            setMessage(t('customSources.cast.stopped'));
           }}
         >
-          停止投屏
+          {t('customSources.cast.stop')}
         </Button>
       )}
       {wvcUrl && (
@@ -272,18 +278,13 @@ export function SourceCastControls({
           Web Video Caster
         </a>
       )}
-      {castUrl && <Button onClick={() => void copyUrl()}>复制直链</Button>}
-      {httpCastHint && !message && (
-        <p className="source-cast-hint">当前为 HTTP 页面，无法直接调用 Google Cast，可使用 Web Video Caster 或复制直链。</p>
-      )}
+      {castUrl && <Button onClick={() => void copyUrl()}>{t('customSources.cast.copyDirectUrl')}</Button>}
+      {httpCastHint && !message && <p className="source-cast-hint">{t('customSources.cast.httpHint')}</p>}
       {message && <p role="status">{message}</p>}
       <details>
-        <summary>投屏说明</summary>
-        <p>
-          Safari 支持 AirPlay，HTTPS 下的 Chrome 支持 Google Cast；HTTP 页面或 DLNA/Roku/三星/LG 电视可通过 Web Video
-          Caster 或复制直链投屏。手机与电视需在同一局域网。
-        </p>
-        <p>投屏向电视发送视频源地址，由电视连接视频源。源站限制或格式不兼容仍可能导致电视无法播放。</p>
+        <summary>{t('customSources.cast.about')}</summary>
+        <p>{t('customSources.cast.supportedDevices')}</p>
+        <p>{t('customSources.cast.sourceRestrictions')}</p>
       </details>
     </div>
   );

@@ -224,7 +224,7 @@ const FLOW_STYLESHEET = `
  * padding on each side: a 438px box inside a 390px scroller, so the column is 48px
  * wider than the page it is paginated into and the next column bleeds into the page
  * margin. The reader sees the first characters of the next page down the right edge
- * of the current one, which is the reported "左右翻页的样式不对" as much as the
+ * of the current one, which is the reported "the page-turn style is wrong" as much as the
  * animation is.
  *
  * Declared on the host as well as on its descendants, because the book's own markup
@@ -250,6 +250,19 @@ const FLOW_STYLESHEET = `
   font-family: var(--reader-font-family, inherit);
   text-align: var(--reader-text-align, inherit);
   isolation: isolate;
+}
+.book-flow [data-reader-mark='translation'] {
+  display: block;
+  margin-block: 0.25em 0.55em;
+  border-inline-start: 0.15em solid var(--reader-accent, currentColor);
+  padding-inline-start: 0.65em;
+  font-size: 0.9em;
+  font-weight: normal;
+  text-indent: 0;
+  text-align: start;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: inherit;
 }
 /*
  * Paged: the column *is* the page.
@@ -279,7 +292,7 @@ const FLOW_STYLESHEET = `
  * distance is clientWidth - 2M, so the page the reader is looking at is
  * clientWidth wide while a page *step* is clientWidth - 2M — and the M px at the
  * right edge of every page are the first characters of the next one. That is the
- * bleed the reader photographed down the right edge ("左右翻页的样式不对"), and it is
+ * bleed the reader photographed down the right edge ("the page-turn style is wrong"), and it is
  * a geometry bug rather than an animation one.
  *
  * Setting the gap to *both* margins makes the two agree: a step is
@@ -385,7 +398,7 @@ const FLOW_STYLESHEET = `
  * A page turn moves a page's worth of text, not a few pixels of wobble.
  *
  * The old keyframes translated by 8px and dropped the opacity to 0.4, and that is
- * what the report — "左右翻页的样式不对" — is looking at. Eight pixels on a 390px
+ * what the report — "the page-turn style is wrong" — is looking at. Eight pixels on a 390px
  * screen is 2% of a page: it reads as the text twitching rather than as a page
  * being turned, and the 0.4 opacity makes the *whole* page flash grey on every
  * turn, which is worse in a night theme than no animation at all.

@@ -1,6 +1,22 @@
+import { t } from './i18n/index.ts';
 export type ChineseVariant = 'original' | 'simplified' | 'traditional';
 export const CHINESE_VARIANTS = [
-  { value: 'original', label: '原文' },
-  { value: 'simplified', label: '简体' },
-  { value: 'traditional', label: '繁体' },
+  {
+    value: 'original',
+    get label() {
+      return t('custom.original');
+    },
+  },
+  {
+    value: 'simplified',
+    get label() {
+      return t('custom.simplified');
+    },
+  },
+  {
+    value: 'traditional',
+    get label() {
+      return t('custom.traditional');
+    },
+  },
 ] as const;

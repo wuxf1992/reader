@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { describeError } from '../../../api/errors.ts';
@@ -27,6 +28,7 @@ export function ExtensionMediaPanel({
   request: SourceSearchRequest | null;
   returnState: { returnTo: string };
 }) {
+  useI18n();
   const runtime = useRuntime();
   const [pool, setPool] = useState('');
   const [searchPage, setSearchPage] = useState<ExtensionPage | null>(null);
@@ -109,7 +111,11 @@ export function ExtensionMediaPanel({
     <div className="source-bridge-panel" aria-busy={busy !== 'idle'}>
       <div className="source-bridge-bar">
         <div className="source-bridge-bar-left">
-          <div className="source-bridge-pools" role="group" aria-label={`${item.label}来源池`}>
+          <div
+            className="source-bridge-pools"
+            role="group"
+            aria-label={t('customSources.search.poolLabel', { source: item.label })}
+          >
             {poolOptions.map((option) => (
               <button
                 key={option.value}
@@ -131,21 +137,21 @@ export function ExtensionMediaPanel({
           >
             <Icon name="search" size={14} />
             {busy === 'search'
-              ? '正在搜索…'
+              ? t('sources.catalog.searching')
               : queryChanged
-                ? `搜索「${query}」`
+                ? t('customSources.search.queryAction', { query: query })
                 : searchPage
-                  ? '重新搜索'
-                  : `搜索${item.label}`}
+                  ? t('sources.search.restart')
+                  : t('customSources.search.sourceAction', { source: item.label })}
           </button>
         </div>
         <div className="source-bridge-bar-right">
           <Link className="source-bridge-link" to={sourceExploreLink(item)} state={returnState}>
-            浏览
+            {t('customSources.browse.action')}
             <Icon name="chevron-right" size={16} />
           </Link>
           <Link className="source-bridge-link" to={sourceSearchLink(item, query, pool)} state={returnState}>
-            完整播放页
+            {t('customSources.playback.fullPlayer')}
             <Icon name="chevron-right" size={16} />
           </Link>
         </div>
@@ -166,10 +172,10 @@ export function ExtensionMediaPanel({
       {busy !== 'idle' && (
         <p className="source-bridge-status" role="status">
           {busy === 'search'
-            ? `正在搜索${item.label}…`
+            ? t('customSources.search.searchingSourcePending', { source: item.label })
             : busy === 'episodes'
-              ? '正在读取剧集目录…'
-              : '正在解析播放地址…'}
+              ? t('customSources.playback.loadingEpisodes')
+              : t('customSources.playback.resolvingAddress')}
         </p>
       )}
 
@@ -191,7 +197,7 @@ export function ExtensionMediaPanel({
       {view?.isEpisodesView ? (
         <>
           <div className="source-bridge-episodes-head">
-            <h3>{view.sectionTitle || '剧集列表'}</h3>
+            <h3>{view.sectionTitle || t('customSources.playback.episodeList')}</h3>
             {searchPage && (
               <button
                 type="button"
@@ -199,12 +205,12 @@ export function ExtensionMediaPanel({
                 disabled={busy !== 'idle'}
                 onClick={() => setEpisodesPage(null)}
               >
-                返回搜索结果
+                {t('customSources.search.backToResults')}
               </button>
             )}
           </div>
           {view.items.length === 0 ? (
-            <p className="source-bridge-status">{view.emptyText || '暂无可播放剧集。'}</p>
+            <p className="source-bridge-status">{view.emptyText || t('customSources.playback.noEpisodes')}</p>
           ) : (
             <div className="source-bridge-episodes">
               {view.items.map((episode, index) => {
@@ -248,7 +254,8 @@ export function ExtensionMediaPanel({
         view.items.length === 0 ? (
           <div className="source-bridge-bar">
             <p className="source-bridge-status">
-              {view.emptyText || `没有在${item.label}找到「${lastQueryRef.current}」。`}
+              {view.emptyText ||
+                t('customSources.search.emptyMedia', { source: item.label, query: lastQueryRef.current })}
             </p>
             {view.suggestBackupPool && (
               <button
@@ -257,7 +264,7 @@ export function ExtensionMediaPanel({
                 disabled={busy !== 'idle'}
                 onClick={() => setPool('backup')}
               >
-                改用备用源搜索
+                {t('customSources.search.tryBackup')}
               </button>
             )}
           </div>
@@ -279,7 +286,7 @@ export function ExtensionMediaPanel({
                     disabled={busy !== 'idle'}
                     onClick={() => void runFormAction(entry.primaryForm!, 'episodes')}
                   >
-                    {entry.primaryForm.submit || '查看剧集'}
+                    {entry.primaryForm.submit || t('customSources.playback.viewEpisodes')}
                   </button>
                 )}
               </article>

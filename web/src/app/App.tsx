@@ -1,4 +1,4 @@
-import { pageTitle } from './page-title.ts';
+import { applyPageTitle } from './page-title.ts';
 import { useEffect, useLayoutEffect, type ReactNode } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuthStore } from '../shared/stores/auth.store.ts';
@@ -8,6 +8,7 @@ import { AppNav, navMode } from './AppNav.tsx';
 import { playerPath } from '../features/media/stores/playback.store.ts';
 import { rememberLoginTheme, ThemeController } from '../shared/theme/theme.ts';
 import { useMediaEnabled } from '../shared/stores/features.ts';
+import { useI18n } from '../shared/i18n/index.ts';
 
 export function AppShell() {
   return (
@@ -35,7 +36,7 @@ function AuthenticatedShell() {
   }, [runtime, location.pathname, media]);
   const mode = !media && location.pathname.startsWith('/media') ? 'push' : navMode(location.pathname);
   useEffect(() => {
-    document.title = pageTitle(location.pathname);
+    applyPageTitle(location.pathname);
   }, [location.pathname]);
   // "/" goes to search from anywhere a keystroke is not already text or a reading/playback command.
   useEffect(() => {
@@ -95,12 +96,13 @@ export function AuthBoundary({ children }: { children?: ReactNode }) {
 /** Media routes: the page itself. Theme and navigation belong to AuthenticatedShell. */
 export function MediaLayout() {
   const enabled = useMediaEnabled();
+  const { t } = useI18n();
   if (!enabled)
     return (
       <section className="media-screen media-page" role="status">
-        <h1>影音模块未启用</h1>
-        <p>请联系管理员检查全站开关及你的影音权限。</p>
-        <Link to="/">返回首页</Link>
+        <h1>{t('common.media.disabledTitle')}</h1>
+        <p>{t('common.media.disabledBody')}</p>
+        <Link to="/">{t('common.action.backHome')}</Link>
       </section>
     );
   return <Outlet />;

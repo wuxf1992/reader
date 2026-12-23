@@ -1,3 +1,4 @@
+import { t, useI18n } from '../shared/i18n/index.ts';
 import { type JSX, useState } from 'react';
 import { MIN_BRIGHTNESS } from '../render/theme.ts';
 import { CHINESE_VARIANTS } from '../shared/chinese-variant.ts';
@@ -32,15 +33,28 @@ const FONT_SIZE_BASE = 20;
 
 type SettingsSection = 'quick' | 'text' | 'theme' | 'behavior' | 'display' | 'speech';
 const SETTINGS_TITLES: Record<SettingsSection, string> = {
-  quick: '阅读设置',
-  text: '字体与间距',
-  theme: '全部配色',
-  behavior: '翻页与点击',
-  display: '显示设置',
-  speech: '朗读',
+  get quick() {
+    return t('reader.chrome.readingSettings');
+  },
+  get text() {
+    return t('custom.reader.fontAndSpacing');
+  },
+  get theme() {
+    return t('custom.reader.allColors');
+  },
+  get behavior() {
+    return t('custom.reader.pageTurnsAndTaps');
+  },
+  get display() {
+    return t('custom.reader.displaySettings');
+  },
+  get speech() {
+    return t('reader.tools.tab.speech');
+  },
 };
 
 export function ReaderSettings({ state, handlers }: { state: ChromeState; handlers: ChromeHandlers }): JSX.Element {
+  useI18n();
   const [section, setSection] = useState<SettingsSection>(state.settingsTab === 'speech' ? 'speech' : 'quick');
   const [directSpeech, setDirectSpeech] = useState(state.settingsTab === 'speech');
   const theme = handlers.theme(),
@@ -57,7 +71,7 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
         section !== 'quick' ? (
           <IconButton
             icon="arrow-left"
-            label="返回阅读设置"
+            label={t('custom.reader.backToReadingSettings')}
             onClick={() => {
               setDirectSpeech(false);
               setSection('quick');
@@ -67,22 +81,22 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
       }
       footer={
         section === 'quick' ? (
-          <nav className="reader-settings-links" aria-label="详细阅读设置">
+          <nav className="reader-settings-links" aria-label={t('custom.reader.detailedReadingSettings')}>
             <button type="button" onClick={() => setSection('behavior')}>
-              <span>翻页与点击</span>
+              <span>{t('custom.reader.pageTurnsAndTaps')}</span>
               <Icon name="chevron-right" size={16} />
             </button>
             <button type="button" onClick={() => setSection('display')}>
-              <span>显示设置</span>
+              <span>{t('custom.reader.displaySettings')}</span>
               <Icon name="chevron-right" size={16} />
             </button>
             <button type="button" onClick={() => setSection('speech')}>
-              <span>朗读设置</span>
+              <span>{t('custom.reader.readAloudSettings')}</span>
               <Icon name="chevron-right" size={16} />
             </button>
             {handlers.onTools && (
               <button type="button" onClick={handlers.onTools}>
-                <span>阅读工具</span>
+                <span>{t('reader.tools.title')}</span>
                 <Icon name="chevron-right" size={16} />
               </button>
             )}
@@ -93,7 +107,7 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
       {section === 'quick' ? (
         <div className="reader-settings-home">
           <SliderRow
-            label="页面亮度"
+            label={t('custom.reader.pageBrightness')}
             value={state.brightness}
             min={MIN_BRIGHTNESS}
             max={1}
@@ -103,22 +117,22 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
           />
           {state.layout !== 'fixed' && (
             <div className="reader-font-size">
-              <span>字号</span>
-              <div className="reader-size-stepper" role="group" aria-label="字号">
+              <span>{t('reader.settings.fontSize')}</span>
+              <div className="reader-size-stepper" role="group" aria-label={t('reader.settings.fontSize')}>
                 <IconButton
                   icon="minus"
-                  label="减小字号"
+                  label={t('custom.reader.decreaseFontSize')}
                   disabled={state.fontScale <= 0.8}
                   onClick={() =>
                     handlers.onSetting({ fontScale: Math.max(0.8, Math.round((state.fontScale - 0.05) * 100) / 100) })
                   }
                 />
-                <output aria-live="polite" aria-label="当前字号">
+                <output aria-live="polite" aria-label={t('custom.reader.currentFontSize')}>
                   {Math.round(state.fontScale * FONT_SIZE_BASE)}
                 </output>
                 <IconButton
                   icon="plus"
-                  label="增大字号"
+                  label={t('custom.reader.increaseFontSize')}
                   disabled={state.fontScale >= 2.2}
                   onClick={() =>
                     handlers.onSetting({ fontScale: Math.min(2.2, Math.round((state.fontScale + 0.05) * 100) / 100) })
@@ -126,12 +140,12 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
                 />
               </div>
               <button type="button" className="reader-font-more" onClick={() => setSection('text')}>
-                字体与间距
+                {t('custom.reader.fontAndSpacing')}
                 <Icon name="chevron-right" size={14} />
               </button>
             </div>
           )}
-          <div className="reader-quick-themes" role="group" aria-label="常用配色">
+          <div className="reader-quick-themes" role="group" aria-label={t('custom.reader.favoriteColors')}>
             {favorites.map((id) => {
               const option = themeOptions.find((item) => item.value === id)!;
               const tokens = themeTokens(resolveTheme(id, theme.surface.mode));
@@ -139,7 +153,7 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
                 <button
                   type="button"
                   key={id}
-                  aria-label={`配色：${option.label}`}
+                  aria-label={t('custom.reader.colorP', { p0: option.label })}
                   aria-pressed={selected === id}
                   onClick={() => handlers.onTheme(selectTheme(theme.preference, id))}
                 >
@@ -154,11 +168,11 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
               <span className="reader-quick-color">
                 <Icon name="palette" size={20} />
               </span>
-              <span>更多配色</span>
+              <span>{t('custom.reader.moreColors')}</span>
             </button>
           </div>
           <SwitchRow
-            label="跟随系统明暗"
+            label={t('custom.reader.followSystemAppearance')}
             hint=""
             checked={theme.preference.mode === 'system'}
             onChange={(follow) =>
@@ -192,7 +206,7 @@ function SettingsBody({
     return (
       <>
         <SliderRow
-          label="字号"
+          label={t('reader.settings.fontSize')}
           value={Math.round(state.fontScale * FONT_SIZE_BASE)}
           min={16}
           max={44}
@@ -201,35 +215,44 @@ function SettingsBody({
           onChange={(fontSize) => handlers.onSetting({ fontScale: fontSize / FONT_SIZE_BASE })}
         />
         <SelectRow
-          label="字体"
+          label={t('reader.settings.font')}
           options={[
-            { value: 'inherit', label: '原书' },
-            { value: 'system-ui, -apple-system, "Noto Sans SC", sans-serif', label: '系统黑体' },
-            { value: '"Songti SC", "Noto Serif SC", "Source Han Serif SC", SimSun, serif', label: '宋体' },
-            { value: '"Kaiti SC", KaiTi, "Noto Serif SC", serif', label: '楷体' },
-            { value: '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif', label: '苹方/雅黑' },
+            { value: 'inherit', label: t('reader.settings.original') },
+            { value: 'system-ui, -apple-system, "Noto Sans SC", sans-serif', label: t('reader.settings.fontSans') },
+            {
+              value: '"Songti SC", "Noto Serif SC", "Source Han Serif SC", SimSun, serif',
+              label: t('reader.settings.fontSong'),
+            },
+            { value: '"Kaiti SC", KaiTi, "Noto Serif SC", serif', label: t('reader.settings.fontKai') },
+            {
+              value: '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif',
+              label: t('reader.settings.fontPingFang'),
+            },
           ]}
           value={state.fontFamily}
           onChange={(fontFamily) => handlers.onSetting({ fontFamily })}
         />
         <SegmentedRow
-          label="行距"
-          options={LINE_HEIGHT_LADDER.map((value) => ({ value, label: value === 'inherit' ? '原书' : value }))}
+          label={t('reader.settings.lineHeight')}
+          options={LINE_HEIGHT_LADDER.map((value) => ({
+            value,
+            label: value === 'inherit' ? t('reader.settings.original') : value,
+          }))}
           value={state.lineHeight}
           onChange={(lineHeight) => handlers.onSetting({ lineHeight })}
         />
         <SegmentedRow
-          label="对齐"
+          label={t('reader.settings.align')}
           options={[
-            { value: 'inherit', label: '原书' },
-            { value: 'start', label: '左对齐' },
-            { value: 'justify', label: '两端对齐' },
+            { value: 'inherit', label: t('reader.settings.original') },
+            { value: 'start', label: t('reader.settings.alignStart') },
+            { value: 'justify', label: t('reader.settings.alignJustify') },
           ]}
           value={state.textAlign}
           onChange={(value) => handlers.onSetting({ textAlign: value as AppSettings['textAlign'] })}
         />
         <SegmentedRow
-          label="繁简转换（全局）"
+          label={t('custom.reader.chineseCharacterConversionGlobal')}
           options={[...CHINESE_VARIANTS]}
           value={state.chineseVariant ?? 'original'}
           onChange={(value) => handlers.onSetting({ chineseVariant: value as AppSettings['chineseVariant'] })}
@@ -237,30 +260,34 @@ function SettingsBody({
         {state.showTxtRows && (
           <>
             <SliderRow
-              label="段落缩进"
+              label={t('reader.settings.indent')}
               value={state.txtIndent}
               min={0}
               max={4}
               step={0.25}
-              format={(value) => (value === 0 ? '无' : `${value.toFixed(2)} 字`)}
+              format={(value) =>
+                value === 0 ? t('reader.settings.none') : t('custom.reader.pEm', { p0: value.toFixed(2) })
+              }
               onChange={(txtIndent) => handlers.onSetting({ txtIndent })}
             />
             <SliderRow
-              label="段间距"
+              label={t('reader.settings.paragraphGap')}
               value={state.txtParagraphGap}
               min={0}
               max={1.5}
               step={0.05}
-              format={(value) => (value === 0 ? '无' : `${value.toFixed(2)} 字`)}
+              format={(value) =>
+                value === 0 ? t('reader.settings.none') : t('custom.reader.pEm', { p0: value.toFixed(2) })
+              }
               onChange={(txtParagraphGap) => handlers.onSetting({ txtParagraphGap })}
             />
             {state.showEncodingRow && (
               <SelectRow
-                label="TXT 编码"
+                label={t('reader.settings.txtEncoding')}
                 options={['', 'utf-8', 'gb18030', 'big5', 'shift_jis', 'euc-jp', 'euc-kr', 'utf-16le', 'utf-16be'].map(
                   (value) => ({
                     value,
-                    label: value || '自动识别',
+                    label: value || t('reader.settings.autoDetect'),
                   }),
                 )}
                 value={state.txtEncoding}
@@ -274,10 +301,10 @@ function SettingsBody({
   if (section === 'display')
     return (
       <>
-        <SectionTitle>页面留白</SectionTitle>
+        <SectionTitle>{t('custom.reader.pageMargins')}</SectionTitle>
         {state.layout !== 'fixed' && (
           <SliderRow
-            label="基础页边距"
+            label={t('custom.reader.basePageMargin')}
             value={state.pageMargin}
             min={0}
             max={4}
@@ -289,7 +316,14 @@ function SettingsBody({
         {(['top', 'bottom', 'left', 'right'] as const).map((edge, index) => (
           <SliderRow
             key={edge}
-            label={['上边距', '下边距', '左边距', '右边距'][index]!}
+            label={
+              [
+                t('custom.reader.topMargin'),
+                t('custom.reader.bottomMargin'),
+                t('custom.reader.leftMargin'),
+                t('custom.reader.rightMargin'),
+              ][index]!
+            }
             value={(state.pageInsets ?? DEFAULT_APP_SETTINGS.pageInsets)[edge]}
             min={0}
             max={80}
@@ -302,7 +336,7 @@ function SettingsBody({
             }
           />
         ))}
-        <SectionTitle>页眉页脚</SectionTitle>
+        <SectionTitle>{t('reader.settings.readouts')}</SectionTitle>
         {READOUT_FIELDS.map(({ key, label }) => (
           <SelectRow
             key={key}
@@ -318,10 +352,10 @@ function SettingsBody({
     <>
       {state.layout !== 'fixed' && (
         <SegmentedRow
-          label="翻页方式"
+          label={t('reader.settings.flow')}
           options={[
-            { value: 'scroll', label: '滚动' },
-            { value: 'paged', label: '翻页' },
+            { value: 'scroll', label: t('reader.settings.flowScroll') },
+            { value: 'paged', label: t('reader.settings.flowPaged') },
           ]}
           value={state.mode}
           onChange={(value) => handlers.onSetting({ mode: value as AppSettings['mode'] })}
@@ -329,21 +363,21 @@ function SettingsBody({
       )}
       {state.layout !== 'fixed' && state.mode === 'scroll' && (
         <SegmentedRow
-          label="专注模式"
+          label={t('reader.settings.focus')}
           options={[
-            { value: 'off', label: '关' },
-            { value: 'on', label: '开' },
+            { value: 'off', label: t('reader.settings.off') },
+            { value: 'on', label: t('reader.settings.on') },
           ]}
           value={state.focusMode ? 'on' : 'off'}
           onChange={(value) => handlers.onSetting({ focus: value === 'on' })}
         />
       )}
       <SegmentedRow
-        label="翻页动画"
+        label={t('reader.settings.animation')}
         options={[
-          { value: 'slide', label: '滑动' },
-          { value: 'fade', label: '淡入' },
-          { value: 'none', label: '无' },
+          { value: 'slide', label: t('reader.settings.animationSlide') },
+          { value: 'fade', label: t('reader.settings.animationFade') },
+          { value: 'none', label: t('reader.settings.none') },
         ]}
         value={state.pageAnimation}
         onChange={(value) => handlers.onSetting({ pageAnimation: value as AppSettings['pageAnimation'] })}
@@ -355,10 +389,10 @@ function SettingsBody({
       {state.pdfMode !== 'none' && handlers.onPdfMode ? (
         <>
           <SegmentedRow
-            label="PDF 解析"
+            label={t('reader.settings.pdfMode')}
             options={[
-              { value: 'pdfjs', label: '原版页面' },
-              { value: 'enhanced', label: '增强解析' },
+              { value: 'pdfjs', label: t('reader.settings.pdfPages') },
+              { value: 'enhanced', label: t('reader.settings.pdfEnhanced') },
             ]}
             value={state.pdfMode}
             disabled={state.pdfModeBusy}
@@ -366,17 +400,17 @@ function SettingsBody({
           />
           <p className="reader-setting-hint">
             {state.pdfMode === 'enhanced'
-              ? '按书签把文字整理成章节，可调字号、朗读、批注，并显示插图、表格和公式。'
-              : '保留原书版式；切到增强解析可像 EPUB 一样阅读（仅这本书，下次打开仍然有效）。'}
+              ? t('custom.reader.organizeTextIntoChaptersUsing')
+              : t('reader.settings.pdfPagesHint')}
           </p>
         </>
       ) : null}
       {state.showFitRow && (
         <SegmentedRow
-          label="图片适配"
+          label={t('reader.settings.fit')}
           options={[
-            { value: 'contain', label: '完整' },
-            { value: 'width', label: '适宽' },
+            { value: 'contain', label: t('reader.settings.fitContain') },
+            { value: 'width', label: t('reader.settings.fitWidth') },
           ]}
           value={state.fit}
           onChange={(value) => handlers.onSetting({ fit: value as AppSettings['fit'] })}
@@ -384,10 +418,10 @@ function SettingsBody({
       )}
       {state.showDirectionRow && (
         <SegmentedRow
-          label="翻页方向"
+          label={t('reader.settings.direction')}
           options={[
-            { value: 'ltr', label: '左→右' },
-            { value: 'rtl', label: '右→左' },
+            { value: 'ltr', label: t('reader.settings.ltr') },
+            { value: 'rtl', label: t('reader.settings.rtl') },
           ]}
           value={state.comicDirection}
           onChange={(value) => handlers.onSetting({ comicDirection: value as AppSettings['comicDirection'] })}
@@ -399,9 +433,9 @@ function SettingsBody({
           handlers.onTheme(selectTheme(handlers.theme().preference, 'paper-white'));
         }}
       >
-        应用电纸书预设
+        {t('reader.settings.einkApply')}
       </Button>
-      <p className="muted">白纸主题、分页、无翻页动画。屏幕刷新由设备控制。</p>
+      <p className="muted">{t('custom.reader.whitePaperPagedReadingAnd')}</p>
     </>
   );
 }

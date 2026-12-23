@@ -10,13 +10,30 @@ import { Icon } from '../../../ui/icon.tsx';
 import { playerPath } from '../../media/stores/playback.store.ts';
 import '../styles/mine.css';
 import { useMediaEnabled } from '../../../shared/stores/features.ts';
+import { useI18n } from '../../../shared/i18n/index.ts';
+import { LocalePicker } from '../../../ui/locale-picker.tsx';
 
-export const SETTINGS_SECTIONS = [
-  { id: 'theme', title: '外观与主题' },
-  { id: 'shelf', title: '书架' },
-  { id: 'browse', title: '影音浏览' },
-  { id: 'playback', title: '播放' },
-] as const;
+/** 界面语言: the first thing on the appearance tab, per device like the rest of it. */
+function LanguageSettings() {
+  const { t, tParts, locale, preference } = useI18n();
+  return (
+    <section className="language-settings" aria-labelledby="settings-language-title">
+      <div className="theme-settings-card">
+        <div className="theme-settings-row">
+          <span id="settings-language-title">{t('settings.language.title')}</span>
+          <LocalePicker className="theme-chips" label={t('settings.language.title')} />
+        </div>
+      </div>
+      <p className="settings-note">
+        {preference === 'auto'
+          ? tParts('settings.language.autoResolved', { language: <strong>{t(`common.locale.${locale}`)}</strong> })
+          : t('settings.language.note')}
+      </p>
+    </section>
+  );
+}
+
+export const SETTINGS_SECTIONS = [{ id: 'theme' }, { id: 'shelf' }, { id: 'browse' }, { id: 'playback' }] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]['id'];
 
 function isSection(value: string | null | undefined): value is SettingsSection {
@@ -35,6 +52,7 @@ function isSection(value: string | null | undefined): value is SettingsSection {
  * not a second setting.
  */
 export function SettingsPage() {
+  const { t } = useI18n();
   const media = useMediaEnabled();
   const sections = SETTINGS_SECTIONS.filter((section) => media || section.id === 'theme' || section.id === 'shelf');
   const runtime = useRuntime();
@@ -54,9 +72,14 @@ export function SettingsPage() {
   };
 
   return (
-    <MediaPageFrame className="media-secondary-page settings-page" title="偏好设置" backTo="/me" backLabel="返回我的">
+    <MediaPageFrame
+      className="media-secondary-page settings-page"
+      title={t('nav.title.settings')}
+      backTo="/me"
+      backLabel={t('settings.backToMe')}
+    >
       <div className="settings-body">
-        <div className="settings-tabs" role="tablist" aria-label="设置分类">
+        <div className="settings-tabs" role="tablist" aria-label={t('settings.tabs')}>
           {sections.map((section, index) => (
             <button
               type="button"
@@ -89,7 +112,7 @@ export function SettingsPage() {
                 select(sections[target]!.id, true);
               }}
             >
-              {section.title}
+              {t(`settings.section.${section.id}`)}
             </button>
           ))}
         </div>
@@ -107,14 +130,19 @@ export function SettingsPage() {
                 : '')
           }
         >
-          {active === 'theme' && <ThemeSettings scope={scope} />}
+          {active === 'theme' && (
+            <>
+              <LanguageSettings />
+              <ThemeSettings scope={scope} />
+            </>
+          )}
           {active === 'shelf' && (
             <>
               <ShelfSettingsFields settings={settings} onPatch={patch} />
               <Link className="settings-link" to="/me/opds" state={{ returnTo: '/me/settings?section=shelf' }}>
                 <span>
-                  <strong>连接外部阅读器</strong>
-                  <small>通过 OPDS，让其他阅读器只读访问你的书架</small>
+                  <strong>{t('settings.opds.title')}</strong>
+                  <small>{t('settings.opds.hint')}</small>
                 </span>
                 <Icon name="chevron-right" size={16} />
               </Link>
@@ -122,7 +150,7 @@ export function SettingsPage() {
           )}
           {active === 'browse' && (
             <>
-              <p className="settings-note">仅影响影音页面，在当前设备为此服务器和账号保存</p>
+              <p className="settings-note">{t('settings.browse.note')}</p>
               <MediaBrowseSettings scope={scope} />
             </>
           )}

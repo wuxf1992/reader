@@ -5,8 +5,10 @@ import { MediaSearch } from '../components/search.tsx';
 import { MediaPageFrame } from '../components/MediaPageFrame.tsx';
 import type { MediaChannel } from '../api/media-api.ts';
 import { MediaSourceSearchSection } from '../../sources/components/HomeSourceSearch.tsx';
+import { useI18n } from '../../../shared/i18n/index.ts';
 
 export function MediaSearchPage() {
+  const { t } = useI18n();
   const runtime = useRuntime(),
     navigate = useNavigate(),
     location = useLocation(),
@@ -23,7 +25,11 @@ export function MediaSearchPage() {
   const scope = (['all', 'video', 'music', 'audiobook'].includes(rawScope) ? rawScope : 'all') as MediaChannel | 'all';
   const query = params.get('q') ?? '';
   return (
-    <MediaPageFrame className="media-secondary-page" title="搜索" backLabel="返回搜索来源">
+    <MediaPageFrame
+      className="media-secondary-page"
+      title={t('common.search.submit')}
+      backLabel={t('media.search.back')}
+    >
       <MediaSearch
         key={seen.current.mount}
         api={runtime.mediaApi}

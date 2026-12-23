@@ -1,3 +1,7 @@
+import { findTvOutput } from '../../video/tv-output.ts';
+import { usePlaybackMessage, liveText } from '../../video/use-playback-message.ts';
+import type { LiveText } from '../../media/services/localized-text.ts';
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { registerBackLayer } from '../../../ui/back-layers.ts';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -66,23 +70,25 @@ const RULE_TYPE_LABELS: Record<string, string> = {
   'cms-xml': 'CMS XML',
   xbpq: 'XBPQ',
   appysv2: 'AppYsV2',
-  drpy: '已移植爬虫',
+  get drpy() {
+    return t('customMedia.portedCrawler');
+  },
 };
 
 function ruleCategoryOf(rule: RuleStatusItem): RuleCategory {
   return rule.category ?? (rule.type === 'unsupported' ? 'unsupported' : 'supported');
 }
 
-const NON_VOD_FALLBACK_REASON = '网盘、配置、推送或专用直播规则，不参与网页点播';
+const nonVodFallbackReason = () => t('customMedia.cloudStorageConfigurationPushDedicatedLiveRules');
 
 function ruleTypeLabel(rule: RuleStatusItem): string {
   const category = ruleCategoryOf(rule);
   if (category === 'non-vod') {
-    const reason = rule.reason || NON_VOD_FALLBACK_REASON;
+    const reason = rule.reason || nonVodFallbackReason();
     if (rule.type === 'unsupported' || rule.type === 'non-vod') return reason;
     return `${RULE_TYPE_LABELS[rule.type] ?? rule.type} · ${reason}`;
   }
-  if (rule.type === 'unsupported') return rule.reason || '未移植';
+  if (rule.type === 'unsupported') return rule.reason || t('customMedia.notPorted');
   return RULE_TYPE_LABELS[rule.type] ?? rule.type;
 }
 
@@ -155,6 +161,7 @@ const siteChoices = (page?: ExtensionPage) =>
     ?.fields.find((f) => f.key === 'site')?.options ?? [];
 
 function PosterThumb({ poster, title }: { poster?: string | undefined; title: string }) {
+  useI18n();
   const [broken, setBroken] = useState(false);
   useEffect(() => {
     setBroken(false);
@@ -203,6 +210,7 @@ function prewarmPlayerAssets(baseUrl: string) {
 }
 
 export function TvPage() {
+  useI18n();
   const { api } = useRuntime(),
     enabled = useMediaEnabled();
   const userId = useAuthStore((s) => (s.verifiedUser ?? s.session?.user)?.id);
@@ -214,15 +222,23 @@ export function TvPage() {
   });
   const source = sources.data?.find((s) => s.enabled && s.pluginId === 'reader.tv' && s.sourceType === 'video-tv');
   const scope = JSON.stringify([api.baseUrl, userId, source?.id]);
-  return <ScopedTvPage key={scope} scope={scope} source={source} pending={sources.isPending} failed={sources.isError} />;
+  return (
+    <ScopedTvPage key={scope} scope={scope} source={source} pending={sources.isPending} failed={sources.isError} />
+  );
 }
 
-function ScopedTvPage({ scope, source, pending, failed }: {
+function ScopedTvPage({
+  scope,
+  source,
+  pending,
+  failed,
+}: {
   scope: string;
   source: SourceInstance | undefined;
   pending: boolean;
   failed: boolean;
 }) {
+  const { locale } = useI18n();
   const { api } = useRuntime();
   const enabled = useMediaEnabled();
   const queryClient = useQueryClient();
@@ -287,16 +303,16 @@ function ScopedTvPage({ scope, source, pending, failed }: {
   const [srcEditId, setSrcEditId] = useState('');
   const [srcName, setSrcName] = useState('');
   const [srcUrl, setSrcUrl] = useState('');
-  const [sourceNotice, setSourceNotice] = useState('');
+  const [sourceNotice, setSourceNotice] = usePlaybackMessage('');
   const [favorites, setFavorites] = useState<string[]>(() => readFavorites(FAV_STORAGE_KEY));
   const [m3uCopied, setM3uCopied] = useState(false);
   const [activeChannelTitle, setActiveChannelTitle] = useState('');
   const [lastLiveTitle, setLastLiveTitle] = useState(() => readJson<{ title?: string }>(LAST_LIVE_KEY)?.title ?? '');
   const [playback, setPlayback] = useState<ExtensionPage['playback']>();
-  const [busy, setBusy] = useState(''),
-    [error, setError] = useState('');
+  const [busy, setBusy] = usePlaybackMessage(''),
+    [error, setError] = usePlaybackMessage('');
   const [configText, setConfigText] = useState(''),
-    [configNotice, setConfigNotice] = useState('');
+    [configNotice, setConfigNotice] = usePlaybackMessage('');
   const [ruleFilter, setRuleFilter] = useState<RuleFilter>('supported');
   const [probeReport, setProbeReport] = useState<ProbeReport | undefined>();
   const generation = useRef(0);
@@ -393,7 +409,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     async (
       action: string,
       values: Record<string, unknown>,
-      label: string,
+      label: LiveText,
       options?: { silent?: boolean; cacheKey?: string; persistCache?: boolean },
     ) => {
       if (!source) return;
@@ -418,7 +434,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                   ...next,
                   sections: [
                     {
-                      title: '搜索结果',
+                      title: t('customMedia.searchResults'),
                       items: [...(previous.sections?.[0]?.items ?? []), ...(next.sections?.[0]?.items ?? [])],
                     },
                   ],
@@ -431,7 +447,11 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         return next;
       } catch (reason) {
         if (generation.current === n && !options?.silent)
-          setError(reason instanceof Error ? reason.message : '来源访问失败，请换源后重试。');
+          setError(
+            liveText(() =>
+              reason instanceof Error ? reason.message : t('customMedia.couldNotAccessSourceTryAnotherSource'),
+            ),
+          );
       } finally {
         if (generation.current === n) setBusy('');
       }
@@ -469,7 +489,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
       void run(
         'live',
         { ...payload, ...(force ? { refresh: true } : {}) },
-        force ? '正在刷新频道…' : '正在加载直播频道…',
+        liveText(() => (force ? t('customMedia.refreshingChannels') : t('customMedia.loadingLiveChannels'))),
         favoritesOnlyMode ? undefined : { cacheKey: key, persistCache },
       );
     },
@@ -497,10 +517,26 @@ function ScopedTvPage({ scope, source, pending, failed }: {
   }, [mode, source?.id, enabled]);
 
   useEffect(() => {
-    if (mode !== 'vod' || !source || !enabled || results || bootstrap.isPending || (bootstrap.isPlaceholderData && bootstrap.isFetching)) return;
+    if (
+      mode !== 'vod' ||
+      !source ||
+      !enabled ||
+      results ||
+      bootstrap.isPending ||
+      (bootstrap.isPlaceholderData && bootstrap.isFetching)
+    )
+      return;
     void (params.get('q')?.trim()
-      ? run('search', { site: activeSite, query }, '正在搜索点播…')
-      : run('discover', { site: activeSite || firstSite, category }, '正在加载点播…'));
+      ? run(
+          'search',
+          { site: activeSite, query },
+          liveText(() => t('customMedia.searchingDemand')),
+        )
+      : run(
+          'discover',
+          { site: activeSite || firstSite, category },
+          liveText(() => t('customMedia.loadingDemand')),
+        ));
   }, [mode, source?.id, enabled, bootstrap.isPending, bootstrap.isPlaceholderData, bootstrap.isFetching, results]);
 
   // Clear stale handoff bar when returning via browser Back (bfcache).
@@ -529,13 +565,18 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     if (!source || !userId || !globalThis.crypto?.subtle) return;
     let active = true;
     const bytes = new TextEncoder().encode(userId + '\0' + source.id);
-    void crypto.subtle.digest('SHA-256', bytes).then((digest) => {
-      if (!active) return;
-      const hash = Array.from(new Uint8Array(digest, 0, 12), (byte) => byte.toString(16).padStart(2, '0')).join('');
-      playerScope.current = hash;
-      refreshLastChannel();
-    }).catch(() => {});
-    return () => { active = false; };
+    void crypto.subtle
+      .digest('SHA-256', bytes)
+      .then((digest) => {
+        if (!active) return;
+        const hash = Array.from(new Uint8Array(digest, 0, 12), (byte) => byte.toString(16).padStart(2, '0')).join('');
+        playerScope.current = hash;
+        refreshLastChannel();
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
   }, [api.baseUrl, source, userId, refreshLastChannel]);
 
   // Silently sync favorites and preferred lines when returning from the standalone live player.
@@ -554,7 +595,8 @@ function ScopedTvPage({ scope, source, pending, failed }: {
   // Preload top live channel groups in the background so tapping group chips renders instantly.
   useEffect(() => {
     if (mode !== 'live' || !source || !enabled || !live || document.hidden) return;
-    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } })
+      .connection;
     if (connection?.saveData || connection?.effectiveType?.includes('2g')) return;
     const liveGroups =
       live.tabs
@@ -594,7 +636,13 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     setParams(value === 'vod' ? {} : { tab: value });
   }
   function choose(form: ExtensionForm) {
-    void run(form.id, form.values ?? {}, form.id === 'episodes' ? '正在读取剧集…' : '正在解析播放地址…');
+    void run(
+      form.id,
+      form.values ?? {},
+      liveText(() =>
+        form.id === 'episodes' ? t('customMedia.readingEpisodes') : t('customMedia.resolvingPlaybackUrl'),
+      ),
+    );
   }
   function toggleFavorite(title: string) {
     setFavorites((prev) => {
@@ -622,13 +670,13 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     for (const item of rawItems) {
       const hasPlay = item.forms?.some((f) => f.id === 'play');
       if (!hasPlay) continue;
-      const lineName = item.description?.trim() || '默认线路';
+      const lineName = item.description?.trim() || t('customMedia.defaultLine');
       const list = map.get(lineName) ?? [];
       list.push(item);
       map.set(lineName, list);
     }
     return [...map.entries()].map(([name, groupItems]) => ({ name, items: groupItems }));
-  }, [mode, episodes, rawItems]);
+  }, [mode, episodes, rawItems, locale]);
 
   const currentVodLine = useMemo(() => {
     if (!vodLineGroups.length) return undefined;
@@ -645,7 +693,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
   let rulesTruncated = false;
   let configErrors: Array<{ url: string; message: string }> = [];
   try {
-    const status = JSON.parse(bootstrap.data?.outputs?.find((o) => o.title === '来源状态')?.text ?? '{}');
+    const status = JSON.parse(findTvOutput(bootstrap.data, 'status')?.text ?? '{}');
     ruleStatus = Array.isArray(status.rules) ? status.rules : [];
     if (status.summary && typeof status.summary === 'object') ruleSummary = status.summary as RuleStatusSummary;
     rulesTruncated = Boolean(status.truncated);
@@ -657,12 +705,8 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     ruleSummary?.unsupported ?? ruleStatus.filter((r) => ruleCategoryOf(r) === 'unsupported').length;
   const nonVodCount = ruleSummary?.nonVod ?? ruleStatus.filter((r) => ruleCategoryOf(r) === 'non-vod').length;
   const totalRules = ruleSummary?.total ?? ruleStatus.length;
-  const filteredRules =
-    ruleFilter === 'all' ? ruleStatus : ruleStatus.filter((r) => ruleCategoryOf(r) === ruleFilter);
-  const probeById = useMemo(
-    () => new Map((probeReport?.results ?? []).map((item) => [item.id, item])),
-    [probeReport],
-  );
+  const filteredRules = ruleFilter === 'all' ? ruleStatus : ruleStatus.filter((r) => ruleCategoryOf(r) === ruleFilter);
+  const probeById = useMemo(() => new Map((probeReport?.results ?? []).map((item) => [item.id, item])), [probeReport]);
   const builtinProbes = useMemo(
     () => (probeReport?.results ?? []).filter((item) => item.type === 'builtin'),
     [probeReport],
@@ -671,7 +715,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
   let liveSubUrl = '';
   let liveUpdatedAt = 0;
   try {
-    const sub = JSON.parse(live?.outputs?.find((o) => o.title === '直播源订阅')?.text ?? '{}');
+    const sub = JSON.parse(findTvOutput(live, 'subscription')?.text ?? '{}');
     if (typeof sub.url === 'string') liveSubUrl = sub.url;
     if (typeof sub.updatedAt === 'number' && Number.isFinite(sub.updatedAt)) liveUpdatedAt = sub.updatedAt;
   } catch {}
@@ -695,7 +739,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     const name = srcName.trim();
     const url = srcUrl.trim();
     if (!name || !url) {
-      setError('请填写直播源名称和 M3U / TXT 订阅地址');
+      setError(liveText(() => t('customMedia.enterSourceNameMUTxtSubscription')));
       return;
     }
     setSourceNotice('');
@@ -710,7 +754,9 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         makeDefault: true,
         limit: 200,
       },
-      editing ? '正在验证并保存直播源…' : '正在验证并添加直播源…',
+      liveText(() =>
+        editing ? t('customMedia.validatingSavingLiveSource') : t('customMedia.validatingAddingLiveSource'),
+      ),
     );
     if (next) {
       clearLiveCaches();
@@ -719,7 +765,13 @@ function ScopedTvPage({ scope, source, pending, failed }: {
       setSrcEditId('');
       setSrcName('');
       setSrcUrl('');
-      setSourceNotice(editing ? `已更新「${name}」并加载最新频道` : `已创建「${name}」并切换为当前直播源`);
+      setSourceNotice(
+        liveText(() =>
+          editing
+            ? t('customMedia.updatedLoadedLatestChannels', { p0: name })
+            : t('customMedia.createdSelectedCurrentLiveSource', { p0: name }),
+        ),
+      );
     }
   }
 
@@ -728,7 +780,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     const next = await run(
       'live-pref',
       { op: 'delete-source', sourceId: item.id, source: liveSource, limit: 200 },
-      `正在删除「${item.name}」…`,
+      liveText(() => t('customMedia.deleting', { p0: item.name })),
     );
     if (next) {
       clearLiveCaches();
@@ -737,7 +789,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         setSrcName('');
         setSrcUrl('');
       }
-      setSourceNotice(`已删除自定义源「${item.name}」`);
+      setSourceNotice(liveText(() => t('customMedia.deletedCustomSource', { p0: item.name })));
     }
   }
 
@@ -763,12 +815,21 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         refresh: true,
         limit: 200,
       },
-      targetLabel ? `正在更新「${targetLabel}」…` : '正在更新当前直播源…',
+      liveText(() =>
+        targetLabel ? t('customMedia.updating', { p0: targetLabel }) : t('customMedia.updatingCurrentLiveSource'),
+      ),
       { cacheKey: key, persistCache: !activeQ.trim() },
     ).then((next) => {
       if (next) {
         const count = next.sections?.[0]?.items?.length ?? 0;
-        setSourceNotice(`已更新${targetLabel ? `「${targetLabel}」` : '当前直播源'}（当前页 ${count} 个频道）`);
+        setSourceNotice(
+          liveText(() =>
+            t('customMedia.updatedChannelsPage', {
+              p0: targetLabel ? t('customMedia.label2', { p0: targetLabel }) : t('customMedia.currentLiveSource'),
+              p1: count,
+            }),
+          ),
+        );
       }
     });
   }
@@ -795,7 +856,11 @@ function ScopedTvPage({ scope, source, pending, failed }: {
       setActiveChannelTitle(item.title);
       setLastLiveTitle(item.title);
       writeJson(LAST_LIVE_KEY, { title: item.title, at: Date.now() });
-      void run('live-play', target.values ?? {}, `正在打开 ${item.title}…`);
+      void run(
+        'live-play',
+        target.values ?? {},
+        liveText(() => t('customMedia.opening', { p0: item.title })),
+      );
     },
     [live, run],
   );
@@ -813,7 +878,11 @@ function ScopedTvPage({ scope, source, pending, failed }: {
           poster: activeVodPoster,
         });
       }
-      void run('play', form.values ?? {}, `正在解析 ${item.title}…`);
+      void run(
+        'play',
+        form.values ?? {},
+        liveText(() => t('customMedia.resolving', { p0: item.title })),
+      );
     },
     [episodes, activeSite, firstSite, activeVodPoster, recordVodHistory, run],
   );
@@ -821,13 +890,13 @@ function ScopedTvPage({ scope, source, pending, failed }: {
   async function refreshTvConfig() {
     if (!source) return;
     const n = ++generation.current;
-    setBusy('正在刷新配置…');
+    setBusy(liveText(() => t('customMedia.refreshingConfiguration')));
     setError('');
     setConfigNotice('');
     try {
       const next = await api.sourcePage(source.id, 'tv', 'refresh-config', {});
       if (generation.current !== n) return;
-      if (next?.outputs?.some((o) => o.title === '来源状态') || next?.tabs?.length) {
+      if (findTvOutput(next, 'status') || next?.tabs?.length) {
         queryClient.setQueryData(['tv-page', scope], next);
         if (bootstrapKey) writeJson(bootstrapKey, next);
       } else {
@@ -837,10 +906,14 @@ function ScopedTvPage({ scope, source, pending, failed }: {
       setSite(undefined);
       setResults(undefined);
       setProbeReport(undefined);
-      setConfigNotice('已刷新 TVBox 配置与来源状态。');
+      setConfigNotice(liveText(() => t('customMedia.refreshedTvboxConfigurationSourceStatus')));
     } catch (reason) {
       if (generation.current === n)
-        setError(reason instanceof Error ? reason.message : '配置刷新失败，请稍后重试。');
+        setError(
+          liveText(() =>
+            reason instanceof Error ? reason.message : t('customMedia.couldNotRefreshConfigurationTryAgainLater'),
+          ),
+        );
     } finally {
       if (generation.current === n) setBusy('');
     }
@@ -849,13 +922,13 @@ function ScopedTvPage({ scope, source, pending, failed }: {
   async function probeSources() {
     if (!source) return;
     const n = ++generation.current;
-    setBusy('正在测试可用性…');
+    setBusy(liveText(() => t('customMedia.testingAvailability')));
     setError('');
     try {
       const next = await api.sourcePage(source.id, 'tv', 'probe', {});
       if (generation.current !== n) return;
-      const raw = next?.outputs?.find((o) => o.title === '测活结果')?.text;
-      if (!raw) throw new Error('未返回测活结果');
+      const raw = findTvOutput(next, 'probe')?.text;
+      if (!raw) throw new Error(t('customMedia.noAvailabilityResultsReturned'));
       const parsed = JSON.parse(raw) as ProbeReport;
       setProbeReport({
         ...parsed,
@@ -863,7 +936,11 @@ function ScopedTvPage({ scope, source, pending, failed }: {
       });
     } catch (reason) {
       if (generation.current === n)
-        setError(reason instanceof Error ? reason.message : '测活失败，请稍后重试。');
+        setError(
+          liveText(() =>
+            reason instanceof Error ? reason.message : t('customMedia.availabilityTestFailedTryAgainLater'),
+          ),
+        );
     } finally {
       if (generation.current === n) setBusy('');
     }
@@ -882,7 +959,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     return (
       <main className="tv-page">
         <h1>TV</h1>
-        <p>此账号尚未启用影音，请联系管理员。</p>
+        <p>{t('customMedia.mediaDisabledAccountContactAdministrator')}</p>
       </main>
     );
 
@@ -890,11 +967,11 @@ function ScopedTvPage({ scope, source, pending, failed }: {
     <main className={'tv-page' + (mode === 'live' ? ' is-live-mode' : '')}>
       <header className="tv-header">
         <h1>TV</h1>
-        <nav className="tv-tabs" aria-label="TV 功能">
+        <nav className="tv-tabs" aria-label={t('customMedia.tvFeatures')}>
           {[
-            ['vod', '点播'],
-            ['live', '直播'],
-            ['sources', '来源'],
+            ['vod', t('customMedia.demand')],
+            ['live', t('customMedia.liveTv')],
+            ['sources', t('customMedia.sources')],
           ].map(([id, label]) => (
             <button
               key={id}
@@ -913,7 +990,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
               <button
                 type="button"
                 className="tv-icon-btn"
-                aria-label="直播更多选项"
+                aria-label={t('customMedia.moreLiveOptions')}
                 aria-expanded={liveMenuOpen}
                 onClick={() => setLiveMenuOpen((v) => !v)}
               >
@@ -930,7 +1007,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                       setLiveMenuOpen(false);
                     }}
                   >
-                    <span>仅看 HTTPS 频道</span>
+                    <span>{t('customMedia.httpsChannelsOnly')}</span>
                     {onlyHttps && <Icon name="check" size={16} />}
                   </button>
                   {liveSubUrl && (
@@ -942,7 +1019,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                         setLiveMenuOpen(false);
                       }}
                     >
-                      <span>{m3uCopied ? '已复制 M3U 地址' : '复制 M3U 订阅'}</span>
+                      <span>{m3uCopied ? t('customMedia.mUUrlCopied') : t('customMedia.copyMUSubscription')}</span>
                     </button>
                   )}
                   <button
@@ -953,7 +1030,11 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                       setLiveMenuOpen(false);
                     }}
                   >
-                    <span>{sourceMgrOpen ? '收起直播源管理' : '新建 / 管理直播源'}</span>
+                    <span>
+                      {sourceMgrOpen
+                        ? t('customMedia.hideLiveSourceManagement')
+                        : t('customMedia.createManageLiveSources')}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -964,7 +1045,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                       refreshLiveSource(liveSource);
                     }}
                   >
-                    <span>立即更新当前源</span>
+                    <span>{t('customMedia.updateCurrentSourceNow')}</span>
                   </button>
                 </div>
               )}
@@ -973,12 +1054,16 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             <button
               type="button"
               className="tv-icon-btn"
-              aria-label="刷新"
+              aria-label={t('customMedia.refresh')}
               disabled={!!busy}
               onClick={() =>
                 mode === 'sources'
                   ? void refreshTvConfig()
-                  : void run('discover', { site: activeSite || firstSite, category }, '正在刷新点播…')
+                  : void run(
+                      'discover',
+                      { site: activeSite || firstSite, category },
+                      liveText(() => t('customMedia.refreshingDemand')),
+                    )
               }
             >
               <Icon name="refresh" size={18} />
@@ -987,13 +1072,15 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         </div>
       </header>
       {pending || (bootstrap.isPending && source && !bootstrap.data) ? (
-        <BusyIndicator busy label="正在加载 TV 来源…" />
+        <BusyIndicator busy label={t('customMedia.loadingTvSources')} />
       ) : null}
-      {failed || bootstrap.error ? <p role="alert">TV 来源加载失败，请刷新重试。</p> : null}
+      {failed || bootstrap.error ? <p role="alert">{t('customMedia.couldNotLoadTvSourcesRefreshTry')}</p> : null}
       {!pending && !source && (
         <p>
-          还没有启用的 TV 来源。
-          {admin && <Link to="/sources/manage/new?type=reader.tv%2Fvideo-tv&name=TV">添加 TV 来源</Link>}
+          {t('customMedia.noTvSourcesEnabledYet')}
+          {admin && (
+            <Link to="/sources/manage/new?type=reader.tv%2Fvideo-tv&name=TV">{t('customMedia.addTvSource')}</Link>
+          )}
         </p>
       )}
       {source && mode === 'vod' && (
@@ -1002,11 +1089,15 @@ function ScopedTvPage({ scope, source, pending, failed }: {
           onSubmit={(event: FormEvent) => {
             event.preventDefault();
             setPlayback(undefined);
-            void run('search', { site: activeSite, query }, '正在搜索点播…');
+            void run(
+              'search',
+              { site: activeSite, query },
+              liveText(() => t('customMedia.searchingDemand')),
+            );
           }}
         >
           <label>
-            点播来源
+            {t('customMedia.demandSource')}
             <Select
               value={activeSite}
               onChange={(e) => {
@@ -1015,17 +1106,25 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                 setPlayback(undefined);
                 setEpisodes(undefined);
                 if (query.trim()) {
-                  void run('search', { site: nextSite, query }, '正在搜索点播…');
+                  void run(
+                    'search',
+                    { site: nextSite, query },
+                    liveText(() => t('customMedia.searchingDemand')),
+                  );
                 } else if (nextSite) {
-                  void run('discover', { site: nextSite, category }, '正在加载点播…');
+                  void run(
+                    'discover',
+                    { site: nextSite, category },
+                    liveText(() => t('customMedia.loadingDemand')),
+                  );
                 }
               }}
             >
               {(choices.length
                 ? choices
                 : [
-                    { value: 'bttwoo', label: '比特' },
-                    { value: 'wencai', label: '文采' },
+                    { value: 'bttwoo', label: t('customMedia.bit') },
+                    { value: 'wencai', label: t('customMedia.wencai') },
                   ]
               ).map((o) => (
                 <option key={o.value} value={o.value}>
@@ -1035,46 +1134,50 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             </Select>
           </label>
           <label className="tv-query field is-stacked">
-            片名
+            {t('customMedia.title')}
             <input
               type="search"
               value={query}
               maxLength={200}
-              placeholder="输入片名搜索"
+              placeholder={t('customMedia.enterTitleSearch')}
               onChange={(e) => setQuery(e.currentTarget.value)}
             />
           </label>
           <Button type="submit" className="primary" disabled={!query.trim() || !!busy}>
-            搜索
+            {t('customMedia.search')}
           </Button>
           <label>
-            分类
+            {t('customMedia.category')}
             <Select
               value={category}
               onChange={(e) => {
                 setCategory(e.currentTarget.value);
                 setPlayback(undefined);
-                void run('discover', { site: activeSite || firstSite, category: e.currentTarget.value }, '正在加载分类…');
+                void run(
+                  'discover',
+                  { site: activeSite || firstSite, category: e.currentTarget.value },
+                  liveText(() => t('customMedia.loadingCategories')),
+                );
               }}
             >
-              <option value="1">电影</option>
-              <option value="2">电视剧</option>
-              <option value="animation">动漫</option>
+              <option value="1">{t('customMedia.movies')}</option>
+              <option value="2">{t('customMedia.tvSeries')}</option>
+              <option value="animation">{t('customMedia.animation')}</option>
             </Select>
           </label>
         </form>
       )}
       {mode === 'sources' && (
         <section className="tv-source-settings">
-          <h2>TVBox 配置</h2>
-          <p>配置提供点播规则和直播列表。来源访问失败会单独提示，不会当成“没有结果”。</p>
+          <h2>{t('customMedia.tvboxConfiguration')}</h2>
+          <p>{t('customMedia.configurationSuppliesDemandRulesLiveListsSource')}</p>
           {admin ? (
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (!source) return;
                 const n = ++generation.current;
-                setBusy('正在导入配置…');
+                setBusy(liveText(() => t('customMedia.importingConfiguration')));
                 setError('');
                 try {
                   const addresses = [
@@ -1083,7 +1186,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                   const skipped = addresses.filter((address) => /\.md5(?:[?#]|$)/i.test(address)).length;
                   const configUrls = addresses.filter((address) => !/\.md5(?:[?#]|$)/i.test(address));
                   if (configText.trim() && !configUrls.length)
-                    throw new Error('没有可导入的配置地址；MD5 校验地址不能作为配置。');
+                    throw new Error(t('customMedia.noImportableUrlMdVerificationUrlsCannot'));
                   const nextConfig: Record<string, unknown> = { ...source.config, configUrls };
                   await api.saveSource(source.id, { config: nextConfig });
                   if (generation.current !== n) return;
@@ -1099,46 +1202,57 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                   setResults(undefined);
                   setProbeReport(undefined);
                   setConfigNotice(
-                    '已保存配置，来源列表已刷新。' + (skipped ? `已跳过 ${skipped} 个 MD5 校验地址。` : ''),
+                    liveText(
+                      () =>
+                        t('customMedia.configurationSavedSourceListRefreshed') +
+                        (skipped ? t('customMedia.skippedMdVerificationUrls', { p0: skipped }) : ''),
+                    ),
                   );
                 } catch (reason) {
-                  if (generation.current === n) setError(reason instanceof Error ? reason.message : '配置导入失败');
+                  if (generation.current === n)
+                    setError(
+                      liveText(() =>
+                        reason instanceof Error ? reason.message : t('customMedia.couldNotImportConfiguration'),
+                      ),
+                    );
                 } finally {
                   if (generation.current === n) setBusy('');
                 }
               }}
             >
               <label className="field is-stacked">
-                配置地址，每行一个
+                {t('customMedia.configurationUrlsOnePerLine')}
                 <textarea
                   rows={6}
                   value={configText}
-                  placeholder="TVBox JSON 配置地址"
+                  placeholder={t('customMedia.tvboxJsonConfigurationUrl')}
                   onChange={(e) => setConfigText(e.currentTarget.value)}
                 />
               </label>
               <Button type="submit" disabled={!!busy}>
-                保存并导入
+                {t('customMedia.saveImport')}
               </Button>
-              <Link to={'/sources/manage/' + source?.id}>直播列表设置</Link>
+              <Link to={'/sources/manage/' + source?.id}>{t('customMedia.liveListSettings')}</Link>
             </form>
           ) : (
-            <p>由管理员统一维护配置，你可以在点播、直播中选择来源。</p>
+            <p>{t('customMedia.administratorMaintainsConfigurationChooseSourceDemandLive')}</p>
           )}
           {configNotice && <p role="status">{configNotice}</p>}
           {bootstrap.data?.notice && <p role="status">{bootstrap.data.notice}</p>}
           {configErrors.map((item) => (
             <p role="alert" key={item.url}>
-              {item.url}：{item.message}
+              {item.url}
+              {t('customMedia.separator')}
+              {item.message}
             </p>
           ))}
           {ruleStatus.length > 0 && (
-            <section aria-label="来源适配状态">
+            <section aria-label={t('customMedia.sourceCompatibility')}>
               <header className="tv-live-section-head">
                 <h2>
-                  来源状态
+                  {t('customMedia.sourceStatus')}
                   <span className="tv-live-count">
-                    可用 {supportedCount} · 未移植 {unsupportedCount} · 网盘/工具 {nonVodCount}
+                    {t('customMedia.sourceCounts', { supportedCount, unsupportedCount, nonVodCount })}
                   </span>
                 </h2>
                 {supportedCount > 0 && (
@@ -1149,18 +1263,18 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                       disabled={!!busy}
                       onClick={() => void probeSources()}
                     >
-                      测试可用性
+                      {t('customMedia.testAvailability')}
                     </button>
                   </div>
                 )}
               </header>
-              <div className="tv-group-chips" role="group" aria-label="来源状态筛选">
+              <div className="tv-group-chips" role="group" aria-label={t('customMedia.filterSourceStatus')}>
                 {(
                   [
-                    ['supported', `可用 ${supportedCount}`],
-                    ['unsupported', `未移植 ${unsupportedCount}`],
-                    ['non-vod', `网盘/工具 ${nonVodCount}`],
-                    ['all', `全部 ${totalRules}`],
+                    ['supported', t('customMedia.available', { p0: supportedCount })],
+                    ['unsupported', t('customMedia.notPorted2', { p0: unsupportedCount })],
+                    ['non-vod', t('customMedia.cloudTools', { p0: nonVodCount })],
+                    ['all', t('customMedia.all2', { p0: totalRules })],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -1175,20 +1289,28 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                 ))}
               </div>
               {ruleFilter === 'unsupported' && (
-                <p className="tv-custom-notice">
-                  网页端不运行安卓 DEX/JAR 字节码，仅自动运行 CMS / XBPQ / AppYsV2 及已移植规则，其他规则请直接在「可用」列表选源或换用带 CMS/XBPQ 的配置。
-                </p>
+                <p className="tv-custom-notice">{t('customMedia.webAppCannotRunAndroidDexJar')}</p>
               )}
               {probeReport && (
                 <p className="tv-custom-notice" role="status">
-                  测活完成：可用 {probeReport.okCount} / {probeReport.total}
+                  {t('customMedia.testCompleteAvailable')}
+                  {probeReport.okCount} / {probeReport.total}
                   {builtinProbes.length > 0
-                    ? `（内置源：${builtinProbes.map((item) => `${item.name} ${item.ok ? '可用' : '不可用'}`).join(' · ')}）`
+                    ? t('customMedia.builtSources', {
+                        p0: builtinProbes
+                          .map((item) =>
+                            t('customMedia.sourceProbeStatus', {
+                              p0: item.name,
+                              p1: item.ok ? t('customMedia.availableLabel') : t('customMedia.unavailable2'),
+                            }),
+                          )
+                          .join(' · '),
+                      })
                     : ''}
                 </p>
               )}
               {filteredRules.length === 0 ? (
-                <p className="tv-live-empty">当前分组暂无来源。</p>
+                <p className="tv-live-empty">{t('customMedia.noSourcesGroup')}</p>
               ) : (
                 <ul className="tv-rule-status">
                   {filteredRules.map((rule) => {
@@ -1196,8 +1318,8 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                     const probe = probeById.get(rule.id);
                     const probeText = probe
                       ? probe.ok
-                        ? `可用 · ${probe.count} 条 · ${probe.latencyMs}ms`
-                        : `不可用${probe.error ? ` · ${probe.error}` : ''}`
+                        ? t('customMedia.availableItemsMs', { p0: probe.count, p1: probe.latencyMs })
+                        : t('customMedia.unavailable3', { p0: probe.error ? ` · ${probe.error}` : '' })
                       : '';
                     return (
                       <li key={rule.id}>
@@ -1228,7 +1350,9 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                   })}
                 </ul>
               )}
-              {rulesTruncated && <p className="tv-custom-notice">规则较多，已优先展示可用来源。</p>}
+              {rulesTruncated && (
+                <p className="tv-custom-notice">{t('customMedia.showingAvailableSourcesFirstBecauseThereAre')}</p>
+              )}
             </section>
           )}
         </section>
@@ -1240,7 +1364,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         </p>
       )}
       {source && mode === 'live' && (
-        <section className="tv-live-panel" aria-label="直播频道面板">
+        <section className="tv-live-panel" aria-label={t('customMedia.liveChannelPanel')}>
           {playback && (
             <SourcePlaybackPlayer
               key={playback.path}
@@ -1266,9 +1390,9 @@ function ScopedTvPage({ scope, source, pending, failed }: {
               <Icon name="search" size={16} />
               <input
                 type="search"
-                aria-label="搜索频道"
+                aria-label={t('customMedia.searchChannels')}
                 value={channelQuery}
-                placeholder="搜央视、卫视或频道名"
+                placeholder={t('customMedia.searchCctvSatelliteTvChannelNames')}
                 maxLength={120}
                 onChange={(e) => {
                   const val = e.currentTarget.value;
@@ -1283,7 +1407,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             </div>
             <div className="tv-live-source">
               <Select
-                aria-label="直播来源"
+                aria-label={t('customMedia.liveSource')}
                 value={liveSource || 'iptv'}
                 onChange={(e) => {
                   const nextSource = e.currentTarget.value;
@@ -1295,7 +1419,10 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                   loadLive(nextSource, '', '', false, true);
                 }}
               >
-                {(liveSources.length ? liveSources : [{ value: 'iptv', label: '国内央视与卫视（咪咕/电信）' }]).map((o) => (
+                {(liveSources.length
+                  ? liveSources
+                  : [{ value: 'iptv', label: t('customMedia.chineseCctvSatelliteTvMiguTelecom') }]
+                ).map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}
                   </option>
@@ -1304,41 +1431,46 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             </div>
           </form>
           {sourceMgrOpen && (
-            <section className="tv-custom-sources" ref={managerRef} aria-label="直播源管理">
+            <section className="tv-custom-sources" ref={managerRef} aria-label={t('customMedia.liveSourceManagement')}>
               <div className="tv-custom-head">
                 <div>
-                  <strong>直播源管理</strong>
-                  {updatedLabel && <small>上次更新 {updatedLabel}</small>}
+                  <strong>{t('customMedia.liveSourceManagement')}</strong>
+                  {updatedLabel && (
+                    <small>
+                      {t('customMedia.lastUpdated')}
+                      {updatedLabel}
+                    </small>
+                  )}
                 </div>
                 <div className="tv-custom-head-actions">
                   <Button type="button" disabled={!!busy} onClick={() => refreshLiveSource(liveSource)}>
-                    更新当前源
+                    {t('customMedia.updateCurrentSource')}
                   </Button>
                   <Button type="button" onClick={() => setSourceMgrOpen(false)}>
-                    收起
+                    {t('customMedia.collapse')}
                   </Button>
                 </div>
               </div>
               <form className="tv-custom-form" onSubmit={(e) => void saveCustomLiveSource(e)}>
                 <input
                   type="text"
-                  aria-label="直播源名称"
-                  placeholder="源名称（如：自用电信源）"
+                  aria-label={t('customMedia.liveSourceName')}
+                  placeholder={t('customMedia.sourceNameExampleMyIptv')}
                   maxLength={60}
                   value={srcName}
                   onChange={(e) => setSrcName(e.currentTarget.value)}
                 />
                 <input
                   type="url"
-                  aria-label="直播源地址"
-                  placeholder="M3U / TXT 订阅地址（http/https）"
+                  aria-label={t('customMedia.liveSourceUrl')}
+                  placeholder={t('customMedia.mUTxtSubscriptionUrlHttpHttps')}
                   maxLength={2048}
                   value={srcUrl}
                   onChange={(e) => setSrcUrl(e.currentTarget.value)}
                 />
                 <div className="tv-custom-form-actions">
                   <Button type="submit" className="primary" disabled={!!busy || !srcName.trim() || !srcUrl.trim()}>
-                    {srcEditId ? '保存修改' : '添加并使用'}
+                    {srcEditId ? t('customMedia.saveChanges') : t('customMedia.addUse')}
                   </Button>
                   {srcEditId && (
                     <Button
@@ -1349,7 +1481,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                         setSrcUrl('');
                       }}
                     >
-                      取消编辑
+                      {t('customMedia.cancelEditing')}
                     </Button>
                   )}
                 </div>
@@ -1377,14 +1509,10 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                             loadLive(item.id, '', '', false, true);
                           }}
                         >
-                          使用
+                          {t('customMedia.use')}
                         </button>
-                        <button
-                          type="button"
-                          disabled={!!busy}
-                          onClick={() => refreshLiveSource(item.id, item.name)}
-                        >
-                          更新
+                        <button type="button" disabled={!!busy} onClick={() => refreshLiveSource(item.id, item.name)}>
+                          {t('customMedia.update')}
                         </button>
                         <button
                           type="button"
@@ -1395,7 +1523,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                             setSrcUrl(item.url);
                           }}
                         >
-                          编辑
+                          {t('customMedia.edit')}
                         </button>
                         <button
                           type="button"
@@ -1403,7 +1531,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                           disabled={!!busy}
                           onClick={() => void deleteCustomLiveSource(item)}
                         >
-                          删除
+                          {t('customMedia.delete')}
                         </button>
                       </div>
                     </li>
@@ -1418,7 +1546,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             </p>
           )}
           {groups.length > 0 && (
-            <div className="tv-group-chips" role="tablist" aria-label="频道分组">
+            <div className="tv-group-chips" role="tablist" aria-label={t('customMedia.channelGroups')}>
               {favorites.length > 0 && (
                 <button
                   type="button"
@@ -1431,7 +1559,10 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                   }}
                 >
                   <Icon name="star" size={14} filled={onlyFavorites} />
-                  <span>收藏 {favorites.length}</span>
+                  <span>
+                    {t('customMedia.favorites2')}
+                    {favorites.length}
+                  </span>
                 </button>
               )}
               {groups.map((option) => (
@@ -1459,7 +1590,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             </div>
           )}
           {active && (
-            <section className="tv-list-section tv-live-list-wrap" aria-label="直播频道">
+            <section className="tv-list-section tv-live-list-wrap" aria-label={t('customMedia.liveChannels')}>
               {lastLiveTitle &&
                 !playback &&
                 (() => {
@@ -1473,20 +1604,23 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                       onClick={() => playLiveItem(resumeItem)}
                     >
                       <Icon name="play" size={14} filled />
-                      <span>继续观看 · {resumeItem.title}</span>
+                      <span>
+                        {t('customMedia.continueWatching')}
+                        {resumeItem.title}
+                      </span>
                       <Icon name="chevron-right" size={16} />
                     </button>
                   );
                 })()}
               <header className="tv-live-section-head">
                 <h2>
-                  {onlyFavorites ? '收藏频道' : group || '全部频道'}
+                  {onlyFavorites ? t('customMedia.favoriteChannel') : group || t('customMedia.allChannels')}
                   <span className="tv-live-count">{items.length}</span>
                 </h2>
                 <div className="tv-live-head-tools">
                   {onlyHttps && (
                     <button type="button" className="tv-filter-pill" onClick={() => setOnlyHttps(false)}>
-                      仅 HTTPS ×
+                      {t('customMedia.httpsOnly')}
                     </button>
                   )}
                   <button
@@ -1495,7 +1629,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                     disabled={!!busy}
                     onClick={() => refreshLiveSource(liveSource)}
                   >
-                    更新源
+                    {t('customMedia.updateSource')}
                   </button>
                   <button
                     type="button"
@@ -1503,7 +1637,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                     aria-expanded={sourceMgrOpen}
                     onClick={() => setSourceMgrOpen((v) => !v)}
                   >
-                    {sourceMgrOpen ? '收起管理' : '+ 自定义源'}
+                    {sourceMgrOpen ? t('customMedia.hideManagement') : t('customMedia.customSource')}
                   </button>
                 </div>
               </header>
@@ -1515,8 +1649,8 @@ function ScopedTvPage({ scope, source, pending, failed }: {
               {!busy && !items.length && !active.noticeKind && (
                 <p className="tv-live-empty">
                   {onlyFavorites
-                    ? '暂无收藏频道，点右侧星标收藏常看台'
-                    : active.sections?.[0]?.emptyText || '没有匹配频道，请换分组或关键词'}
+                    ? t('customMedia.noFavoriteChannelsTapStarSaveChannel')
+                    : active.sections?.[0]?.emptyText || t('customMedia.noMatchingChannelsTryAnotherGroupKeyword')}
                 </p>
               )}
               {items.length > 0 && (
@@ -1546,21 +1680,25 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                             {showSub && <small className="tv-live-group">{itemGroup}</small>}
                           </span>
                           {isPlaying ? (
-                            <span className="tv-eq" aria-label="播放中">
+                            <span className="tv-eq" aria-label={t('customMedia.playing')}>
                               <i />
                               <i />
                               <i />
                             </span>
                           ) : (
                             <span className="tv-live-meta-tag">
-                              {liveForms.length > 1 ? `${liveForms.length} 线` : ''}
+                              {liveForms.length > 1 ? t('customMedia.lines', { p0: liveForms.length }) : ''}
                             </span>
                           )}
                         </button>
                         <button
                           type="button"
                           className={'tv-fav-btn' + (isFav ? ' is-fav' : '')}
-                          aria-label={isFav ? `取消收藏 ${item.title}` : `收藏 ${item.title}`}
+                          aria-label={
+                            isFav
+                              ? t('customMedia.removeFavorite3', { p0: item.title })
+                              : t('customMedia.favorite2', { p0: item.title })
+                          }
                           aria-pressed={isFav}
                           onClick={() => toggleFavorite(item.title)}
                         >
@@ -1574,7 +1712,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
               {!onlyFavorites && (
                 <div className="tv-pagination">
                   {active.forms
-                    .filter((f) => f.submit === '下一页' || f.submit === '上一页')
+                    .filter((f) => f.submit === t('customMedia.nextPage') || f.submit === t('customMedia.previousPage'))
                     .map((f) => (
                       <Button key={f.submit} disabled={!!busy} onClick={() => choose(f)}>
                         {f.title || f.submit}
@@ -1587,8 +1725,8 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         </section>
       )}
       {source && mode === 'vod' && !episodes && vodHistory.length > 0 && (
-        <section className="tv-history-strip" aria-label="继续观看">
-          <span className="tv-history-label">继续观看</span>
+        <section className="tv-history-strip" aria-label={t('customMedia.continueWatching2')}>
+          <span className="tv-history-label">{t('customMedia.continueWatching2')}</span>
           <div className="tv-history-list">
             {vodHistory.map((entry) => (
               <button
@@ -1598,7 +1736,11 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                 disabled={!!busy}
                 onClick={() => {
                   setActiveVodPoster(entry.poster);
-                  void run('episodes', { site: entry.site, ref: entry.ref }, `正在打开 ${entry.title}…`);
+                  void run(
+                    'episodes',
+                    { site: entry.site, ref: entry.ref },
+                    liveText(() => t('customMedia.opening', { p0: entry.title })),
+                  );
                 }}
               >
                 <strong>{entry.title}</strong>
@@ -1617,9 +1759,13 @@ function ScopedTvPage({ scope, source, pending, failed }: {
         />
       )}
       {mode === 'vod' && active && (
-        <section className="tv-list-section" aria-label="点播结果" ref={episodes ? episodesRef : undefined}>
+        <section
+          className="tv-list-section"
+          aria-label={t('customMedia.demandResults')}
+          ref={episodes ? episodesRef : undefined}
+        >
           <header>
-            <h2>{episodes ? episodes.title : (active.sections?.[0]?.title ?? '节目')}</h2>
+            <h2>{episodes ? episodes.title : (active.sections?.[0]?.title ?? t('customMedia.program'))}</h2>
             {episodes && (
               <Button
                 onClick={() => {
@@ -1627,7 +1773,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
                   setPlayback(undefined);
                 }}
               >
-                返回列表
+                {t('customMedia.backList')}
               </Button>
             )}
           </header>
@@ -1640,12 +1786,12 @@ function ScopedTvPage({ scope, source, pending, failed }: {
             </p>
           )}
           {!busy && !items.length && !active.noticeKind && (
-            <p>{active.sections?.[0]?.emptyText || '没有匹配结果，请换片名或来源。'}</p>
+            <p>{active.sections?.[0]?.emptyText || t('customMedia.noMatchingResultsTryAnotherTitleSource')}</p>
           )}
           {episodes ? (
             <>
               {vodLineGroups.length > 1 && (
-                <div className="tv-line-tabs" role="tablist" aria-label="播放线路">
+                <div className="tv-line-tabs" role="tablist" aria-label={t('customMedia.playbackLine')}>
                   {vodLineGroups.map((line) => (
                     <Button
                       key={line.name}
@@ -1712,7 +1858,7 @@ function ScopedTvPage({ scope, source, pending, failed }: {
           )}
           <div className="tv-pagination">
             {active.forms
-              .filter((f) => f.submit === '下一页' || f.submit === '上一页')
+              .filter((f) => f.submit === t('customMedia.nextPage') || f.submit === t('customMedia.previousPage'))
               .map((f) => (
                 <Button key={f.submit} disabled={!!busy} onClick={() => choose(f)}>
                   {f.title || f.submit}

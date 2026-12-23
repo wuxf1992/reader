@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../shared/i18n/index.ts';
 import { useState } from 'react';
 import { LibraryPlayerClient, SourcePlayerClient } from './player-client.ts';
 import { LivePlayerView } from './LivePlayerView.tsx';
@@ -12,11 +13,12 @@ function initialClient() {
 
 /** Routes Live TV to the TVBox-style immersive player and VOD/Library to the standard video player. */
 export function VideoPlayerPage() {
+  useI18n();
   const [state] = useState(() => {
     try {
       return { client: initialClient() };
     } catch (e) {
-      return { error: e instanceof Error ? e.message : '播放地址无效' };
+      return { error: e instanceof Error ? e.message : t('customMedia.invalidPlaybackUrl') };
     }
   });
   const client = state.client;
@@ -28,7 +30,7 @@ export function VideoPlayerPage() {
     return (
       <main className="vod-workspace">
         <p className="vod-empty" role="alert">
-          {state.error || '播放地址无效，请返回 Reader 重新打开。'}
+          {state.error || t('customMedia.invalidPlaybackUrlReturnReaderOpenAgain')}
         </p>
       </main>
     );

@@ -1,3 +1,6 @@
+import type { LiveText } from '../media/services/localized-text.ts';
+import { usePlaybackMessage, liveText } from './use-playback-message.ts';
+import { t, useI18n } from '../../shared/i18n/index.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ExtensionForm, ExtensionPage } from '../../api/sources.ts';
 import { useChannelDrawer } from './use-channel-drawer.ts';
@@ -46,14 +49,15 @@ import {
 
 /** Live TV overlays share one full-size video surface; VOD keeps its own controls. */
 export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayerClient; onSwitchToVod?: () => void }) {
+  useI18n();
   const [video, setVideo] = useState<Video>(() => client.initialVideo());
   const [workspace, setWorkspace] = useState<Workspace>();
   const [items, setItems] = useState<VideoItem[]>([]);
-  const [busy, setBusy] = useState('');
+  const [busy, setBusy] = usePlaybackMessage('');
   const [loadingStream, setLoadingStream] = useState(true);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [error, setError] = usePlaybackMessage('');
+  const [notice, setNotice] = usePlaybackMessage('');
   const [noticeTone, setNoticeTone] = useState<NoticeTone>('neutral');
   const [lineStatus, setLineStatus] = useState<LineStatus>('connecting');
   const [engine, setEngine] = useState('');
@@ -162,7 +166,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const floatingDrawer = drawerOpen && !docked;
   const anySheetOpen = floatingDrawer || linesOpen || moreOpen;
 
-  const flashNotice = useCallback((msg: string, tone: NoticeTone = 'neutral') => {
+  const flashNotice = useCallback((msg: LiveText, tone: NoticeTone = 'neutral') => {
     setNotice(msg);
     setNoticeTone(tone);
     window.clearTimeout(noticeTimer.current);
@@ -235,7 +239,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       [
         ...(workspace?.page.forms ?? []),
         ...(workspace?.page.sections ?? []).flatMap((s) => s.items.flatMap((i) => i.forms ?? [])),
-      ].filter((f) => f.id === 'live' && /上一页|下一页/.test(f.submit)),
+      ].filter((f) => f.id === 'live' && /\u4e0a\u4e00\u9875|\u4e0b\u4e00\u9875/.test(f.submit)),
     [workspace],
   );
 
@@ -449,7 +453,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const runAction = useCallback(
     async (
       form: Pick<ExtensionForm, 'id' | 'values'>,
-      options?: { switchStream?: boolean; label?: string; silent?: boolean },
+      options?: { switchStream?: boolean; label?: LiveText; silent?: boolean },
     ) => {
       prefetchAbort.current?.abort();
       operation.current?.abort();
@@ -463,7 +467,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         applyWorkspace(state, options?.switchStream ?? form.id === 'live-play');
       } catch (e) {
         if (!abort.signal.aborted && alive.current && !options?.silent) {
-          setError(e instanceof Error ? e.message : '操作失败，请重试');
+          setError(liveText(() => (e instanceof Error ? e.message : t('customMedia.actionFailedTryAgain'))));
         }
       } finally {
         if (alive.current && operation.current === abort) setBusy('');
@@ -561,7 +565,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       const targetChannelId = String(baseValues.channel ?? '');
       const probeUrl =
         typeof baseValues.probe === 'string' && /^https?:\/\//i.test(baseValues.probe) ? baseValues.probe : '';
-      const label = opts.switchKind === 'line' && opts.lineNum ? `线路 ${opts.lineNum}` : opts.title;
+      const label =
+        opts.switchKind === 'line' && opts.lineNum ? t('customMedia.lineNumber', { p0: opts.lineNum }) : opts.title;
 
       pendingSwitchRef.current = { kind: opts.switchKind, label, startedAt: Date.now() };
       setLineStatus('connecting');
@@ -650,7 +655,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       const target = next ? pickChannelForm(next) : undefined;
       if (next && target) {
         haptic();
-        flashNotice(`切换到 ${next.title}`);
+        flashNotice(liveText(() => t('customMedia.switch', { p0: next.title })));
         switchToForm(target, { title: next.title, switchKind: 'channel' });
       }
     },
@@ -662,11 +667,15 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       haptic();
       setLinesOpen(false);
       if (idx === currentLineIdx && lineStatus === 'playing') {
-        flashNotice(`当前已在播放线路 ${idx + 1}`);
+        flashNotice(liveText(() => t('customMedia.lineAlreadyPlaying', { p0: idx + 1 })));
         return;
       }
       if (idx === currentLineIdx && lineStatus === 'error') {
-        pendingSwitchRef.current = { kind: 'line', label: `线路 ${idx + 1}`, startedAt: Date.now() };
+        pendingSwitchRef.current = {
+          kind: 'line',
+          label: t('customMedia.lineNumber', { p0: idx + 1 }),
+          startedAt: Date.now(),
+        };
         setError('');
         setLineStatus('connecting');
         setRetry((r) => r + 1);
@@ -694,7 +703,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       haptic();
       if (isCurrentlyBad) {
         setDemoted((prev) => prev.filter((id) => id !== lineId));
-        flashNotice('已取消标错');
+        flashNotice(liveText(() => t('customMedia.errorMarkRemoved')));
         void runAction(
           {
             id: 'live-pref',
@@ -713,7 +722,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         });
         const fallback = fallbackIdx >= 0 ? lines[fallbackIdx] : undefined;
         if (fallback) {
-          flashNotice(`已标错沉底，切换到线路 ${fallbackIdx + 1}`);
+          flashNotice(liveText(() => t('customMedia.markedFaultySwitchingLine', { p0: fallbackIdx + 1 })));
           switchToForm(fallback, {
             title: video.title,
             switchKind: 'line',
@@ -725,7 +734,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           return;
         }
       }
-      flashNotice('已标错并沉底');
+      flashNotice(liveText(() => t('customMedia.markedFaultyMovedEnd')));
       void runAction(
         {
           id: 'live-pref',
@@ -771,7 +780,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       try {
         localStorage.setItem(FIT_KEY, next);
       } catch {}
-      flashNotice(FIT_FULL[next]);
+      flashNotice(liveText(() => FIT_FULL[next]));
     },
     [flashNotice],
   );
@@ -899,7 +908,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               id &&
               !autoFailoverRef.current.tried.has(id) &&
               !demotedRef.current.includes(id) &&
-              !/标错/.test(entry.submit)
+              !/\u6807\u9519/.test(entry.submit)
             );
           });
           if (nextIdx >= 0) {
@@ -907,7 +916,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             const nextId = String(target.values?.channel ?? '');
             if (nextId) autoFailoverRef.current.tried.add(nextId);
             autoFailoverRef.current.count++;
-            flashNotice(`线路 ${currentLineRef.current.num} 失败，自动切至线路 ${nextIdx + 1}…`);
+            flashNotice(
+              liveText(() =>
+                t('customMedia.lineFailedSwitchingLine', { p0: currentLineRef.current.num, p1: nextIdx + 1 }),
+              ),
+            );
             switchToFormRef.current(target, {
               title: video.title,
               switchKind: 'line',
@@ -925,11 +938,15 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       const sw = pendingSwitchRef.current;
       pendingSwitchRef.current = null;
       const { num, total } = currentLineRef.current;
-      const lineLabel = sw?.kind === 'line' ? sw.label : total > 1 ? `线路 ${num}/${total}` : '';
-      const detail = msg || '暂时无法播放，可重试或手动切换其他线路';
-      setError(lineLabel ? `${lineLabel} 失败：${detail}` : detail);
+      const lineLabel =
+        sw?.kind === 'line' ? sw.label : total > 1 ? t('customMedia.linePosition', { p0: num, p1: total }) : '';
+      const detail = msg || t('customMedia.playbackUnavailableRetryChooseAnotherLine');
+      setError(liveText(() => (lineLabel ? t('customMedia.failed', { p0: lineLabel, p1: detail }) : detail)));
       if (sw?.kind === 'line') {
-        flashNotice(`✕ ${sw.label} 连接失败`, 'error');
+        flashNotice(
+          liveText(() => t('customMedia.connectionFailed', { p0: sw.label })),
+          'error',
+        );
       }
     };
     const infoAbort = new AbortController();
@@ -990,7 +1007,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     const onWaiting = () => {
       loadingSince = Date.now();
       setLoadingStream(true);
-      armStall('当前线路缓冲超时，可重试或手动切换线路');
+      armStall(t('customMedia.bufferingTimedOutRetryChooseAnotherLine'));
     };
     const onPlaying = () => {
       hasPlayed = true;
@@ -1008,9 +1025,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         const res = formatResolution(element.videoWidth, element.videoHeight);
         const secs = Math.max(0.1, (Date.now() - sw.startedAt) / 1000).toFixed(1);
         flashNotice(
-          sw.kind === 'line'
-            ? `✓ ${sw.label} 切换成功${res ? ' · ' + res : ` (${secs}s)`}`
-            : `✓ 已切至 ${sw.label}${res ? ' · ' + res : ''}`,
+          liveText(() =>
+            sw.kind === 'line'
+              ? t('customMedia.switched', { p0: sw.label, p1: res ? ' · ' + res : ` (${secs}s)` })
+              : t('customMedia.switched2', { p0: sw.label, p1: res ? ' · ' + res : '' }),
+          ),
           'success',
         );
       }
@@ -1126,7 +1145,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       },
       onBlocked,
     );
-    armStall('当前线路连接超时，可重试或手动切换线路', true);
+    armStall(t('customMedia.connectionTimedOutRetryChooseAnotherLine'), true);
 
     return () => {
       disposed = true;
@@ -1185,17 +1204,31 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [anySheetOpen, drawerOpen, floatingDrawer, setDrawerOpen, linesOpen, moreOpen, searchOpen, query, stepChannel, stepLine, bumpHud]);
+  }, [
+    anySheetOpen,
+    drawerOpen,
+    floatingDrawer,
+    setDrawerOpen,
+    linesOpen,
+    moreOpen,
+    searchOpen,
+    query,
+    stepChannel,
+    stepLine,
+    bumpHud,
+  ]);
 
   function enterFullscreen() {
     haptic();
     if (document.fullscreenElement) {
       void document.exitFullscreen().catch(() => {});
     } else if (root.current?.requestFullscreen) {
-      void root.current.requestFullscreen().catch(() => flashNotice('当前使用网页全屏，可横置设备观看'));
+      void root.current
+        .requestFullscreen()
+        .catch(() => flashNotice(liveText(() => t('customMedia.usingBrowserFullscreenRotateDeviceWiderView'))));
     } else {
       // Native video fullscreen drops the channel overlays on iPhone.
-      flashNotice('当前使用网页全屏，可横置设备观看');
+      flashNotice(liveText(() => t('customMedia.usingBrowserFullscreenRotateDeviceWiderView')));
     }
   }
 
@@ -1339,7 +1372,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
   const isFav = favorites.includes(video.title);
   const videoEl = media.current;
   const speedText = formatSpeed(speedBps);
-  const bufferText = bufferSec !== null ? `缓冲 ${bufferSec.toFixed(1)}s` : '';
+  const bufferText = bufferSec !== null ? t('customMedia.bufferS', { p0: bufferSec.toFixed(1) }) : '';
   const lineTotal = Math.max(1, lines.length);
   const lineNum = Math.max(1, currentLineIdx + 1);
   const nextLineNum = lines.length > 1 ? ((Math.max(0, currentLineIdx) + 1) % lines.length) + 1 : 1;
@@ -1348,7 +1381,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     mediaTracks?.qualities.find((q) => q.value === selectedQuality)?.label ||
     mediaTracks?.qualities[0]?.label ||
     extractResolutionHint(video.url) ||
-    '原画';
+    t('customMedia.original');
   const hudTelemetry = [bufferText, speedText].filter(Boolean);
   const telemetryParts = [displayResolution, ...hudTelemetry];
   const canFullscreen =
@@ -1356,10 +1389,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
     Boolean(document.fullscreenEnabled || typeof document.documentElement?.requestFullscreen === 'function');
   const connectingLabel =
     lines.length > 1 && lineStatus === 'connecting'
-      ? `线路 ${lineNum} 连接中`
+      ? t('customMedia.connectingLine', { p0: lineNum })
       : stalled
-        ? '卡顿缓冲'
-        : '正在缓冲';
+        ? t('customMedia.bufferingStalled')
+        : t('customMedia.buffering');
   const loadingText = busy
     ? busy
     : [connectingLabel, bufferText, speedText, !bufferText && !speedText && waitSec > 0 ? `${waitSec}s` : '']
@@ -1411,11 +1444,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               setLocked(false);
               setLockHint(false);
               bumpHud(false);
-              flashNotice('已解锁屏幕');
+              flashNotice(liveText(() => t('customMedia.screenUnlocked')));
             }}
           >
             <Icon name="lock" size={16} />
-            <span>点击解锁</span>
+            <span>{t('customMedia.tapUnlock')}</span>
           </button>
         )}
 
@@ -1423,7 +1456,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           <div className="live-center-overlay" role="status">
             <button type="button" className="live-play-prompt" onClick={startFromPrompt}>
               <Icon name="play" size={20} filled />
-              <span>点击播放 {video.title}</span>
+              <span>
+                {t('customMedia.tapPlay')}
+                {video.title}
+              </span>
             </button>
           </div>
         )}
@@ -1443,7 +1479,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               <div className="live-feedback-actions">
                 {lines.length > 1 && (
                   <button type="button" className="is-primary" onClick={() => stepLine(1)}>
-                    换下一条 (线路 {nextLineNum})
+                    {t('customMedia.nextLineButton')}
+                    {nextLineNum})
                   </button>
                 )}
                 <button
@@ -1455,13 +1492,14 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                     setRetry((r) => r + 1);
                   }}
                 >
-                  重试
+                  {t('customMedia.retry')}
                 </button>
                 <button type="button" onClick={openLinesSheet}>
-                  线路 ({lineTotal})
+                  {t('customMedia.linesButton')}
+                  {lineTotal})
                 </button>
                 <button type="button" onClick={openChannelDrawer}>
-                  选台
+                  {t('customMedia.channels')}
                 </button>
               </div>
               {video.url && (
@@ -1469,7 +1507,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                   <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
                   <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
                   <a href={video.url} target="_blank" rel="noopener noreferrer">
-                    源地址
+                    {t('customMedia.sourceUrl')}
                   </a>
                 </div>
               )}
@@ -1491,7 +1529,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               <a
                 className="live-bar-icon"
                 href={back}
-                aria-label="返回频道列表"
+                aria-label={t('customMedia.backChannels')}
                 onClick={(event) => {
                   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
                   event.preventDefault();
@@ -1503,7 +1541,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             )}
             <div className="live-title-stack">
               <div className="live-title-row">
-                <span className={'live-dot' + (stalled || lineStatus === 'error' ? ' is-warn' : '')} aria-hidden="true" />
+                <span
+                  className={'live-dot' + (stalled || lineStatus === 'error' ? ' is-warn' : '')}
+                  aria-hidden="true"
+                />
                 <h1 className="live-title">{video.title}</h1>
                 <span className="live-res-tag">{displayResolution}</span>
               </div>
@@ -1514,7 +1555,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             <button
               type="button"
               className={'live-bar-icon' + (isFav ? ' is-active' : '')}
-              aria-label={isFav ? '取消收藏' : '收藏频道'}
+              aria-label={isFav ? t('customMedia.removeFavorite') : t('customMedia.favoriteChannel')}
               aria-pressed={isFav}
               onClick={() => {
                 toggleFavorite(video.title);
@@ -1526,7 +1567,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             <button
               type="button"
               className={'live-bar-icon' + (muted ? ' is-muted' : '')}
-              aria-label={muted ? '取消静音' : '静音'}
+              aria-label={muted ? t('customMedia.unmute') : t('customMedia.mute')}
               aria-pressed={muted}
               onClick={() => {
                 haptic();
@@ -1539,7 +1580,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             <button
               type="button"
               className="live-bar-icon"
-              aria-label="直播设置"
+              aria-label={t('customMedia.liveSettings')}
               onClick={openMoreSheet}
             >
               <Icon name="settings" size={18} />
@@ -1564,14 +1605,14 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               onClick={() => (docked ? setDrawerOpen(false) : openChannelDrawer())}
             >
               <Icon name="menu" size={16} />
-              <span>频道</span>
+              <span>{t('customMedia.channel')}</span>
             </button>
             {queueItems.length > 1 && (
               <>
                 <button
                   type="button"
                   className="live-bar-icon"
-                  aria-label="上一台"
+                  aria-label={t('customMedia.previousChannel')}
                   onClick={() => {
                     stepChannel(-1);
                     bumpHud();
@@ -1582,7 +1623,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 <button
                   type="button"
                   className="live-bar-icon"
-                  aria-label="下一台"
+                  aria-label={t('customMedia.nextChannel')}
                   onClick={() => {
                     stepChannel(1);
                     bumpHud();
@@ -1603,13 +1644,14 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 aria-hidden="true"
               />
               <span>
-                线路 {lineNum}/{lineTotal}
+                {t('customMedia.lineLabel')}
+                {lineNum}/{lineTotal}
               </span>
             </button>
             <button
               type="button"
               className="live-bar-icon"
-              aria-label="重连"
+              aria-label={t('customMedia.reconnect')}
               onClick={() => {
                 haptic();
                 setError('');
@@ -1624,7 +1666,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               <button
                 type="button"
                 className="live-bar-icon"
-                aria-label={drawer.fullscreen ? '退出全屏' : '全屏'}
+                aria-label={drawer.fullscreen ? t('customMedia.exitFullscreen') : t('customMedia.fullscreen')}
                 onClick={enterFullscreen}
               >
                 <Icon name="fullscreen" size={18} />
@@ -1639,7 +1681,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         ref={drawerRef}
         className="live-drawer"
         inert={!drawerOpen}
-        aria-label="频道菜单"
+        aria-label={t('customMedia.channelMenu')}
         aria-hidden={!drawerOpen}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
@@ -1662,8 +1704,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               <input
                 ref={searchInputRef}
                 type="search"
-                aria-label="筛选频道"
-                placeholder="搜频道名…"
+                aria-label={t('customMedia.filterChannels')}
+                placeholder={t('customMedia.searchChannelNames')}
                 value={query}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1675,7 +1717,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               <button
                 type="button"
                 className="live-head-icon"
-                aria-label="取消搜索"
+                aria-label={t('customMedia.cancelSearch')}
                 onClick={() => toggleSearch(false)}
               >
                 <Icon name="close" size={16} />
@@ -1686,7 +1728,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               {sourceOptions.length > 1 ? (
                 <div className="live-drawer-source">
                   <Select
-                    aria-label="直播来源"
+                    aria-label={t('customMedia.liveSource')}
                     value={activeSource}
                     onChange={(event) => {
                       groupCacheRef.current.clear();
@@ -1694,7 +1736,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                       setQuery('');
                       void runAction(
                         { id: 'live', values: { source: event.target.value, saveSource: true, limit: 200, page: 1 } },
-                        { switchStream: false, label: '切换来源…' },
+                        { switchStream: false, label: liveText(() => t('customMedia.switchSource')) },
                       );
                     }}
                   >
@@ -1707,7 +1749,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 </div>
               ) : (
                 <strong className="live-float-title">
-                  {sourceOptions[0]?.label || '频道'}
+                  {sourceOptions[0]?.label || t('customMedia.channel')}
                   {filteredItems.length > 0 && <small>{filteredItems.length}</small>}
                 </strong>
               )}
@@ -1715,7 +1757,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 <button
                   type="button"
                   className="live-head-icon"
-                  aria-label="搜索频道"
+                  aria-label={t('customMedia.searchChannels')}
                   onClick={() => toggleSearch(true)}
                 >
                   <Icon name="search" size={16} />
@@ -1723,7 +1765,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 <button
                   type="button"
                   className="live-head-icon"
-                  aria-label="关闭频道菜单"
+                  aria-label={t('customMedia.closeChannelMenu')}
                   onClick={() => setDrawerOpen(false)}
                 >
                   <Icon name="close" size={16} />
@@ -1734,15 +1776,16 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         </div>
 
         <div className="live-drawer-body">
-          <nav className="live-drawer-groups" aria-label="频道分组">
+          <nav className="live-drawer-groups" aria-label={t('customMedia.channelGroups')}>
             <button
               type="button"
               className={'live-drawer-tab' + (onlyFavorites ? ' is-active' : '')}
               onClick={() => selectGroup('', true)}
             >
-              ★ 收藏{favorites.length ? ` ${favorites.length}` : ''}
+              {t('customMedia.favorites')}
+              {favorites.length ? ` ${favorites.length}` : ''}
             </button>
-            {(groupOptions.length ? groupOptions : [{ value: '', label: '全部' }]).map((opt) => (
+            {(groupOptions.length ? groupOptions : [{ value: '', label: t('customMedia.all') }]).map((opt) => (
               <button
                 key={opt.value || 'all'}
                 type="button"
@@ -1777,19 +1820,24 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                     >
                       <strong>{item.title}</strong>
                       {current ? (
-                        <span className="live-eq" aria-label="播放中">
+                        <span className="live-eq" aria-label={t('customMedia.playing')}>
                           <i />
                           <i />
                           <i />
                         </span>
                       ) : (
-                        count > 0 && <small>{count}线</small>
+                        count > 0 && (
+                          <small>
+                            {count}
+                            {t('customMedia.linesUnit')}
+                          </small>
+                        )
                       )}
                     </button>
                     <button
                       type="button"
                       className={'live-fav-icon' + (fav ? ' is-fav' : '')}
-                      aria-label={(fav ? '取消收藏 ' : '收藏 ') + item.title}
+                      aria-label={(fav ? t('customMedia.removeFavorite2') : t('customMedia.favorite')) + item.title}
                       aria-pressed={fav}
                       onClick={() => toggleFavorite(item.title)}
                     >
@@ -1800,7 +1848,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               })}
               {!filteredItems.length && (
                 <p className="live-drawer-empty">
-                  {busy ? '正在加载频道…' : onlyFavorites ? '暂无收藏，点右侧星标收藏' : '没有匹配的频道'}
+                  {busy
+                    ? t('customMedia.loadingChannels')
+                    : onlyFavorites
+                      ? t('customMedia.noFavoritesTapStarAddOne')
+                      : t('customMedia.noMatchingChannels')}
                 </p>
               )}
             </div>
@@ -1831,7 +1883,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             {autoplayBlocked && !error ? (
               <button type="button" className="live-inline-play" onClick={startFromPrompt}>
                 <Icon name="play" size={16} filled />
-                <span>点击播放 {video.title}</span>
+                <span>
+                  {t('customMedia.tapPlay')}
+                  {video.title}
+                </span>
               </button>
             ) : (
               <span>{error}</span>
@@ -1845,7 +1900,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         ref={linesRef}
         className="live-lines-sheet"
         inert={!linesOpen}
-        aria-label="切换线路"
+        aria-label={t('customMedia.switchLine')}
         aria-hidden={!linesOpen}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
@@ -1858,7 +1913,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         >
           <div className="live-lines-head-meta">
             <strong>
-              线路 {lineNum}/{lineTotal}
+              {t('customMedia.lineLabel')}
+              {lineNum}/{lineTotal}
             </strong>
             <span>{video.title}</span>
           </div>
@@ -1866,13 +1922,13 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             {lines.length > 0 && (
               <button type="button" className="live-probe-btn" onClick={() => probeAllLines(true)}>
                 <Icon name="speed" size={14} />
-                <span>测速</span>
+                <span>{t('customMedia.testSpeed')}</span>
               </button>
             )}
             <button
               type="button"
               className="live-head-icon"
-              aria-label="关闭线路菜单"
+              aria-label={t('customMedia.closeLineMenu')}
               onClick={() => setLinesOpen(false)}
             >
               <Icon name="close" size={16} />
@@ -1909,8 +1965,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                       <strong>
                         {parsed.name}
                         {lineRes && <span className="live-line-badge">{lineRes}</span>}
-                        {isPref && !isCurrent && <span className="live-line-badge">默认</span>}
-                        {isBad ? ' · 已标错' : ''}
+                        {isPref && !isCurrent && <span className="live-line-badge">{t('customMedia.default')}</span>}
+                        {isBad ? t('customMedia.markedFaulty') : ''}
                       </strong>
                       {parsed.meta && <small>{parsed.meta}</small>}
                     </span>
@@ -1930,12 +1986,12 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                                 <i />
                                 <i />
                               </span>
-                              <span>播放中</span>
+                              <span>{t('customMedia.playing')}</span>
                             </>
                           ) : lineStatus === 'error' ? (
-                            '失败'
+                            t('customMedia.failed2')
                           ) : (
-                            '连接中'
+                            t('customMedia.connecting')
                           )}
                         </span>
                       )}
@@ -1945,10 +2001,14 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                     type="button"
                     className="live-line-flag"
                     disabled={Boolean(busy)}
-                    aria-label={isBad ? `取消标错线路 ${idx + 1}` : `标错沉底线路 ${idx + 1}`}
+                    aria-label={
+                      isBad
+                        ? t('customMedia.unmarkLine', { p0: idx + 1 })
+                        : t('customMedia.markLineFaulty', { p0: idx + 1 })
+                    }
                     onClick={() => toggleDemoteLine(id, isBad)}
                   >
-                    {isBad ? '恢复' : '标错'}
+                    {isBad ? t('customMedia.restore') : t('customMedia.markFaulty')}
                   </button>
                 </div>
               );
@@ -1958,18 +2018,21 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               <div className="live-line-pick">
                 <span className="live-line-info">
                   <strong>
-                    线路 1
+                    {t('customMedia.firstLine')}
                     <span className="live-line-badge">{displayResolution}</span>
                   </strong>
-                  <small>{engine || '当前直播流'}</small>
+                  <small>{engine || t('customMedia.currentLiveStream')}</small>
                 </span>
                 <span
                   className={
-                    'live-line-state' +
-                    (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : '')
+                    'live-line-state' + (lineStatus === 'playing' ? ' is-ok' : lineStatus === 'error' ? ' is-err' : '')
                   }
                 >
-                  {lineStatus === 'playing' ? '播放中' : lineStatus === 'error' ? '失败' : '连接中'}
+                  {lineStatus === 'playing'
+                    ? t('customMedia.playing')
+                    : lineStatus === 'error'
+                      ? t('customMedia.failed2')
+                      : t('customMedia.connecting')}
                 </span>
               </div>
             </div>
@@ -1982,7 +2045,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
         ref={moreRef}
         className="live-more-sheet"
         inert={!moreOpen}
-        aria-label="直播设置"
+        aria-label={t('customMedia.liveSettings')}
         aria-hidden={!moreOpen}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={(e) => e.stopPropagation()}
@@ -1993,16 +2056,21 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           onTouchMove={moveSheetDrag}
           onTouchEnd={endSheetDrag}
         >
-          <strong className="live-float-title">设置</strong>
-          <button type="button" className="live-head-icon" aria-label="关闭设置" onClick={() => setMoreOpen(false)}>
+          <strong className="live-float-title">{t('customMedia.settings')}</strong>
+          <button
+            type="button"
+            className="live-head-icon"
+            aria-label={t('customMedia.closeSettings')}
+            onClick={() => setMoreOpen(false)}
+          >
             <Icon name="close" size={16} />
           </button>
         </div>
 
         <div className="live-more-body">
           <div className="live-more-section">
-            <span className="live-more-label">分辨率</span>
-            <div className="live-seg-row" role="group" aria-label="分辨率选择">
+            <span className="live-more-label">{t('customMedia.resolution')}</span>
+            <div className="live-seg-row" role="group" aria-label={t('customMedia.chooseResolution')}>
               {mediaTracks && mediaTracks.qualities.length > 1 ? (
                 <>
                   <button
@@ -2013,10 +2081,10 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                       haptic();
                       setSelectedQuality(-1);
                       mediaTracks.quality(-1);
-                      flashNotice('分辨率：自动');
+                      flashNotice(liveText(() => t('customMedia.resolutionAuto')));
                     }}
                   >
-                    自动
+                    {t('customMedia.auto')}
                   </button>
                   {mediaTracks.qualities.map((q) => (
                     <button
@@ -2028,7 +2096,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                         haptic();
                         setSelectedQuality(q.value);
                         mediaTracks.quality(q.value);
-                        flashNotice(`分辨率：${q.label}`);
+                        flashNotice(liveText(() => t('customMedia.resolution2', { p0: q.label })));
                       }}
                     >
                       {q.label}
@@ -2040,7 +2108,9 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                   type="button"
                   className="is-active"
                   aria-pressed="true"
-                  onClick={() => flashNotice(`当前分辨率：${displayResolution}`)}
+                  onClick={() =>
+                    flashNotice(liveText(() => t('customMedia.currentResolution', { p0: displayResolution })))
+                  }
                 >
                   {displayResolution}
                 </button>
@@ -2049,8 +2119,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           </div>
 
           <div className="live-more-section">
-            <span className="live-more-label">画面比例</span>
-            <div className="live-ratio-bar" role="group" aria-label="画面比例">
+            <span className="live-more-label">{t('customMedia.aspectRatio')}</span>
+            <div className="live-ratio-bar" role="group" aria-label={t('customMedia.aspectRatio')}>
               {FIT_ORDER.map((mode) => (
                 <button
                   key={mode}
@@ -2077,17 +2147,21 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                   try {
                     localStorage.setItem(STATS_PIN_KEY, next ? '1' : '0');
                   } catch {}
-                  flashNotice(next ? '已开启常显状态' : '状态信息将随控制条隐藏');
+                  flashNotice(
+                    liveText(() =>
+                      next ? t('customMedia.statusAlwaysVisible') : t('customMedia.statusWillHideControls'),
+                    ),
+                  );
                   return next;
                 });
               }}
             >
               <span className="live-more-item-lead">
                 <Icon name="speed" size={16} />
-                <span>常显状态</span>
+                <span>{t('customMedia.alwaysShowStatus')}</span>
               </span>
               <span className={'live-switch-state' + (alwaysShowStats ? ' is-on' : '')}>
-                {alwaysShowStats ? '开' : '关'}
+                {alwaysShowStats ? t('customMedia.label') : t('customMedia.off')}
               </span>
             </button>
 
@@ -2103,7 +2177,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
             >
               <span className="live-more-item-lead">
                 <Icon name="lock" size={16} />
-                <span>锁定屏幕</span>
+                <span>{t('customMedia.lockScreen')}</span>
               </span>
             </button>
 
@@ -2112,13 +2186,15 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 type="button"
                 className="live-more-item"
                 onClick={() => {
-                  void media.current?.requestPictureInPicture?.().catch(() => flashNotice('暂不支持画中画'));
+                  void media.current
+                    ?.requestPictureInPicture?.()
+                    .catch(() => flashNotice(liveText(() => t('customMedia.picturePictureUnavailable'))));
                   setMoreOpen(false);
                 }}
               >
                 <span className="live-more-item-lead">
                   <Icon name="fit-whole" size={16} />
-                  <span>画中画</span>
+                  <span>{t('customMedia.picturePicture')}</span>
                 </span>
               </button>
             )}
@@ -2134,7 +2210,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
               >
                 <span className="live-more-item-lead">
                   <Icon name="video" size={16} />
-                  <span>去点播</span>
+                  <span>{t('customMedia.browseDemand')}</span>
                 </span>
               </button>
             )}
@@ -2142,7 +2218,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
 
           {video.url && (
             <div className="live-more-section">
-              <span className="live-more-label">投屏</span>
+              <span className="live-more-label">{t('customMedia.cast')}</span>
               <SourceCastControls
                 media={media}
                 url={video.url}
@@ -2160,11 +2236,11 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
                 <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
                 <a href={video.url} target="_blank" rel="noopener noreferrer">
-                  源地址
+                  {t('customMedia.sourceUrl')}
                 </a>
               </div>
             )}
-            <span className="live-more-meta">{engine || '设备直连'}</span>
+            <span className="live-more-meta">{engine || t('customMedia.directPlayback')}</span>
           </div>
         </div>
       </aside>

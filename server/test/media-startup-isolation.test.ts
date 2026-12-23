@@ -21,6 +21,10 @@ test('real main serves reading during a paused migration, then activates only th
     '-p',
     fileURLToPath(new URL('../tsconfig.build.json', import.meta.url)),
   ]);
+  // The production entry imports the TV adapter registry at startup, including in a clean checkout.
+  await promisify(execFile)(process.execPath, [
+    fileURLToPath(new URL('../scripts/copy-tv-runtime.mjs', import.meta.url)),
+  ]);
   const root = await mkdtemp(join(tmpdir(), 'media-start-isolated-')),
     books = join(root, 'books');
   await mkdir(books);

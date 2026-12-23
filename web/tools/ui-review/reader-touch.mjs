@@ -40,17 +40,15 @@ async function input(page, cdp, type, x, y) {
       }[type],
       touchPoints: ['pointerup', 'pointercancel'].includes(type) ? [] : [{ x, y }],
     });
-  await page
-    .locator('book-content .book-flow')
-    .dispatchEvent(type, {
-      pointerId: 1,
-      pointerType: 'touch',
-      isPrimary: true,
-      clientX: x,
-      clientY: y,
-      bubbles: true,
-      composed: true,
-    });
+  await page.locator('book-content .book-flow').dispatchEvent(type, {
+    pointerId: 1,
+    pointerType: 'touch',
+    isPrimary: true,
+    clientX: x,
+    clientY: y,
+    bubbles: true,
+    composed: true,
+  });
 }
 async function drag(page, cdp, distance, duration, cancel = false) {
   const box = await page.locator('book-content').boundingBox();
@@ -60,6 +58,12 @@ async function drag(page, cdp, distance, duration, cancel = false) {
   for (let step = 1; step <= 5; step++) {
     await input(page, cdp, 'pointermove', x + (distance * step) / 5, y);
     await page.waitForTimeout(duration / 5);
+  }
+  // The browser may render the final touch move on a later frame.
+  if (distance === -60) {
+    await page.waitForFunction(() =>
+      document.querySelector('.reader-page-drag > :last-child')?.style.transform.includes('-60px'),
+    );
   }
   const during = await state(page);
   await input(page, cdp, cancel ? 'pointercancel' : 'pointerup', x + distance, y);
@@ -72,6 +76,7 @@ try {
     try {
       for (const width of [390, 1120]) {
         const context = await browser.newContext({
+          locale: 'zh-CN',
           ...(width === 390 ? devices['iPhone 13'] : { viewport: { width, height: 900 } }),
           serviceWorkers: 'block',
         });

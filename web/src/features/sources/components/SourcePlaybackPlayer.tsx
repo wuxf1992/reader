@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { ExtensionPage } from '../../../api/sources.ts';
 import { safeHttpUrl } from '../source-search-bridge.ts';
@@ -19,6 +20,7 @@ export function SourcePlaybackPlayer({
   liveMode?: boolean;
   onClose?: () => void;
 }) {
+  useI18n();
   const audio = compactAudio || playback.kind === 'audio';
   const element = useRef<HTMLAudioElement>(null);
   const [audioError, setAudioError] = useState('');
@@ -33,7 +35,7 @@ export function SourcePlaybackPlayer({
     setAudioError('');
     if (audio && url && playback.kind === 'hls' && element.current)
       return playSourceVideo(element.current as unknown as HTMLVideoElement, url, 'hls', false, () =>
-        setAudioError('无法直连音频源，请换线路或打开源地址。'),
+        setAudioError(t('customSources.playback.audioConnectionFailed')),
       );
   }, [audio, url, playback.kind]);
   if (audio && url) {
@@ -43,7 +45,7 @@ export function SourcePlaybackPlayer({
           <h2>{playback.title}</h2>
           {onClose && (
             <button type="button" onClick={onClose}>
-              关闭
+              {t('common.action.close')}
             </button>
           )}
         </div>
@@ -55,7 +57,9 @@ export function SourcePlaybackPlayer({
           autoPlay
           controls
           onPlaying={() => setAudioError('')}
-          onError={playback.kind === 'hls' ? undefined : () => setAudioError('无法直连音频源，请换线路或打开源地址。')}
+          onError={
+            playback.kind === 'hls' ? undefined : () => setAudioError(t('customSources.playback.audioConnectionFailed'))
+          }
         />
         {audioError && <p role="alert">{audioError}</p>}
       </section>
@@ -67,25 +71,27 @@ export function SourcePlaybackPlayer({
         <>
           <div className="source-handoff-meta">
             <strong>{playback.title}</strong>
-            <span role="status">正在打开{liveMode || playback.mode === 'live' ? '直播' : '点播'}播放器…</span>
+            <span role="status">
+              {liveMode || playback.mode === 'live' ? t('customSources.openingLive') : t('customSources.openingVideo')}
+            </span>
           </div>
           <div className="source-handoff-actions">
             <a className="button primary" href={target}>
-              进入播放
+              {t('customSources.playback.openPlayer')}
             </a>
             {onClose && (
               <button type="button" className="button" onClick={onClose}>
-                关闭
+                {t('common.action.close')}
               </button>
             )}
           </div>
         </>
       ) : (
         <>
-          <p role="alert">当前未配置 HTTP 播放入口，请更新 Reader 后重试。</p>
+          <p role="alert">{t('customSources.playback.httpPlayerNotConfigured')}</p>
           {onClose && (
             <button type="button" className="button" onClick={onClose}>
-              关闭
+              {t('common.action.close')}
             </button>
           )}
         </>

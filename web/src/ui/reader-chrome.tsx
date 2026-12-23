@@ -12,6 +12,7 @@ import { Sheet } from './sheet.tsx';
 import type { SourcePage } from '../api/sources.ts';
 import { CatalogFeedback } from './catalog-feedback.tsx';
 import { FloatingNotice } from './floating-notice.tsx';
+import { BILINGUAL_LANGUAGES, type BilingualPreferences } from './bilingual.ts';
 /**
  * The reader's chrome: everything around the page.
  *
@@ -36,16 +37,11 @@ import { ReaderSettings } from './custom-reader-settings.tsx';
 import { AlternativeChapterSheet } from './custom-alternative-sheet.tsx';
 import type { SpeechEngineKind } from '../render/speech.ts';
 import { Fragment, type CSSProperties, type ReactNode, type JSX, useLayoutEffect, useRef, useState } from 'react';
-import { Button, IconButton } from './toolkit.tsx';
+import { Button, IconButton, SwitchRow } from './toolkit.tsx';
 import { Icon, type IconName } from './icon.tsx';
 import { ActionMenu } from './action-menu.tsx';
-import {
-  TAP_ACTIONS,
-  isLastMenuCell,
-  tapActionLabel,
-  tapZonePreset,
-  type TapZoneGrid,
-} from './tap-zones.ts';
+import { t, useI18n, type MessageKey } from '../shared/i18n/index.ts';
+import { TAP_ACTIONS, isLastMenuCell, tapActionLabel, tapZonePreset, type TapZoneGrid } from './tap-zones.ts';
 
 /**
  * A table-of-contents row.
@@ -93,6 +89,10 @@ export interface ChromeState {
   aiSummaryAvailable?: boolean;
   /** Whether the server offers 防剧透 AI 伴读 (前情提要 + 人物关系图谱). */
   aiCompanionAvailable?: boolean;
+  bilingualAvailable?: boolean;
+  bilingualOpen?: boolean;
+  bilingualPreferences?: BilingualPreferences | null;
+  bilingualStatus?: 'idle' | 'loading' | 'error' | 'empty';
   /** 阅读记录 in 书籍信息: where this account has been in the book, newest first. */
   historyState?: 'loading' | 'ready' | 'offline' | 'error';
   history?: Array<{ locator: string; percentage: number; chapterTitle: string; device: string; updatedAt: number }>;
@@ -222,6 +222,9 @@ export interface ChromeHandlers {
   onBookInfo?(): void;
   onAiSummary?(): void;
   onAiCompanion?(): void;
+  onBilingual?(): void;
+  onBilingualSetting?(patch: Partial<BilingualPreferences>): void;
+  onBilingualRetry?(): void;
   onRefresh?(): void;
   onRefreshChapter?(): void;
   onAlternatives?(cursor?: string): void;
@@ -272,6 +275,8 @@ export interface ReaderChromeProps {
 }
 
 export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProps): JSX.Element {
+  // Subscribes the whole chrome to the interface language: a switch re-renders it in place.
+  const { locale } = useI18n();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const tocList = useRef<HTMLUListElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
@@ -304,9 +309,10 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
   }, [state.tocOpen, state.currentSectionId]);
   let hiddenDepth: number | null = null;
   const fixed = state.layout === 'fixed';
+  const bilingual = state.bilingualAvailable && !fixed && state.bilingualPreferences;
   const totalPages = Math.max(1, state.chapterPages);
   const currentPage = Math.min(totalPages, Math.max(1, state.pageInChapter));
-  const pageLabel = '本章第 ' + currentPage + '/' + totalPages + ' 页';
+  const pageLabel = t('reader.chrome.pageInChapter', { page: currentPage, pages: totalPages });
   const theme = handlers.theme();
   const dark = theme.surface.mode === 'dark';
   const toggleNight = () => handlers.onTheme(selectThemeMode(theme.preference, dark ? 'light' : 'dark'));
@@ -319,11 +325,11 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
         aria-hidden={!state.chromeVisible}
         inert={!state.chromeVisible}
       >
-        <IconButton label="返回" icon="arrow-left" onClick={handlers.onBack} />
+        <IconButton label={t('common.action.back')} icon="arrow-left" onClick={handlers.onBack} />
         <button
           type="button"
           className="reader-heading reader-book-heading"
-          aria-label="书籍信息"
+          aria-label={t('reader.chrome.bookInfo')}
           onClick={handlers.onBookInfo}
         >
           <strong>{state.title}</strong>
@@ -332,7 +338,7 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
         <div className="reader-top-actions">
           {state.canSwitch && (
             <IconButton
-              label="切换书源"
+              label={t('reader.chrome.switchSource')}
               icon="sort"
               disabled={state.switching || state.refreshing || state.refreshingChapter || state.navigating}
               onClick={() => handlers.onAlternatives?.()}
@@ -340,7 +346,7 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
           )}
           {state.canRefresh && (
             <IconButton
-              label="刷新当前章节"
+              label={t('reader.chrome.refreshChapter')}
               icon="refresh"
               disabled={state.switching || state.refreshing || state.refreshingChapter || state.navigating}
               onClick={() => handlers.onRefreshChapter?.()}
@@ -350,14 +356,14 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
             <IconButton
               className="reader-bookmark"
               icon="bookmark"
-              label={state.bookmarked ? '移除本页书签' : '为本页加书签'}
+              label={state.bookmarked ? t('reader.chrome.removeBookmark') : t('reader.chrome.addBookmark')}
               pressed={!!state.bookmarked}
               onClick={handlers.onToggleBookmark}
             />
           )}
           {state.aiSummaryAvailable && (
             <IconButton
-              label="AI 总结"
+              label={t('reader.chrome.aiSummary')}
               icon="file-text"
               disabled={state.aiSummaryBusy || state.navigating}
               onClick={() => handlers.onAiSummary?.()}
@@ -365,16 +371,24 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
           )}
           {state.aiCompanionAvailable && (
             <IconButton
-              label="AI 伴读"
+              label={t('reader.chrome.aiCompanion')}
               icon="users"
               disabled={state.navigating}
               onClick={() => handlers.onAiCompanion?.()}
             />
           )}
+          {bilingual && state.currentSectionId && !state.openFailure && (
+            <IconButton
+              label={t('reader.bilingual.title')}
+              icon="languages"
+              pressed={bilingual.enabled}
+              onClick={() => handlers.onBilingual?.()}
+            />
+          )}
         </div>
         {(state.sourceName || state.chapterUrl) && (
           <div className="reader-source-info">
-            <span>{state.sourceName || '当前书源'}</span>
+            <span>{state.sourceName || t('reader.chrome.currentSource')}</span>
             {state.chapterUrl && (
               <a href={state.chapterUrl} target="_blank" rel="noopener noreferrer" title={state.chapterUrl}>
                 {state.chapterUrl}
@@ -384,44 +398,90 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
         )}
       </div>
       {state.bookInfoOpen && (
-        <Sheet title="书籍信息" onClose={() => handlers.onBookInfo?.()}>
+        <Sheet title={t('reader.chrome.bookInfo')} onClose={() => handlers.onBookInfo?.()}>
           <article className="book-detail">
             <h3>{state.title}</h3>
-            <p className="book-detail-author">{state.author || '作者未知'}</p>
+            <p className="book-detail-author">{state.author || t('reader.chrome.unknownAuthor')}</p>
             <dl>
-              <dt>书源</dt>
-              <dd>{state.sourceName || (state.canRefresh ? '远程书源' : '本地书籍')}</dd>
-              <dt>当前章节</dt>
-              <dd>{state.chapterLabel || '暂无信息'}</dd>
+              <dt>{t('reader.chrome.source')}</dt>
+              <dd>
+                {state.sourceName ||
+                  (state.canRefresh ? t('reader.chrome.remoteSource') : t('reader.chrome.localBook'))}
+              </dd>
+              <dt>{t('reader.chrome.currentChapter')}</dt>
+              <dd>{state.chapterLabel || t('reader.chrome.noInfo')}</dd>
             </dl>
-            <h4>内容简介</h4>
+            <h4>{t('reader.chrome.description')}</h4>
             <p className={`book-detail-description${state.description ? '' : ' book-detail-empty'}`}>
-              {state.description || '暂无简介'}
+              {state.description || t('reader.chrome.noDescription')}
             </p>
             <ReadingHistory state={state} handlers={handlers} />
           </article>
         </Sheet>
       )}
-      <FloatingNotice message={state.aiSummaryBusy ? '正在生成章节总结…' : ''} busy />
+      <FloatingNotice message={state.aiSummaryBusy ? t('reader.chrome.aiSummaryBusy') : ''} busy />
       {state.aiSummary && (
-        <Sheet title="AI 章节总结" onClose={() => handlers.onAiSummary?.()}>
+        <Sheet title={t('reader.chrome.aiSummaryTitle')} onClose={() => handlers.onAiSummary?.()}>
           <article className="book-detail">
             <p className="book-detail-description">{state.aiSummary}</p>
           </article>
         </Sheet>
       )}
+      {bilingual && state.bilingualOpen && (
+        <Sheet title={t('reader.bilingual.title')} onClose={() => handlers.onBilingual?.()}>
+          <SwitchRow
+            label={t('reader.bilingual.enable')}
+            hint={t('reader.bilingual.hint')}
+            checked={bilingual.enabled}
+            onChange={(enabled) => handlers.onBilingualSetting?.({ enabled })}
+          />
+          <SelectRow
+            label={t('reader.bilingual.target')}
+            value={bilingual.target}
+            options={BILINGUAL_LANGUAGES.map((value) => ({
+              value,
+              label: new Intl.DisplayNames(locale, { type: 'language' }).of(value) ?? value,
+            }))}
+            onChange={(target) => {
+              const selected = BILINGUAL_LANGUAGES.find((language) => language === target);
+              if (selected) handlers.onBilingualSetting?.({ target: selected });
+            }}
+          />
+          <SwitchRow
+            label={t('reader.bilingual.polish')}
+            hint={t('reader.bilingual.polishHint')}
+            checked={bilingual.polish}
+            onChange={(polish) => handlers.onBilingualSetting?.({ polish })}
+          />
+          {state.bilingualStatus === 'loading' && <p role="status">{t('reader.bilingual.loading')}</p>}
+          {state.bilingualStatus === 'empty' && <p role="status">{t('reader.bilingual.empty')}</p>}
+          {state.bilingualStatus === 'error' && (
+            <div role="alert">
+              <p>{t('reader.bilingual.failed')}</p>
+              <Button onClick={() => handlers.onBilingualRetry?.()}>{t('common.action.retry')}</Button>
+            </div>
+          )}
+        </Sheet>
+      )}
+      <FloatingNotice
+        message={
+          bilingual && state.bilingualStatus === 'error' && !state.bilingualOpen ? t('reader.bilingual.failed') : ''
+        }
+        error
+        duration={4500}
+      />
       <StageHost stage={stage} />
       {state.openFailure && (
         <div className="page-state reader-open-failure" role="alert">
-          <h2>无法打开这本书</h2>
+          <h2>{t('reader.open.failed')}</h2>
           <p>{state.openFailure}</p>
           <div className="empty-actions">
             {handlers.onRetryOpen && (
               <Button className="primary" onClick={handlers.onRetryOpen}>
-                重试
+                {t('common.action.retry')}
               </Button>
             )}
-            <Button onClick={handlers.onBack}>返回</Button>
+            <Button onClick={handlers.onBack}>{t('common.action.back')}</Button>
           </div>
         </div>
       )}
@@ -440,7 +500,7 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
             disabled={state.navigating || (state.chapterStart ?? state.chapterIndex) <= 1}
             onClick={() => handlers.onChapter(-1)}
           >
-            {fixed ? '上一页' : '上一章'}
+            {fixed ? t('reader.tap.previous') : t('reader.tap.previousChapter')}
           </button>
           {fixed && totalPages <= 1 && handlers.onScrubChapter ? (
             <PageScrubber
@@ -464,7 +524,7 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
                     '--scrub-progress': `${totalPages > 1 ? ((currentPage - 1) / (totalPages - 1)) * 100 : 100}%`,
                   } as CSSProperties
                 }
-                aria-label="章节内页数"
+                aria-label={t('reader.chrome.pageSlider')}
                 aria-valuetext={pageLabel}
                 disabled={totalPages <= 1 || state.navigating}
                 onInput={(event) => handlers.onScrubPage(Number((event.currentTarget as HTMLInputElement).value))}
@@ -478,31 +538,39 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
             disabled={state.navigating || (state.chapterEnd ?? state.chapterIndex) >= state.chapterCount}
             onClick={() => handlers.onChapter(1)}
           >
-            {fixed ? '下一页' : '下一章'}
+            {fixed ? t('reader.tap.next') : t('reader.tap.nextChapter')}
           </button>
         </div>
         <div className="reader-actions">
-          <TopButton icon="menu" label="目录" onClick={handlers.toggleToc} />
+          <TopButton icon="menu" label={t('sources.catalog.navLabel')} onClick={handlers.toggleToc} />
           <TopButton
             icon="read-aloud"
-            label={state.tts.active ? '朗读中' : '朗读'}
+            label={state.tts.active ? t('reader.chrome.speaking') : t('reader.chrome.speech')}
             pressed={state.tts.active}
             onClick={() => handlers.toggleSettings('speech')}
           />
-          <TopButton icon={dark ? 'sun' : 'moon'} label={dark ? '日间' : '夜间'} onClick={toggleNight} />
-          <TopButton icon="settings" label="设置" onClick={() => handlers.toggleSettings('appearance')} />
+          <TopButton
+            icon={dark ? 'sun' : 'moon'}
+            label={dark ? t('reader.chrome.day') : t('reader.chrome.night')}
+            onClick={toggleNight}
+          />
+          <TopButton
+            icon="settings"
+            label={t('reader.chrome.settings')}
+            onClick={() => handlers.toggleSettings('appearance')}
+          />
         </div>
       </div>
       {state.tocOpen ? (
         <Sheet
-          title="目录"
-          subtitle={`${state.toc.length} 章`}
+          title={t('reader.chrome.toc')}
+          subtitle={t('reader.chrome.chapterCount', { count: state.toc.length })}
           onClose={handlers.toggleToc}
           actions={
             state.canRefresh ? (
               <IconButton
                 icon="refresh"
-                label="刷新目录"
+                label={t('reader.chrome.refreshToc')}
                 busy={state.refreshing ?? false}
                 disabled={state.refreshing || state.refreshingChapter || state.navigating}
                 onClick={() => handlers.onRefresh?.()}
@@ -511,7 +579,7 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
           }
         >
           {state.toc.length === 0 ? (
-            <div className="empty-state">这本书没有目录</div>
+            <div className="empty-state">{t('reader.chrome.noToc')}</div>
           ) : (
             <ul className="toc-list" ref={tocList}>
               {state.toc.map((entry, index) => {
@@ -537,7 +605,9 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
                       {hasChildren && (
                         <button
                           className="toc-collapse"
-                          aria-label={entry.label + (collapsed.has(entry.id) ? ' 展开' : ' 折叠')}
+                          aria-label={t(collapsed.has(entry.id) ? 'reader.chrome.expand' : 'reader.chrome.collapse', {
+                            label: entry.label,
+                          })}
                           aria-expanded={!collapsed.has(entry.id)}
                           onClick={() => {
                             const next = new Set(collapsed);
@@ -561,7 +631,7 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
                           state.switching
                         }
                         aria-busy={state.pendingChapterRef === entry.id}
-                        title={reachable ? undefined : '这一章不在当前窗口中'}
+                        title={reachable ? undefined : t('reader.chrome.unreachable')}
                         style={entry.depth > 0 ? { paddingInlineStart: `${0.6 + entry.depth * 0.9}rem` } : undefined}
                         onClick={() => handlers.onTocEntry(entry.id)}
                       >
@@ -570,8 +640,10 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
                           {entry.label}
                           {entry.note && <small className="toc-note">{entry.note}</small>}
                         </span>
-                        {entry.cached && <span className="toc-cached">已缓存</span>}
-                        {state.pendingChapterRef === entry.id && <BusyIndicator busy label="加载中…" />}
+                        {entry.cached && <span className="toc-cached">{t('custom.reader.cached')}</span>}
+                        {state.pendingChapterRef === entry.id && (
+                          <BusyIndicator busy label={t('common.state.loading')} />
+                        )}
                       </button>
                     </li>
                   </Fragment>
@@ -582,32 +654,38 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
         </Sheet>
       ) : null}
 
-      <FloatingNotice message={state.switching ? '正在获取书源内容…' : ''} busy />
+      <FloatingNotice message={state.switching ? t('reader.chrome.switching') : ''} busy />
       {state.alternatives && (
-        <Sheet title="切换书源" onClose={() => handlers.onCancelSwitch?.()}>
-          <section className="source-switch" aria-label="切换书源">
-            <div className="segmented" role="group" aria-label="换源范围">
+        <Sheet title={t('reader.chrome.switchSource')} onClose={() => handlers.onCancelSwitch?.()}>
+          <section className="source-switch" aria-label={t('reader.chrome.switchSource')}>
+            <div className="segmented" role="group" aria-label={t('custom.reader.sourceGroup')}>
               <Button
                 aria-pressed={state.alternativesPool !== 'backup'}
                 disabled={state.switching === true}
                 onClick={() => handlers.onAlternativePool?.('all')}
               >
-                主力源
+                {t('customSources.pool.primary')}
               </Button>
               <Button
                 aria-pressed={state.alternativesPool === 'backup'}
                 disabled={state.switching === true}
                 onClick={() => handlers.onAlternativePool?.('backup')}
               >
-                备用源
+                {t('customSources.pool.backup')}
               </Button>
             </div>
             <div className="source-switch-status" role="status">
-              <span>{state.alternativesSearching ? '正在搜索书源' : '书源搜索完成'}</span>
-              <strong>{state.alternatives.items.length} 个可选</strong>
+              <span>
+                {state.alternativesSearching
+                  ? t('custom.reader.searchingSources')
+                  : t('reader.chrome.alternativesDone')}
+              </span>
+              <strong>
+                {state.alternatives.items.length} {t('custom.reader.available')}
+              </strong>
               {state.alternativesSearching && state.alternatives.batch && (
                 <progress
-                  aria-label="换源搜索进度"
+                  aria-label={t('reader.chrome.alternativesProgress')}
                   max={Math.max(1, state.alternatives.batch.total)}
                   value={state.alternatives.batch.completed}
                 />
@@ -615,11 +693,11 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
             </div>
             <p className="source-switch-hint">
               {state.alternativesPool === 'backup'
-                ? '备用源可能更新较慢或正文不完整，可按需试读。'
-                : '默认只搜主力源，找不到时可试试备用源。'}
+                ? t('custom.reader.backupSourcesMayUpdateMore')
+                : t('custom.reader.primarySourcesAreSearchedBy')}
             </p>
             {!state.alternatives.items.length && !state.alternativesSearching && (
-              <p className="catalog-empty">没有找到书名、作者匹配的其它书源。</p>
+              <p className="catalog-empty">{t('reader.chrome.alternativesNone')}</p>
             )}
             <div className="source-switch-list">
               {state.alternatives.items.map((entry) => (
@@ -627,27 +705,32 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
                   type="button"
                   className="source-switch-card"
                   key={entry.ref}
-                  aria-label={'查看此源目录：' + (entry.sourceName || entry.title)}
+                  aria-label={t('reader.chrome.alternativeOpen', { name: entry.sourceName || entry.title })}
                   disabled={state.switching === true}
                   onClick={() => handlers.onAlternative?.(entry.ref, entry.title)}
                 >
                   <span className="source-switch-card-heading">
-                    <strong>{entry.sourceName || '未命名书源'}</strong>
+                    <strong>{entry.sourceName || t('reader.chrome.unnamedSource')}</strong>
                     <Icon name="chevron-right" />
                   </span>
                   <span className="source-switch-book">
                     {entry.title}
-                    <span> · {entry.authors?.join(' / ') || '作者未知'}</span>
+                    <span> · {entry.authors?.join(' / ') || t('reader.chrome.unknownAuthor')}</span>
                   </span>
                   <span className="source-switch-chapter">
-                    <span>网站更新</span>
-                    {entry.latestChapter || '暂无章节信息'}
+                    <span>{t('custom.reader.websiteUpdate')}</span>
+                    {entry.latestChapter || t('reader.chrome.noChapterInfo')}
                   </span>
                   {state.alternativeChecks?.[entry.ref] && (
                     <span className="source-switch-chapter">
-                      已检测 {state.alternativeChecks[entry.ref]!.chapter}：
+                      {t('reader.chrome.checked', { chapter: state.alternativeChecks[entry.ref]!.chapter })}
                       {state.alternativeChecks[entry.ref]!.quality
-                        ? `${state.alternativeChecks[entry.ref]!.quality!.characters} 字符 · ${state.alternativeChecks[entry.ref]!.quality!.elapsedMs} ms`
+                        ? t('reader.chrome.checkedQuality', {
+                            characters: t('reader.chrome.characters', {
+                              count: state.alternativeChecks[entry.ref]!.quality!.characters,
+                            }),
+                            ms: state.alternativeChecks[entry.ref]!.quality!.elapsedMs,
+                          })
                         : state.alternativeChecks[entry.ref]!.error}
                     </span>
                   )}
@@ -688,17 +771,18 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
 function ReadingHistory({ state, handlers }: { state: ChromeState; handlers: ChromeHandlers }): JSX.Element | null {
   if (!state.historyState) return null;
   return (
-    <section className="reading-history" aria-label="阅读记录">
-      <h4>阅读记录</h4>
+    <section className="reading-history" aria-label={t('reader.history.title')}>
+      <h4>{t('reader.history.title')}</h4>
       {state.historyState === 'loading' && (
         <p className="muted" role="status">
-          正在读取阅读记录…
+          {t('reader.history.loading')}
         </p>
       )}
-      {state.historyState === 'offline' && <p className="muted">离线时无法读取阅读记录，连上服务端后再试。</p>}
+      {state.historyState === 'offline' && <p className="muted">{t('reader.history.offline')}</p>}
       {state.historyState === 'error' && (
         <p className="muted" role="alert">
-          阅读记录读取失败。 <Button onClick={() => handlers.onRetryHistory?.()}>重试</Button>
+          {t('reader.history.failed')}{' '}
+          <Button onClick={() => handlers.onRetryHistory?.()}>{t('common.action.retry')}</Button>
         </p>
       )}
       {state.historyState === 'ready' &&
@@ -714,19 +798,19 @@ function ReadingHistory({ state, handlers }: { state: ChromeState; handlers: Chr
                     aria-current={current ? 'location' : undefined}
                     onClick={() => handlers.onRestoreHistory?.(entry.locator)}
                   >
-                    <strong>{entry.chapterTitle || '未命名章节'}</strong>
+                    <strong>{entry.chapterTitle || t('reader.history.untitledChapter')}</strong>
                     <small>
-                      {Math.round(Math.max(0, Math.min(1, entry.percentage)) * 100)}% · {entry.device || '未知设备'} ·{' '}
-                      {formatDate(entry.updatedAt)}
+                      {Math.round(Math.max(0, Math.min(1, entry.percentage)) * 100)}% ·{' '}
+                      {entry.device || t('reader.history.unknownDevice')} · {formatDate(entry.updatedAt)}
                     </small>
-                    {current && <span className="reading-history-current">当前</span>}
+                    {current && <span className="reading-history-current">{t('reader.history.current')}</span>}
                   </button>
                 </li>
               );
             })}
           </ul>
         ) : (
-          <p className="muted">还没有阅读记录。</p>
+          <p className="muted">{t('reader.history.empty')}</p>
         ))}
     </section>
   );
@@ -746,7 +830,6 @@ function StageHost({ stage }: { stage: HTMLElement }): JSX.Element {
   );
 }
 
-
 /**
  * The read-aloud section.
  *
@@ -758,12 +841,7 @@ function StageHost({ stage }: { stage: HTMLElement }): JSX.Element {
  */
 export function SpeechSettings({ state, handlers }: { state: ChromeState; handlers: ChromeHandlers }): JSX.Element {
   if (state.speechUnavailable) {
-    return (
-      <div className="notice">
-        当前环境没有可用的朗读引擎。请管理员在「我的 → 系统设置 → 服务配置 → HTTP
-        朗读」配置语音服务，或启用设备的系统语音。
-      </div>
-    );
+    return <div className="notice">{t('reader.speech.unavailable')}</div>;
   }
   const RATE_PRESETS = [0.8, 1, 1.2, 1.5, 2];
   const rates = RATE_PRESETS.includes(state.ttsRate)
@@ -776,7 +854,7 @@ export function SpeechSettings({ state, handlers }: { state: ChromeState; handle
           engine is not a setting. */}
       {state.showEngineRow ? (
         <SelectRow
-          label="朗读引擎"
+          label={t('reader.speech.engine')}
           options={state.engineOptions}
           value={state.ttsEngine}
           onChange={(value) => handlers.onSwitchEngine(value as AppSettings['ttsEngine'])}
@@ -784,7 +862,7 @@ export function SpeechSettings({ state, handlers }: { state: ChromeState; handle
       ) : null}
       <div className="speech-rate">
         <SegmentedRow
-          label="语速"
+          label={t('reader.speech.rate')}
           options={rates.map((value) => ({
             value: String(value),
             label: `${RATE_PRESETS.includes(value) ? value.toFixed(1) : value}×`,
@@ -794,22 +872,27 @@ export function SpeechSettings({ state, handlers }: { state: ChromeState; handle
         />
       </div>
       {state.showVoiceRow ? (
-        <SelectRow label="语音" options={state.voices} value={state.ttsVoice} onChange={handlers.onVoice} />
+        <SelectRow
+          label={t('reader.speech.voice')}
+          options={state.voices}
+          value={state.ttsVoice}
+          onChange={handlers.onVoice}
+        />
       ) : null}
       <SegmentedRow
-        label="章节播完"
+        label={t('reader.speech.chapterEnd')}
         options={[
-          { value: 'auto', label: '继续下一章' },
-          { value: 'stop', label: '停止' },
+          { value: 'auto', label: t('reader.speech.continue') },
+          { value: 'stop', label: t('reader.speech.stop') },
         ]}
         value={state.ttsAutoAdvance ? 'auto' : 'stop'}
         onChange={(value) => handlers.onSpeechSetting({ ttsAutoAdvance: value === 'auto' })}
       />
       <details className="panel-fold">
-        <summary>音调与音量</summary>
+        <summary>{t('custom.reader.pitchAndVolume')}</summary>
         {state.showPitchRow ? (
           <SliderRow
-            label="音调"
+            label={t('reader.speech.pitch')}
             value={state.ttsPitch}
             min={0.5}
             max={2}
@@ -819,7 +902,7 @@ export function SpeechSettings({ state, handlers }: { state: ChromeState; handle
           />
         ) : null}
         <SliderRow
-          label="音量"
+          label={t('reader.speech.volume')}
           value={state.ttsVolume}
           min={0}
           max={1}
@@ -855,14 +938,14 @@ function SpeechBar({
   const value = Math.max(0, state.sentenceIndex >= 0 ? state.sentenceIndex : state.index);
   const playing = state.state === 'playing';
   return (
-    <div className="tts-bar" data-state={state.state} role="group" aria-label="朗读控制">
+    <div className="tts-bar" data-state={state.state} role="group" aria-label={t('reader.speech.controls')}>
       <div className="tts-row tts-progress">
         <div className="tts-heading">
           <span className="tts-text" title={chapterLabel || state.label}>
             {chapterLabel || state.label}
           </span>
           <span className="tts-position">
-            第 {total ? Math.min(value + 1, total) : 0} / {total} 句
+            {t('reader.speech.position', { index: total ? Math.min(value + 1, total) : 0, total })}
           </span>
         </div>
         <input
@@ -872,15 +955,15 @@ function SpeechBar({
           max={max}
           step={1}
           value={value}
-          aria-label="朗读进度"
+          aria-label={t('reader.speech.progress')}
           disabled={!state.active || total === 0}
           onInput={(event) => handlers.onSpeechScrub(Number((event.currentTarget as HTMLInputElement).value))}
         />
       </div>
       <div className="tts-row tts-controls">
         <IconButton
-          label="从本页重新朗读"
-          title="从本页重新朗读"
+          label={t('reader.speech.restart')}
+          title={t('reader.speech.restart')}
           icon="refresh"
           className="tts-restart"
           disabled={!state.active}
@@ -888,22 +971,33 @@ function SpeechBar({
         />
         <div className="tts-transport">
           <IconButton
-            label="上一句"
+            label={t('reader.speech.previous')}
             icon="step-backward"
             disabled={!state.active}
             onClick={handlers.onSpeechPrevious}
           />
           <IconButton
-            label={!state.active ? '从当前位置朗读' : playing ? '暂停朗读' : '继续朗读'}
+            label={
+              !state.active
+                ? t('reader.speech.startHere')
+                : playing
+                  ? t('reader.speech.pause')
+                  : t('reader.speech.resume')
+            }
             icon={playing ? 'pause' : 'play'}
             className="tts-toggle"
             onClick={state.active ? handlers.onSpeechToggle : handlers.onSpeakFromHere}
           />
-          <IconButton label="下一句" icon="step-forward" disabled={!state.active} onClick={handlers.onSpeechNext} />
+          <IconButton
+            label={t('reader.speech.next')}
+            icon="step-forward"
+            disabled={!state.active}
+            onClick={handlers.onSpeechNext}
+          />
         </div>
         <IconButton
-          label="停止"
-          title="停止"
+          label={t('reader.speech.stop')}
+          title={t('reader.speech.stop')}
           icon="stop"
           className="tts-stop"
           disabled={!state.active}
@@ -956,7 +1050,17 @@ export interface ReaderThemeState {
 }
 
 /** Rows that are set once and left alone. A native <details>: keyboard and screen-reader behaviour for free. */
-const TAP_CELL_NAMES = ['左上', '上方', '右上', '左侧', '中间', '右侧', '左下', '下方', '右下'];
+const TAP_CELL_NAMES = [
+  'reader.tapZones.cell.topLeft',
+  'reader.tapZones.cell.top',
+  'reader.tapZones.cell.topRight',
+  'reader.tapZones.cell.left',
+  'reader.tapZones.cell.center',
+  'reader.tapZones.cell.right',
+  'reader.tapZones.cell.bottomLeft',
+  'reader.tapZones.cell.bottom',
+  'reader.tapZones.cell.bottomRight',
+] as const satisfies readonly MessageKey[];
 
 /**
  * 点击区域设置: the page as nine cells, each a menu of what a tap there does.
@@ -967,7 +1071,13 @@ const TAP_CELL_NAMES = ['左上', '上方', '右上', '左侧', '中间', '右�
  * cell cannot be changed to anything else (the menu says why): without one the
  * bars, and this panel, could not be reached again by a tap.
  */
-export function TapZoneEditor({ grid, onChange }: { grid: TapZoneGrid; onChange(grid: TapZoneGrid): void }): JSX.Element {
+export function TapZoneEditor({
+  grid,
+  onChange,
+}: {
+  grid: TapZoneGrid;
+  onChange(grid: TapZoneGrid): void;
+}): JSX.Element {
   const set = (index: number, action: TapZoneGrid[number]) => {
     const next = [...grid];
     next[index] = action;
@@ -976,40 +1086,40 @@ export function TapZoneEditor({ grid, onChange }: { grid: TapZoneGrid; onChange(
   const mirrored = grid.map((_, index) => grid[index - (index % 3) + (2 - (index % 3))]!);
   const isDefault = grid.every((action, index) => action === tapZonePreset('standard')[index]);
   return (
-    <section className="tap-zones" aria-label="点击区域设置">
+    <section className="tap-zones" aria-label={t('reader.tapZones.label')}>
       <div className="tap-zones-head">
-        <span className="tap-zones-title">每格的动作</span>
+        <span className="tap-zones-title">{t('reader.tapZones.title')}</span>
         <Button className="tap-zones-action" onClick={() => onChange(mirrored)}>
-          左右互换
+          {t('reader.tapZones.mirror')}
         </Button>
         <Button className="tap-zones-action" disabled={isDefault} onClick={() => onChange(tapZonePreset('standard'))}>
-          恢复默认
+          {t('reader.tapZones.reset')}
         </Button>
       </div>
       <div className="tap-zones-grid">
         {grid.map((action, index) => {
           const locked = isLastMenuCell(grid, index);
-          const name = TAP_CELL_NAMES[index]!;
+          const name = t(TAP_CELL_NAMES[index]!);
           return (
             <ActionMenu
               key={index}
               className={`tap-zone-cell is-${action}`}
-              label={`${name}：${tapActionLabel(action)}`}
-              title={`点击${name}`}
+              label={t('reader.tapZones.cellLabel', { cell: name, action: tapActionLabel(action) })}
+              title={t('reader.tapZones.cellTitle', { cell: name })}
               icon={TAP_ACTIONS.find((item) => item.value === action)?.icon ?? 'close'}
               text={tapActionLabel(action)}
               items={TAP_ACTIONS.map((item) => ({
                 label: item.label,
                 checked: item.value === action,
                 disabled: locked && item.value !== 'menu',
-                ...(locked && item.value !== 'menu' ? { description: '至少保留一个菜单区域' } : {}),
+                ...(locked && item.value !== 'menu' ? { description: t('reader.tapZones.keepMenu') } : {}),
                 onSelect: () => set(index, item.value),
               }))}
             />
           );
         })}
       </div>
-      <p className="muted">点格子选择动作。从右到左排版的书会自动左右镜像。</p>
+      <p className="muted">{t('reader.tapZones.hint')}</p>
     </section>
   );
 }
@@ -1069,7 +1179,7 @@ function PageScrubber({
   onCommit(page: number): void;
 }): JSX.Element {
   const [draft, setDraft] = useState(page);
-  const label = `第 ${draft}/${count} 页`;
+  const label = t('reader.chrome.pageOfBook', { page: draft, pages: count });
   const commit = () => {
     if (draft !== page) onCommit(draft);
   };
@@ -1087,7 +1197,7 @@ function PageScrubber({
             '--scrub-progress': `${count > 1 ? ((draft - 1) / (count - 1)) * 100 : 100}%`,
           } as CSSProperties
         }
-        aria-label="页码"
+        aria-label={t('reader.chrome.pageNumber')}
         aria-valuetext={label}
         disabled={count <= 1 || disabled}
         onInput={(event) => setDraft(Number((event.currentTarget as HTMLInputElement).value))}

@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import type { MouseEvent, ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Icon } from '../../../ui/toolkit.tsx';
@@ -33,6 +34,7 @@ export function SourcesHeader({
   backTo?: string;
   actions?: ReactNode;
 }) {
+  useI18n();
   const { target, hasHistory, goBack } = useSourceBack(backTo);
 
   const onBack = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -43,7 +45,14 @@ export function SourcesHeader({
 
   return (
     <header className="sources-header">
-      <Link className="icon-button" to={target} replace onClick={onBack} aria-label="返回" title="返回">
+      <Link
+        className="icon-button"
+        to={target}
+        replace
+        onClick={onBack}
+        aria-label={t('common.action.back')}
+        title={t('common.action.back')}
+      >
         <Icon name="chevron-left" />
       </Link>
       <div className="sources-header-text">

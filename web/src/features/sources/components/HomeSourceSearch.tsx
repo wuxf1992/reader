@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -24,6 +25,7 @@ import { ExtensionMediaPanel } from './ExtensionMediaPanel.tsx';
 import '../styles/source-search-bridge.css';
 
 export function useBridgeSources(): BridgeSource[] {
+  const { locale } = useI18n();
   const runtime = useRuntime();
   const api = runtime?.api;
   const canQuery = typeof api?.sources === 'function';
@@ -36,7 +38,7 @@ export function useBridgeSources(): BridgeSource[] {
     staleTime: 60_000,
     retry: false,
   });
-  return useMemo(() => classifySources(query.data, { admin, mediaEnabled }), [query.data, admin, mediaEnabled]);
+  return useMemo(() => classifySources(query.data, { admin, mediaEnabled }), [query.data, admin, mediaEnabled, locale]);
 }
 
 function useAvailableMediaSourceType(channel: MediaChannel | 'all'): SourceType | null {
@@ -59,7 +61,7 @@ function useAvailableMediaSourceType(channel: MediaChannel | 'all'): SourceType 
 }
 
 function addSourceLink(type: SourceType, channel: MediaChannel): string {
-  const defaultName = `在线${BRIDGE_CHANNEL_LABELS[channel]}`;
+  const defaultName = t('customSources.sources.defaultChannelName', { channel: BRIDGE_CHANNEL_LABELS[channel] });
   const params = new URLSearchParams({
     type: `${type.pluginId}/${type.id}`,
     name: defaultName,
@@ -83,6 +85,7 @@ export function GlobalSourceSearchSection({
   query: string;
   submittedSearch: SourceSearchRequest | null;
 }) {
+  useI18n();
   const sources = useBridgeSources();
   const returnState = useReturnState();
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -101,17 +104,21 @@ export function GlobalSourceSearchSection({
   const active = sources.find((item) => item.source.id === activeId) ?? null;
 
   return (
-    <section className="search-page-section source-bridge-section" aria-label="在线书源搜索">
+    <section
+      className="search-page-section source-bridge-section"
+      aria-label={t('customSources.search.onlineSearchLabel')}
+    >
       <header>
         <h2>
-          在线书源<small>{sources.length} 个来源可用</small>
+          {t('customSources.sources.onlineHeading')}
+          <small>{t('customSources.sourceCountAvailable', { count: sources.length })}</small>
         </h2>
         <Link to={`/sources?q=${encodeURIComponent(query)}`} state={returnState}>
-          前往书源中心
+          {t('customSources.sources.openCenter')}
           <Icon name="chevron-right" size={16} />
         </Link>
       </header>
-      <div className="source-bridge-tabs" role="group" aria-label="选择在线书源">
+      <div className="source-bridge-tabs" role="group" aria-label={t('customSources.sources.selectOnline')}>
         {sources.map((item) => {
           const selected = active?.source.id === item.source.id;
           return (
@@ -152,7 +159,7 @@ export function GlobalSourceSearchSection({
           />
         )
       ) : (
-        <p className="source-bridge-status">点选上方在线书源，立即按「{query}」检索外部资源。</p>
+        <p className="source-bridge-status">{t('customSources.chooseSearchSource', { query: query })}</p>
       )}
     </section>
   );
@@ -163,6 +170,7 @@ export function GlobalSourceSearchSection({
  * matching the active scope when a query is submitted, with in-place episodes and playback.
  */
 export function MediaSourceSearchSection({ scope, query }: { scope: MediaChannel | 'all'; query: string }) {
+  useI18n();
   const allSources = useBridgeSources();
   const returnState = useReturnState();
   const trimmed = query.trim();
@@ -181,10 +189,13 @@ export function MediaSourceSearchSection({ scope, query }: { scope: MediaChannel
     if (!availableType || scope === 'all') return null;
     const label = BRIDGE_CHANNEL_LABELS[scope];
     return (
-      <div className="source-bridge-hint" aria-label={`启用在线${label}源提示`}>
-        <span>插件已支持在线{label}源，添加后即可在此搜索与播放。</span>
+      <div
+        className="source-bridge-hint"
+        aria-label={t('customSources.sources.enableChannelLabel', { channel: label })}
+      >
+        <span>{t('customSources.pluginAvailable', { channel: label })}</span>
         <Link className="source-bridge-link" to={addSourceLink(availableType, scope)} state={returnState}>
-          添加在线{label}源
+          {t('customSources.addChannel', { channel: label })}
           <Icon name="chevron-right" size={16} />
         </Link>
       </div>
@@ -195,13 +206,20 @@ export function MediaSourceSearchSection({ scope, query }: { scope: MediaChannel
 
   if (!trimmed) {
     return (
-      <div className="source-bridge-hint" aria-label="在线片源提示">
+      <div className="source-bridge-hint" aria-label={t('customSources.sources.mediaHintLabel')}>
         <span>
-          在线{scope === 'audiobook' ? '有声书' : scope === 'video' ? '视频' : '影音'}源已就绪：
-          {sources.map((item) => item.label).join('、')}（提交关键词后同步搜索）
+          {t('customSources.sourcesReady', {
+            channel:
+              scope === 'audiobook'
+                ? t('stats.kind.audiobook')
+                : scope === 'video'
+                  ? t('mediaAdmin.resource.video')
+                  : t('nav.title.media'),
+            sources: sources.map((item) => item.label).join(t('sources.author.separator')),
+          })}
         </span>
         <Link className="source-bridge-link" to={sourceManageLink(active)} state={returnState}>
-          管理规则
+          {t('customSources.sources.manageRules')}
           <Icon name="chevron-right" size={16} />
         </Link>
       </div>
@@ -209,19 +227,24 @@ export function MediaSourceSearchSection({ scope, query }: { scope: MediaChannel
   }
 
   return (
-    <section className="search-page-section source-bridge-section" aria-label="在线影音源结果">
+    <section
+      className="search-page-section source-bridge-section"
+      aria-label={t('customSources.search.mediaResultsLabel')}
+    >
       <header>
         <h2>
-          在线{BRIDGE_CHANNEL_LABELS[active.channel]}源
-          {sources.length > 1 ? <small>{sources.length} 个来源</small> : null}
+          {t('customSources.channelSources', { channel: BRIDGE_CHANNEL_LABELS[active.channel] })}
+          {sources.length > 1 ? (
+            <small>{t('customSources.channelSourceCount', { count: sources.length })}</small>
+          ) : null}
         </h2>
         <Link className="source-bridge-link" to={sourceManageLink(active)} state={returnState}>
-          管理规则
+          {t('customSources.sources.manageRules')}
           <Icon name="chevron-right" size={16} />
         </Link>
       </header>
       {sources.length > 1 && (
-        <div className="source-bridge-tabs" role="group" aria-label="切换在线影音源">
+        <div className="source-bridge-tabs" role="group" aria-label={t('customSources.sources.switchMedia')}>
           {sources.map((item) => (
             <button
               key={item.source.id}
@@ -263,6 +286,7 @@ export function MediaSourceSearchSection({ scope, query }: { scope: MediaChannel
  * searches, browses and manages the online sources of this channel in one tap.
  */
 export function ChannelSourceEntry({ channel, compact = false }: { channel: MediaChannel; compact?: boolean }) {
+  useI18n();
   const allSources = useBridgeSources();
   const returnState = useReturnState();
   const sources = useMemo(() => sourcesForMediaScope(allSources, channel), [allSources, channel]);
@@ -274,20 +298,23 @@ export function ChannelSourceEntry({ channel, compact = false }: { channel: Medi
     const addPath = addSourceLink(availableType, channel);
     if (compact)
       return (
-        <div className="source-bridge-hint" aria-label={`添加在线${label}源`}>
-          <span>插件已支持在线{label}源，添加后可直接搜索与浏览。</span>
+        <div className="source-bridge-hint" aria-label={t('customSources.sources.addChannelHint', { channel: label })}>
+          <span>{t('customSources.pluginBrowseAvailable', { channel: label })}</span>
           <Link className="source-bridge-link" to={addPath} state={returnState}>
-            一键添加
+            {t('customSources.sources.quickAdd')}
           </Link>
         </div>
       );
     return (
-      <section className="source-bridge-shortcut" aria-label={`添加在线${label}源入口`}>
-        <h3>也可以启用在线{label}源</h3>
-        <p>插件已支持在线{label}，添加并导入规则后即可在此搜索、逛发现与播放。</p>
+      <section
+        className="source-bridge-shortcut"
+        aria-label={t('customSources.sources.addChannelEntry', { channel: label })}
+      >
+        <h3>{t('customSources.enableChannel', { channel: label })}</h3>
+        <p>{t('customSources.importChannel', { channel: label })}</p>
         <div className="source-bridge-shortcut-actions">
           <Link className="source-bridge-action is-primary" to={addPath} state={returnState}>
-            添加在线{label}源
+            {t('customSources.addChannel', { channel: label })}
           </Link>
         </div>
       </section>
@@ -300,42 +327,55 @@ export function ChannelSourceEntry({ channel, compact = false }: { channel: Medi
 
   if (compact)
     return (
-      <div className="source-bridge-hint" aria-label={`在线${label}源`}>
+      <div
+        className="source-bridge-hint"
+        aria-label={t('customSources.sources.compactChannelEntry', { channel: label })}
+      >
         <span>
-          在线{label}源：{sources.map((item) => item.label).join('、')}
+          {t('customSources.readyChannel', {
+            channel: label,
+            sources: sources.map((item) => item.label).join(t('sources.author.separator')),
+          })}
         </span>
         <span className="source-bridge-hint-actions">
           <Link className="source-bridge-link" to={search}>
-            搜索
+            {t('sources.search.submit')}
           </Link>
           {browsable && (
             <Link className="source-bridge-link" to={sourceExploreLink(browsable)} state={returnState}>
-              浏览
+              {t('customSources.browse.action')}
             </Link>
           )}
           <Link className="source-bridge-link" to={sourceManageLink(primary)} state={returnState}>
-            管理规则
+            {t('customSources.sources.manageRules')}
           </Link>
         </span>
       </div>
     );
 
   return (
-    <section className="source-bridge-shortcut" aria-label={`在线${label}源入口`}>
-      <h3>也可以直接搜索在线{label}源</h3>
-      <p>已启用：{sources.map((item) => item.label).join('、')}</p>
+    <section
+      className="source-bridge-shortcut"
+      aria-label={t('customSources.sources.channelEntry', { channel: label })}
+    >
+      <h3>{t('customSources.searchChannelAlso', { channel: label })}</h3>
+      <p>
+        {t('customSources.enabledSources', {
+          sources: sources.map((item) => item.label).join(t('sources.author.separator')),
+        })}
+      </p>
       <div className="source-bridge-shortcut-actions">
         <Link className="source-bridge-action is-primary" to={search}>
           <Icon name="search" size={14} />
-          搜索在线{label}
+          {t('customSources.searchChannel', { channel: label })}
         </Link>
         {browsable && (
           <Link className="source-bridge-action" to={sourceExploreLink(browsable)} state={returnState}>
-            浏览
+            {t('customSources.browse.action')}
           </Link>
         )}
         <Link className="source-bridge-action" to={sourceManageLink(primary)} state={returnState}>
-          管理规则
+          {t('customSources.sources.manageRules')}
         </Link>
       </div>
     </section>
@@ -344,6 +384,7 @@ export function ChannelSourceEntry({ channel, compact = false }: { channel: Medi
 
 /** Mounted in `/shelf`'s 发现 row: the way into browsing a novel or comic source by category. */
 export function ShelfDiscoverLink() {
+  useI18n();
   const allSources = useBridgeSources();
   const returnState = useReturnState();
   const source = useMemo(() => sourcesForBookShelf(allSources).find((item) => item.browsable), [allSources]);
@@ -351,7 +392,7 @@ export function ShelfDiscoverLink() {
   return (
     <Link className="button collection-link" to={sourceExploreLink(source)} state={returnState}>
       <Icon name="search" size={18} />
-      <span>在线发现</span>
+      <span>{t('customSources.sources.onlineDiscovery')}</span>
       <Icon name="chevron-right" />
     </Link>
   );
@@ -362,6 +403,7 @@ export function ShelfDiscoverLink() {
  * search enabled novel/comic sources directly with the same keyword.
  */
 export function ShelfSourceSearchStrip({ query }: { query: string }) {
+  useI18n();
   const allSources = useBridgeSources();
   const returnState = useReturnState();
   const sources = useMemo(() => sourcesForBookShelf(allSources), [allSources]);
@@ -369,8 +411,8 @@ export function ShelfSourceSearchStrip({ query }: { query: string }) {
   if (!trimmed || sources.length === 0) return null;
 
   return (
-    <div className="source-bridge-shelf-strip" aria-label="在在线书源中搜索">
-      <span>没找到？去在线书源搜「{trimmed}」：</span>
+    <div className="source-bridge-shelf-strip" aria-label={t('customSources.search.shelfSearchLabel')}>
+      <span>{t('customSources.searchFallback', { query: trimmed })}</span>
       {sources.map((item) => (
         <Link
           key={item.source.id}

@@ -1,3 +1,5 @@
+import { findTvOutput } from './tv-output.ts';
+import { t } from '../../shared/i18n/index.ts';
 import { combineAbortSignals } from '../../core/abort.ts';
 import type { ExtensionPage, ExtensionForm } from '../../api/sources.ts';
 import type { Playback, Progress } from '../media/api/media-api.ts';
@@ -38,20 +40,26 @@ export type LivePrefsPayload = {
   customSources?: CustomLiveSourceItem[];
 };
 export function parseLivePrefs(page?: ExtensionPage): LivePrefsPayload | undefined {
-  const raw = page?.outputs?.find((entry) => entry.title === '直播偏好')?.text;
+  const raw = findTvOutput(page, 'preferences')?.text;
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw) as Partial<LivePrefsPayload>;
     const customSources = Array.isArray(parsed.customSources)
       ? parsed.customSources.filter(
           (x): x is CustomLiveSourceItem =>
-            Boolean(x) && typeof x === 'object' && typeof x.id === 'string' && typeof x.name === 'string' && typeof x.url === 'string',
+            Boolean(x) &&
+            typeof x === 'object' &&
+            typeof x.id === 'string' &&
+            typeof x.name === 'string' &&
+            typeof x.url === 'string',
         )
       : undefined;
     return {
       ...(typeof parsed.version === 'string' ? { version: parsed.version } : {}),
       ...(typeof parsed.source === 'string' ? { source: parsed.source } : {}),
-      favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter((x): x is string => typeof x === 'string') : [],
+      favorites: Array.isArray(parsed.favorites)
+        ? parsed.favorites.filter((x): x is string => typeof x === 'string')
+        : [],
       demoted: Array.isArray(parsed.demoted) ? parsed.demoted.filter((x): x is string => typeof x === 'string') : [],
       preferred: parsed.preferred && typeof parsed.preferred === 'object' ? parsed.preferred : {},
       ...(customSources ? { customSources } : {}),
@@ -80,7 +88,7 @@ export async function playerJson<T>(
     });
     if (response.status === 204 && response.ok) return undefined as T;
     const value = (await response.json()) as T & { error?: { message?: string } };
-    if (!response.ok) throw new Error(value.error?.message || '播放信息读取失败，请返回 Reader 重新打开。');
+    if (!response.ok) throw new Error(value.error?.message || t('customMedia.couldNotReadPlaybackDetailsReopenFrom'));
     return value;
   } finally {
     combined.dispose();
@@ -151,7 +159,7 @@ export async function resolveHttpsFallback(
 export function videoFromWorkspace(state: Workspace): Video {
   const playback = state.playback;
   const url = safeHttpUrl(playback.url, 8192);
-  if (!url || playback.kind === 'audio') throw new Error('此页面只支持视频播放。');
+  if (!url || playback.kind === 'audio') throw new Error(t('customMedia.pageSupportsVideoPlaybackOnly'));
   return {
     title: playback.title,
     url,
@@ -183,7 +191,7 @@ export class SourcePlayerClient {
     return this.state!;
   }
   async action(form: Pick<ExtensionForm, 'id' | 'values'>, signal?: AbortSignal) {
-    if (!this.initial.workspace) throw new Error('当前播放地址没有频道或选集信息。');
+    if (!this.initial.workspace) throw new Error(t('customMedia.playbackUrlHasNoChannelsEpisodes'));
     this.state = await playerJson<Workspace>(
       this.initial.workspace,
       { action: form.id, values: form.values ?? {} },
@@ -231,7 +239,7 @@ export class LibraryPlayerClient {
     const grant = params.get('grant') ?? '',
       selected = params.get('part') ?? '';
     if (!base || !/^[\w-]{43}$/.test(grant) || !/^[\w.-]{1,100}$/.test(selected))
-      throw new Error('播放授权无效，请从 Reader 重新打开。');
+      throw new Error(t('customMedia.playbackAccessInvalidReopenFromReader'));
     this.base = base.replace(/\/$/, '');
     this.grant = grant;
     this.selected = selected;
@@ -260,7 +268,7 @@ export class LibraryPlayerClient {
     const session = await this.request<Playback>('playback', { partId: item.id }, 'POST', signal);
     const parsed = new URL(session.streamUrl, this.base);
     if (parsed.origin !== new URL(this.base).origin || !/^\/api\/v1\/media\/streams\//.test(parsed.pathname))
-      throw new Error('无效的影音播放地址');
+      throw new Error(t('customMedia.invalidMediaPlaybackUrl'));
     const result = await this.request<{ url: string; local: boolean }>(
       'playback/' + session.id + '/source',
       { ticket: parsed.searchParams.get('ticket') },
@@ -268,12 +276,12 @@ export class LibraryPlayerClient {
       signal,
     );
     const url = result.local ? this.base + result.url : safeHttpUrl(result.url, 8192);
-    if (!url) throw new Error('影音库未提供可直连的地址。');
+    if (!url) throw new Error(t('customMedia.mediaLibraryProvidedNoDirectPlaybackUrl'));
     this.session = session;
 
     if (url.startsWith('http:') && window.location.protocol === 'https:') {
       window.location.replace(libraryPlaybackUrl(this.base, this.grant, item.id, url, this.back));
-      throw new Error('正在进入 HTTP 兼容播放页…');
+      throw new Error(t('customMedia.openingHttpCompatiblePlayer'));
     }
     return {
       title: item.title,

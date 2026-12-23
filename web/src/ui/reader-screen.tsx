@@ -17,6 +17,8 @@ import {
 import { applyCorrections, emptyOverrides, type ReadingOverrides } from './reading-overrides.ts';
 import { loadTxt } from '../formats/txt.ts';
 import { ApiError } from '../api/errors.ts';
+import { formatApiError, getLocale, subscribeLocale, t, type MessageKey } from '../shared/i18n/index.ts';
+import { LocalizedError } from '../formats/localized-error.ts';
 import { dismissNotice, notify } from './notifications.ts';
 import { cachedChapterLacksStyles, offlineRenditionRef, renditionRef } from './rendition.ts';
 import type { ReaderApi } from '../api/client.ts';
@@ -26,6 +28,7 @@ import type { OfflineStore } from '../store/offline.ts';
 import type { SyncEngine, SyncStatus } from '../core/sync.ts';
 import type { Platform } from '../core/platform.ts';
 import { ReaderView, type Position, type ViewSettings } from './reader-view.ts';
+import { readBilingualPreferences, translationBatches, type BilingualPreferences } from './bilingual.ts';
 import { makeAssetSigner } from '../net/asset-url.ts';
 import { attachGestures } from './gestures.ts';
 import { DEFAULT_APP_SETTINGS, READOUT_FIELDS, withThemeMemory, type AppSettings } from '../store/settings.ts';
@@ -191,7 +194,7 @@ export class ReaderScreen {
       active: false,
       state: 'idle',
       label: '',
-      chip: '从头朗读',
+      chip: t('reader.speech.fromStart'),
       index: 0,
       total: 0,
       sentenceIndex: -1,
@@ -243,6 +246,8 @@ export class ReaderScreen {
    * `createStagedDoc` and kept here so a later jump does not have to re-fetch it.
    */
   private content: BookContent | null = null;
+  /** Why the book could not be opened, kept so the failure page can be reworded on a language switch. */
+  private openError: unknown = undefined;
   private book: Book | null = null;
   /** 时长统计: active reading time for the open book (see ReadingTimeTracker). */
   private readonly readingTime: ReadingTimeTracker;
@@ -285,6 +290,7 @@ export class ReaderScreen {
   private readonly noticeId = Symbol('reader-status');
   private disposed = false;
   private themeOff?: () => void;
+  private localeOff?: () => void;
   private pendingPosition: Position | null = null;
   private positionReady = false;
   private readonly settings: AppSettings;
@@ -305,6 +311,9 @@ export class ReaderScreen {
   private viewerOverNativePage = false;
   /** Whether the server offers the AI 选区助手; unknown and old servers are "no". */
   private assistAvailable = false;
+  private readonly bilingualScope: string;
+  private bilingualRun: AbortController | null = null;
+  private bilingualPreferences: BilingualPreferences = readBilingualPreferences(null, getLocale());
   /** The passage the AI sheet is open on. */
   private assist: { anchor: TextAnchor; quote: string; context: string } | null = null;
   /** Whether the spoiler-free AI companion sheet is open. */
@@ -338,7 +347,11 @@ export class ReaderScreen {
       options.api.baseUrl || (typeof location !== 'undefined' ? location.origin : ''),
       options.api.currentSession()?.user.id ?? '',
     );
+    this.bilingualScope = `reader:bilingual:${encodeURIComponent(cacheScope)}:`;
     this.publicationCache = new PublicationCache(options.platform.kv, options.platform.blobs, cacheScope);
+    this.localeOff = subscribeLocale(() => {
+      if (!this.disposed) this.patch(this.localizedChrome());
+    });
 
     // The stage is created here and never re-created: `ReaderView` attaches to it
     // on every chapter, and a container the tree replaced would take the reader's
@@ -353,7 +366,7 @@ export class ReaderScreen {
       {
         recordReadingTime: (clientId, entries) => {
           if (options.api.baseUrl !== statsServer || options.api.currentSession()?.user.id !== statsUser)
-            return Promise.reject(new ApiError('aborted', '阅读账号已切换'));
+            return Promise.reject(new ApiError('aborted', t('custom.reader.theReadingAccountHasChanged')));
           return options.api.recordReadingTime(clientId, entries);
         },
       },
@@ -443,7 +456,7 @@ export class ReaderScreen {
         this.stopPrefetch();
         this.prefetchChapter = null;
         if (running) {
-          this.prefetchMessage = '手动下载期间暂停预缓存';
+          this.prefetchMessage = t('custom.reader.preloadingPausedDuringAManual');
           this.patch({});
         } else this.startPrefetch();
       }),
@@ -455,7 +468,7 @@ export class ReaderScreen {
         this.prefetchChapter = null;
         if (state === 'online') this.startPrefetch();
         else {
-          this.prefetchMessage = '当前网络下暂停预缓存';
+          this.prefetchMessage = t('custom.reader.preloadingPausedOnThisNetwork');
           this.patch({});
         }
       }),
@@ -521,10 +534,15 @@ export class ReaderScreen {
             <>
               {this.remoteProgress && (
                 <ConfirmSheet
-                  title="发现更新的阅读位置"
-                  text={`本机：${this.chrome.chapterLabel || '当前章节'}（${Math.round(this.chrome.progress * 1000) / 10}%）。最新同步：${this.remoteProgress.chapterTitle || '已保存位置'}（${Math.round(this.remoteProgress.percentage * 1000) / 10}%）。是否跳到最新位置？`}
-                  confirmText="跳到最新位置"
-                  cancelText="继续当前阅读"
+                  title={t('custom.reader.aNewerReadingPositionIs')}
+                  text={t('custom.reader.thisDevicePPLatest', {
+                    p0: this.chrome.chapterLabel || t('custom.reader.chapter'),
+                    p1: Math.round(this.chrome.progress * 1000) / 10,
+                    p2: this.remoteProgress.chapterTitle || t('custom.reader.savedPosition'),
+                    p3: Math.round(this.remoteProgress.percentage * 1000) / 10,
+                  })}
+                  confirmText={t('custom.reader.jumpToLatestPosition')}
+                  cancelText={t('custom.reader.continueReadingHere')}
                   onConfirm={() => void this.resolveRemoteProgress(true)}
                   onCancel={() => void this.resolveRemoteProgress(false)}
                 />
@@ -596,14 +614,14 @@ export class ReaderScreen {
               )}
               {this.footnote && (
                 <Sheet
-                  title="注释"
+                  title={t('reader.footnote.title')}
                   size="compact"
                   className="footnote-sheet"
                   onClose={() => {
                     this.footnote = null;
                     this.patch({});
                   }}
-                  footer={<Button onClick={() => this.goToNote()}>跳到注释处</Button>}
+                  footer={<Button onClick={() => this.goToNote()}>{t('reader.footnote.goTo')}</Button>}
                 >
                   <div className="footnote-text">
                     {this.footnote.paragraphs.map((paragraph, index) => (
@@ -645,7 +663,7 @@ export class ReaderScreen {
                     }
                     await this.options.downloads.clearBook(id);
                     if (id === this.book?.id) {
-                      this.prefetchMessage = '缓存已清理，切换章节后继续预缓存';
+                      this.prefetchMessage = t('custom.reader.cacheClearedPreloadingResumesAfter');
                       this.patch({});
                     }
                   }}
@@ -691,7 +709,7 @@ export class ReaderScreen {
               try {
                 saveThemePreference(this.themeScope(), patch);
               } catch (error) {
-                this.flashStatus(error instanceof Error ? error.message : '主题保存失败', 6000);
+                this.flashStatus(error instanceof Error ? error.message : t('media.theme.saveFailed'), 6000);
               }
             },
             onSpeechSetting: (patch) => this.updateSpeechSetting(patch),
@@ -712,6 +730,9 @@ export class ReaderScreen {
               this.companionOpen = !this.companionOpen;
               this.patch({});
             },
+            onBilingual: () => this.patch({ bilingualOpen: !this.chrome.bilingualOpen }),
+            onBilingualSetting: (patch) => this.setBilingual(patch),
+            onBilingualRetry: () => void this.translateChapter(),
             onRefresh: () => void this.refreshPublication(),
             onRefreshChapter: () => void this.refreshChapter(),
             onAlternatives: () => void this.loadAlternatives(),
@@ -825,7 +846,7 @@ export class ReaderScreen {
   private async askAi(action: AssistAction, question: string): Promise<string> {
     const book = this.book,
       assist = this.assist;
-    if (!book || !assist) throw new Error('阅读器已关闭');
+    if (!book || !assist) throw new LocalizedError(() => t('reader.screen.closed'));
     const { quote, context } = assist;
     const result = await this.options.api.aiAssist(book.id, {
       action,
@@ -841,7 +862,7 @@ export class ReaderScreen {
   private async keepAnswer(comment: string): Promise<void> {
     const book = this.book,
       assist = this.assist;
-    if (!book || !assist) throw new Error('阅读器已关闭');
+    if (!book || !assist) throw new LocalizedError(() => t('reader.screen.closed'));
     const chapterTitle = this.view?.position()?.chapterTitle;
     await this.options.offline.upsertNotes([
       {
@@ -905,7 +926,7 @@ export class ReaderScreen {
     if (!this.book || !this.chrome.currentSectionId || this.chrome.aiSummaryBusy) return;
     const content = this.view?.chapterText() || this.stage.textContent?.trim() || '';
     if (!content) {
-      this.flashStatus('当前章节没有可总结的正文', 2400);
+      this.flashStatus(t('reader.screen.summaryEmpty'), 2400);
       return;
     }
     this.patch({ aiSummaryBusy: true, aiSummary: '' });
@@ -914,7 +935,7 @@ export class ReaderScreen {
       this.patch({ aiSummary: result.summary, aiSummaryBusy: false });
     } catch (error) {
       this.patch({ aiSummaryBusy: false });
-      this.flashStatus(error instanceof Error ? error.message : 'AI 总结失败', 3200);
+      this.flashStatus(error instanceof Error ? formatApiError(error) : t('reader.screen.summaryFailed'), 3200);
     }
   }
 
@@ -924,6 +945,7 @@ export class ReaderScreen {
    *   instead of staying at the saved reading position.
    */
   async open(book: Book, at = ''): Promise<void> {
+    this.bilingualRun?.abort();
     const budget = { timedOut: false };
     this.cacheRefresh?.abort();
     this.remoteProgress = null;
@@ -959,6 +981,7 @@ export class ReaderScreen {
     this.manualDownloadRunning = this.options.downloads.running(book.id);
     let opened = false;
     if (book.title) document.title = `${book.title} · reader`;
+    this.openError = undefined;
     this.patch({
       openFailure: '',
       pdfMode: 'none',
@@ -967,20 +990,31 @@ export class ReaderScreen {
       author: book.author,
       description: book.description,
       bookInfoOpen: false,
+      bilingualOpen: false,
+      bilingualPreferences: null,
+      bilingualStatus: 'idle',
+      currentSectionId: '',
       canRefresh: book.format === 'chapters',
       canSwitch: false,
       alternatives: null,
       refreshingChapter: false,
       sourceName: '',
       chapterUrl: '',
-      currentSectionId: '',
       chapterIndex: 0,
       toc: [],
     });
-    this.setStatus('loading', '正在载入…');
+    this.setStatus('loading', t('reader.screen.loading'));
     this.setChromeVisible(false);
 
     try {
+      if (this.supportsBilingual(book)) {
+        const stored = await this.options.platform.kv
+          .get(this.bilingualScope + encodeURIComponent(book.id))
+          .catch(() => null);
+        if (token !== this.loadingToken) return;
+        this.bilingualPreferences = readBilingualPreferences(stored, getLocale());
+        this.patch({ bilingualPreferences: this.bilingualPreferences });
+      }
       const cached = await this.cachedNovelManifest(book);
       if (token !== this.loadingToken) return;
       const manifest = cached ?? (await this.loadManifest(book, budget));
@@ -988,7 +1022,7 @@ export class ReaderScreen {
       this.manifest = manifest;
       if (book.format === 'pdf') {
         const content = this.manifest.content;
-        this.patch({ pdfMode: content?.kind === 'reflowable' || content?.notice ? 'enhanced' : 'pdfjs' });
+        this.patch({ pdfMode: content?.kind === 'reflowable' || contentNotice(content) ? 'enhanced' : 'pdfjs' });
         if (content?.kind === 'reflowable')
           this.pdfRegions = new PdfRegionPainter(async (signal) => {
             // The downloaded file when there is one; otherwise byte ranges, as the pages mode reads.
@@ -1020,13 +1054,22 @@ export class ReaderScreen {
         void this.options.api
           .aiCapabilities()
           .then((capabilities) => {
-            if (!this.disposed) {
+            if (token === this.loadingToken && !this.disposed) {
               this.assistAvailable = capabilities.assist === true;
               this.patch({
                 aiSummaryAvailable: capabilities.summary,
                 aiCompanionAvailable: capabilities.companion ?? capabilities.summary,
+                bilingualAvailable: capabilities.bilingual === true,
               });
               if (capabilities.companion ?? capabilities.summary) void this.refreshGlossary();
+              if (
+                opened &&
+                this.view &&
+                this.bilingualPreferences.enabled &&
+                capabilities.bilingual &&
+                this.chrome.currentSectionId
+              )
+                void this.translateChapter();
             }
           })
           .catch((error) => {
@@ -1106,14 +1149,16 @@ export class ReaderScreen {
       await this.restorePosition(book, token, budget);
       await this.openRequested(at, token);
       // Asked for as text, shown as pages: say why (a scan has no text layer).
-      const notice = this.manifest?.content?.notice;
+      const notice = contentNotice(this.manifest?.content);
       if (notice && token === this.loadingToken) this.flashStatus(notice, 6000);
     } catch (err) {
       if (token !== this.loadingToken) return;
       this.handleLoadError(err);
       // A toast fades after a few seconds; an empty stage behind it must keep saying why.
-      if (!opened && !this.disposed && (this.chrome.statusState === 'error' || this.chrome.statusState === 'offline'))
-        this.patch({ openFailure: this.chrome.statusText || '无法打开这本书' });
+      if (!opened && !this.disposed && (this.chrome.statusState === 'error' || this.chrome.statusState === 'offline')) {
+        this.openError = err;
+        this.patch({ openFailure: this.loadErrorText(err) || t('reader.open.failed') });
+      }
     }
   }
 
@@ -1339,6 +1384,7 @@ export class ReaderScreen {
   }
 
   dispose(): void {
+    this.bilingualRun?.abort();
     this.cacheRefresh?.abort();
     this.remoteProgress = null;
     this.stopPrefetch();
@@ -1349,6 +1395,7 @@ export class ReaderScreen {
     this.pdfRegions?.dispose();
     this.pdfRegions = null;
     this.themeOff?.();
+    this.localeOff?.();
     this.closeAlternatives();
     this.chapterRefresh?.abort();
     this.stopPreview();
@@ -1394,7 +1441,7 @@ export class ReaderScreen {
   }
 
   private async previewHeadings(prefix: string): Promise<string[]> {
-    if (!this.book || !this.manifest) throw new Error('阅读器已关闭');
+    if (!this.book || !this.manifest) throw new LocalizedError(() => t('reader.screen.closed'));
     const bytes = await this.fetchBookBytes(this.book, this.manifest);
     const result = loadTxt(
       { bytes, bookId: this.book.id, fileName: 'preview.txt' },
@@ -1559,22 +1606,26 @@ export class ReaderScreen {
     if (doc?.pdf) {
       for (let page = 1; page <= doc.sections.length; page += 1) {
         signal.throwIfAborted();
-        yield { id: pdfSectionId(page), title: `第 ${page} 页`, text: await doc.pdf.pageText(page, signal) };
+        yield {
+          id: pdfSectionId(page),
+          title: t('reader.page.label', { page }),
+          text: await doc.pdf.pageText(page, signal),
+        };
       }
       return;
     }
-    if (!doc || !book || doc.layout === 'fixed') throw new Error('此格式暂不支持正文搜索');
+    if (!doc || !book || doc.layout === 'fixed') throw new LocalizedError(() => t('reader.screen.searchUnsupported'));
     if (this.content && content) {
       for (let group = 0; group < Math.max(1, content.groups.length); group++) {
         signal.throwIfAborted();
         const window = group === 0 ? content : await this.publicationCache.window(book.id, group);
         if (!window || window.revision !== content.revision)
-          throw new Error('部分目录未缓存，离线搜索不完整；已保留找到的结果');
+          throw new LocalizedError(() => t('reader.screen.searchTocUncached'));
         for (const item of window.items) {
           signal.throwIfAborted();
           const ref = renditionRef(item);
           const bytes = await this.cachedStagedSection(book, ref);
-          if (!bytes) throw new Error('部分章节未缓存，离线搜索不完整；已保留找到的结果');
+          if (!bytes) throw new Error(t('reader.screen.searchChapterUncached'));
           const html = new TextDecoder().decode(bytes);
           yield {
             id: item.href,
@@ -1655,7 +1706,11 @@ export class ReaderScreen {
     const token = this.loadingToken;
     const epoch = this.viewEpoch;
     this.warmer.warm({
-      position, content, staged, token, epoch,
+      position,
+      content,
+      staged,
+      token,
+      epoch,
       sections: doc.sections,
       windowOffset: view.windowOffset,
       sectionCount: view.sectionCount,
@@ -1693,7 +1748,9 @@ export class ReaderScreen {
     this.stopPrefetch();
     this.prefetchChapter = position.chapterPosition;
     if (!this.settings.autoCache || this.manualDownloadRunning) {
-      this.prefetchMessage = this.settings.autoCache ? '手动下载期间暂停预缓存' : '自动预缓存已关闭';
+      this.prefetchMessage = this.settings.autoCache
+        ? t('custom.reader.preloadingPausedDuringAManual')
+        : t('custom.reader.automaticPreloadingIsOff');
       this.patch({});
       return;
     }
@@ -1769,7 +1826,7 @@ export class ReaderScreen {
   }
 
   private async navigateTool(target: TextAnchor | string): Promise<void> {
-    if (!this.view) throw new Error('阅读器已关闭');
+    if (!this.view) throw new LocalizedError(() => t('reader.screen.closed'));
     // A hit in a PDF's pages lands on its page; the page is drawn, not text the anchor could mark.
     if (this.doc?.pdf && typeof target !== 'string') {
       await this.goToChapterRef(target.sectionId);
@@ -1780,10 +1837,10 @@ export class ReaderScreen {
     await this.goToChapterRef(section);
     if (typeof target === 'string') {
       if (!(await this.view.openLocator(this.compatibleLocator(target))))
-        throw new Error('无法恢复此位置，章节可能已更新');
+        throw new LocalizedError(() => t('reader.screen.restoreFailed'));
       if (target === this.toolsReturn) this.toolsReturn = '';
     } else if (!this.view.showTextAnchor({ ...target, sectionId: this.localSectionId(target.sectionId) }))
-      throw new Error('原文位置已变化，无法准确定位');
+      throw new LocalizedError(() => t('reader.screen.anchorMoved'));
     this.paintNotes();
   }
 
@@ -1801,18 +1858,18 @@ export class ReaderScreen {
     const requested = this.settings.ttsEngine;
     const available = this.speechAvailability();
     const kind = requested === 'auto' ? available.preferred : requested;
-    if (!kind) throw new Error('当前设备没有可用语音，请配置系统语音或 HTTP 服务');
+    if (!kind) throw new LocalizedError(() => t('reader.speech.noVoice'));
     if (kind === 'http') {
       try {
         await this.options.api.testSpeech(this.settings.ttsVoice, this.settings.ttsRate, { signal: run.signal });
       } catch (error) {
         const labels: Record<string, string> = {
-          TTS_DISABLED: '服务端未配置 HTTP 朗读',
-          TTS_AUTH: '朗读上游鉴权失败，请检查服务端凭据',
-          TTS_TIMEOUT: '朗读上游超时，请重试',
-          TTS_EMPTY: '上游返回空音频',
-          TTS_CONTENT: '上游返回的不是音频，请检查服务地址',
-          TTS_UPSTREAM: '无法访问朗读上游服务',
+          TTS_DISABLED: t('reader.speech.test.TTS_DISABLED'),
+          TTS_AUTH: t('reader.speech.test.TTS_AUTH'),
+          TTS_TIMEOUT: t('reader.speech.test.TTS_TIMEOUT'),
+          TTS_EMPTY: t('reader.speech.test.TTS_EMPTY'),
+          TTS_CONTENT: t('reader.speech.test.TTS_CONTENT'),
+          TTS_UPSTREAM: t('reader.speech.test.TTS_UPSTREAM'),
         };
         if (error instanceof ApiError) throw new Error(labels[error.code] ?? error.message);
         throw error;
@@ -1832,19 +1889,19 @@ export class ReaderScreen {
         this.flashStatus(message, 6000);
       },
     });
-    if (!engine) throw new Error('所选语音引擎不可用，请切换引擎');
+    if (!engine) throw new LocalizedError(() => t('reader.speech.engineUnavailable'));
     this.preview = engine;
     engine.setRate(this.settings.ttsRate);
     engine.setPitch(this.settings.ttsPitch);
     engine.setVolume(this.settings.ttsVolume);
     engine.setVoice(this.settings.ttsVoice);
     engine.loadQueue = async (from) => ({
-      chunks: from ? [] : [{ text: '这是阅读器朗读试听。愿你享受阅读的时光。', node: null, start: 0, blockIndex: 0 }],
+      chunks: from ? [] : [{ text: t('reader.speech.sample'), node: null, start: 0, blockIndex: 0 }],
       startIndex: 0,
     });
     await engine.play(0);
     if (failure) throw new Error(failure);
-    return '已启动试听：' + SPEECH_ENGINE_LABELS[kind] + '；请确认能听到声音';
+    return t('reader.speech.previewStarted', { engine: SPEECH_ENGINE_LABELS[kind] });
   }
 
   // ---- loading ----
@@ -1989,7 +2046,7 @@ export class ReaderScreen {
     } catch (error) {
       if (token !== this.loadingToken) return;
       if (error instanceof ApiError && error.isAuthFailure) this.options.onSignedOut();
-      else this.flashStatus(error instanceof Error ? error.message : '换源操作失败', 5000);
+      else this.flashStatus(error instanceof Error ? formatApiError(error) : t('reader.screen.switchFailed'), 5000);
     } finally {
       if (token === this.loadingToken) {
         this.patch({ switching: false });
@@ -2074,7 +2131,7 @@ export class ReaderScreen {
     const run = new AbortController();
     this.chapterRefresh = run;
     this.patch({ refreshingChapter: true });
-    this.setStatus('loading', '正在重新获取当前章节…');
+    this.setStatus('loading', t('reader.screen.reloadingChapter'));
     try {
       const blob = await this.options.api.refreshChapter(book.id, item.resourceRef ?? item.href, {
         signal: run.signal,
@@ -2113,11 +2170,11 @@ export class ReaderScreen {
       this.doc = doc;
       this.afterDocLoaded();
       await this.view?.open(index, parsed?.offset ?? 0);
-      this.flashStatus('章节内容已更新');
+      this.flashStatus(t('reader.screen.chapterUpdated'));
     } catch (error) {
       if (!run.signal.aborted && token === this.loadingToken) {
         if (error instanceof ApiError && error.isAuthFailure) this.options.onSignedOut();
-        else this.flashStatus('刷新正文失败，已保留当前章节', 4000);
+        else this.flashStatus(t('reader.screen.chapterReloadFailed'), 4000);
       }
     } finally {
       if (this.chapterRefresh === run) {
@@ -2172,7 +2229,7 @@ export class ReaderScreen {
       if (!run.signal.aborted && this.qualityRun === run) {
         if (error instanceof ApiError && error.isAuthFailure) this.options.onSignedOut();
         else {
-          const message = error instanceof Error ? error.message : '获取正文失败，请重试';
+          const message = error instanceof Error ? formatApiError(error) : t('reader.screen.chapterFetchFailed');
           const title = this.chrome.alternativeChapters?.find((item) => item.id === chapter)?.title ?? chapter;
           this.patch({
             alternativeQualityError: message,
@@ -2213,7 +2270,7 @@ export class ReaderScreen {
       });
       (doc as BookDoc & { staged?: unknown }).staged = doc;
       const index = doc.sections.findIndex((section) => section.id === result.href);
-      if (index < 0) throw new Error('新目录中找不到已选章节，请刷新目录');
+      if (index < 0) throw new LocalizedError(() => t('reader.screen.chapterMissingInToc'));
       await doc.loadSection(index);
       if (token !== this.loadingToken) return;
       this.stopSpeech();
@@ -2231,7 +2288,7 @@ export class ReaderScreen {
       await this.view?.open(index, 0);
       this.onPosition(this.view?.position() ?? null);
       await this.flushProgress();
-      this.flashStatus('已切换书源，从所选章节开头继续阅读', 4000);
+      this.flashStatus(t('reader.screen.switched'), 4000);
     });
   }
 
@@ -2253,12 +2310,12 @@ export class ReaderScreen {
     this.stopPrefetch();
     this.prefetchChapter = null;
     this.patch({ refreshing: true });
-    this.setStatus('loading', '正在刷新目录…');
+    this.setStatus('loading', t('reader.screen.refreshingToc'));
     try {
       const content = await this.options.api.refreshPublication(book.id);
       if (token !== this.loadingToken) return;
       if (content.revision === previousManifest.content?.revision) {
-        this.flashStatus('目录已更新，暂无新章节', 3200);
+        this.flashStatus(t('reader.screen.tocUpdatedNone'), 3200);
         return;
       }
       const toc = tocOf(content.items);
@@ -2302,16 +2359,16 @@ export class ReaderScreen {
       const added = content.items.filter((item) => !previousHrefs.has(item.href)).length;
       this.flashStatus(
         locator && !parsed
-          ? '目录已更新，原章节已移除，从开头开始'
+          ? t('reader.screen.tocUpdatedRemoved')
           : added > 0
-            ? `目录已更新，新增 ${added} 章`
-            : '目录已更新，暂无新章节',
+            ? t('reader.screen.tocUpdatedAdded', { count: added })
+            : t('reader.screen.tocUpdatedNone'),
         3200,
       );
     } catch (error) {
       if (token !== this.loadingToken) return;
       if (error instanceof ApiError && error.isAuthFailure) this.options.onSignedOut();
-      else this.flashStatus('刷新目录失败，已保留当前章节', 3200);
+      else this.flashStatus(t('reader.screen.tocRefreshFailed'), 3200);
     } finally {
       if (token === this.loadingToken) {
         this.patch({ refreshing: false });
@@ -2426,6 +2483,8 @@ export class ReaderScreen {
    * for a diff to describe.
    */
   private buildView(): void {
+    const loadingToken = this.loadingToken;
+    this.bilingualRun?.abort();
     this.stopPrefetch();
     this.warmer.stop();
     this.prefetchChapter = null;
@@ -2515,7 +2574,10 @@ export class ReaderScreen {
         if (section) {
           if (this.positionReady && (this.chrome.statusState !== 'loading' || this.sectionLoadingStatus)) {
             this.sectionLoadingStatus = true;
-            this.setStatus('loading', section.label ? `正在加载：${section.label}` : '正在加载章节…');
+            this.setStatus(
+              'loading',
+              section.label ? t('custom.reader.loadingP', { p0: section.label }) : t('custom.reader.loadingChapter'),
+            );
           }
           return;
         }
@@ -2535,6 +2597,7 @@ export class ReaderScreen {
         // — and the sync status line repaints — once per field.
         this.patch({ chapterLabel: section.label, currentSectionId: section.id });
         this.syncTocPosition();
+        if (loadingToken === this.loadingToken) void this.translateChapter();
         // The previous chapter's sentence nodes are gone the moment this fires,
         // so the engine is holding a queue that can never be spoken. It is told
         // to refill from the new chapter rather than left to speak into the void:
@@ -2690,7 +2753,9 @@ export class ReaderScreen {
           this.view?.clearSelection();
           this.patch({});
         })
-        .catch((error: unknown) => this.flashStatus(error instanceof Error ? error.message : '高亮失败', 2600));
+        .catch((error: unknown) =>
+          this.flashStatus(error instanceof Error ? formatApiError(error) : t('reader.screen.highlightFailed'), 2600),
+        );
     }
   }
 
@@ -2790,7 +2855,7 @@ export class ReaderScreen {
       if (epoch !== this.pageTurnEpoch || this.disposed || view !== this.view) return;
       if (!moved) {
         view.animatePage('none');
-        this.flashStatus(direction === 'next' ? '已经是最后一页' : '已经是第一页');
+        this.flashStatus(direction === 'next' ? t('reader.screen.lastPage') : t('reader.screen.firstPage'));
         if (turnSeq === this.pageTurnSeq && this.pendingPosition) await this.flushProgress().catch(() => undefined);
         return;
       }
@@ -2801,9 +2866,7 @@ export class ReaderScreen {
       const chapterBoundary =
         !!after &&
         (after.sectionId !== before.sectionId ||
-          (this.book?.format === 'chapters' &&
-            after.chapterPages > 0 &&
-            after.pageInChapter === after.chapterPages));
+          (this.book?.format === 'chapters' && after.chapterPages > 0 && after.pageInChapter === after.chapterPages));
       // Flush on trailing turn or chapter boundary so rapid bursts stay fast without losing chapter progress.
       if (turnSeq === this.pageTurnSeq || chapterBoundary) await this.flushProgress().catch(() => undefined);
     };
@@ -2815,6 +2878,7 @@ export class ReaderScreen {
   private bodyGesturesBlocked(): boolean {
     return (
       this.chrome.tocOpen ||
+      this.chrome.bilingualOpen ||
       this.chrome.settingsOpen ||
       this.toolsOpen ||
       !!this.assist ||
@@ -2874,13 +2938,13 @@ export class ReaderScreen {
       if (token !== this.loadingToken) return;
       if (restored) {
         this.positionReady = true;
-        this.flashStatus('已恢复到上次阅读位置', 2400);
+        this.flashStatus(t('reader.screen.restored'), 2400);
         if (remote?.locator) await this.considerRemoteProgress(remote, latest);
         return;
       }
       // A locator that cannot be resolved means the book changed on disk under
       // the reader's feet. Say so rather than jumping to page one silently.
-      this.flashStatus('原阅读位置已失效，从开头开始', 3200);
+      this.flashStatus(t('reader.screen.positionLost'), 3200);
     }
     await this.view?.open(0, 0);
     if (token === this.loadingToken) {
@@ -2951,10 +3015,10 @@ export class ReaderScreen {
     }
     try {
       await this.navigateTool(decodeAnchor(at) ?? at);
-      this.flashStatus('已跳到笔记位置', 1800);
+      this.flashStatus(t('reader.screen.jumpedToNote'), 1800);
     } catch (error) {
       if (token !== this.loadingToken) return;
-      this.flashStatus(error instanceof Error ? error.message : '无法定位到这条笔记', 4000);
+      this.flashStatus(error instanceof Error ? formatApiError(error) : t('reader.screen.noteNotFound'), 4000);
     }
   }
 
@@ -2976,18 +3040,20 @@ export class ReaderScreen {
       if (this.disposed || token !== this.loadingToken || this.book !== book) return;
       this.patch({ pdfModeBusy: false });
       if (error instanceof ApiError && error.isAuthFailure) this.options.onSignedOut();
-      else this.flashStatus(error instanceof Error ? error.message : '切换失败，请重试', 4000);
+      else this.flashStatus(error instanceof Error ? formatApiError(error) : t('reader.screen.modeSwitchFailed'), 4000);
       return;
     }
     if (this.disposed || token !== this.loadingToken || this.book !== book) return;
     this.patch({ pdfModeBusy: false, settingsOpen: false });
     const opening = this.open(book, `pdf-page:${page}`);
     // The first time a PDF is read as text the server has to read all of it.
-    if (mode === 'enhanced') this.setStatus('loading', '正在整理 PDF 正文，第一次打开需要一些时间…');
+    if (mode === 'enhanced') this.setStatus('loading', t('reader.screen.pdfPreparing'));
     await opening;
     if (this.book === book && this.chrome.statusState !== 'error')
       this.flashStatus(
-        mode === 'enhanced' ? (this.manifest?.content?.notice ?? '已切换到增强解析') : '已切换到原版页面',
+        mode === 'enhanced'
+          ? contentNotice(this.manifest?.content) || t('reader.screen.pdfEnhanced')
+          : t('reader.screen.pdfPages'),
         3000,
       );
   }
@@ -3032,9 +3098,9 @@ export class ReaderScreen {
       await this.navigateTool(locator);
       this.onPosition(this.view?.position() ?? null);
       await this.flushProgress();
-      this.flashStatus('已回到这个位置', 1800);
+      this.flashStatus(t('reader.screen.historyRestored'), 1800);
     } catch (error) {
-      this.setStatus('error', error instanceof Error ? error.message : '无法回到这个位置');
+      this.setStatus('error', error instanceof Error ? formatApiError(error) : t('reader.screen.historyFailed'));
     }
   }
 
@@ -3057,7 +3123,7 @@ export class ReaderScreen {
     const here = this.bookmarksHere(locator);
     if (here.length) {
       for (const note of here) await this.options.offline.deleteNote(note.id);
-      this.flashStatus('已移除本页书签', 1800);
+      this.flashStatus(t('reader.screen.bookmarkRemoved'), 1800);
     } else {
       await this.options.offline.upsertNotes([
         {
@@ -3072,7 +3138,7 @@ export class ReaderScreen {
           updatedAt: Date.now(),
         },
       ]);
-      this.flashStatus('已为本页加书签', 1800);
+      this.flashStatus(t('reader.screen.bookmarkAdded'), 1800);
     }
     this.options.sync.schedule();
     this.patch({ bookmarked: !here.length });
@@ -3084,7 +3150,9 @@ export class ReaderScreen {
 
     const title = position.chapterTitle;
     const sectionId = position.sectionId;
-    const notesSig = (this.options.offline?.notesFor?.(this.book.id) ?? []).map((note) => `${note.id}:${note.updatedAt}`).join(',');
+    const notesSig = (this.options.offline?.notesFor?.(this.book.id) ?? [])
+      .map((note) => `${note.id}:${note.updatedAt}`)
+      .join(',');
     const notesKey = `${this.viewEpoch}:${sectionId}:${notesSig}`;
     if (this.paintedNotesKey !== notesKey) {
       this.paintedNotesKey = notesKey;
@@ -3179,7 +3247,7 @@ export class ReaderScreen {
       .then(() => this.options.sync.schedule())
       .catch((error: unknown) => {
         if (this.book === book && !this.pendingPosition) this.pendingPosition = position;
-        this.setStatus('error', '阅读位置保存失败，请重试');
+        this.setStatus('error', t('reader.screen.progressSaveFailed'));
         throw error;
       });
     return this.progressWrite;
@@ -3412,7 +3480,7 @@ export class ReaderScreen {
       const ready = !!section && (section.html !== undefined || section.image !== undefined);
       if (!ready) {
         this.patch({ pendingChapterRef: ref });
-        this.setStatus('loading', '正在跳到这一章…');
+        this.setStatus('loading', t('reader.screen.jumping'));
       }
       try {
         await view.open(local, 0);
@@ -3433,7 +3501,7 @@ export class ReaderScreen {
 
     this.navigating = true;
     this.patch({ navigating: true, pendingChapterRef: ref });
-    this.setStatus('loading', '正在跳到这一章…');
+    this.setStatus('loading', t('reader.screen.jumping'));
     try {
       const spine = view.windowIndexOfRef(sectionRef) ?? this.tocSpineFor(ref);
       if (spine === null) {
@@ -3441,21 +3509,21 @@ export class ReaderScreen {
         // whose reference names a page rather than a position. Saying so is the
         // whole fix: the old code was silent here, and silence is what a reader
         // reports as "点击章节没有反应".
-        this.flashStatus('这一章暂时无法跳转', 2600);
+        this.flashStatus(t('reader.screen.chapterUnreachable'), 2600);
         return;
       }
       const group = windowIndexOf(this.content ?? this.windowShape(), spine);
       const content = await this.readWindow(book.id, group);
       const landed = await view.loadWindow(content, spine);
-      if (!landed) this.flashStatus('这一章暂时无法跳转', 2600);
+      if (!landed) this.flashStatus(t('reader.screen.chapterUnreachable'), 2600);
       else {
         if (fragment) view.revealFragment(fragment);
         this.patch({ tocOpen: false });
         this.hideStatus();
       }
     } catch {
-      this.flashStatus('无法跳到这一章', 2600);
-      this.setStatus('error', '无法跳到这一章');
+      this.flashStatus(t('reader.screen.jumpFailed'), 2600);
+      this.setStatus('error', t('reader.screen.jumpFailed'));
     } finally {
       this.navigating = false;
       this.patch({ navigating: false, pendingChapterRef: undefined });
@@ -3476,7 +3544,7 @@ export class ReaderScreen {
     return {
       kind: 'reflowable',
       total: count,
-      groups: count > 0 ? [{ id: 'chapters', seq: 0, title: '章节', count, offset: 0 }] : [],
+      groups: count > 0 ? [{ id: 'chapters', seq: 0, title: t('reader.screen.chapters'), count, offset: 0 }] : [],
       items: [],
     };
   }
@@ -3549,11 +3617,11 @@ export class ReaderScreen {
     const range = view.chapterRange();
     const target = delta > 0 ? range.end + 1 : range.start - 1;
     if (target < 0) {
-      this.flashStatus('已经是第一章', 1800);
+      this.flashStatus(t('reader.screen.firstChapter'), 1800);
       return;
     }
     if (this.chapterCount > 0 && target >= this.chapterCount) {
-      this.flashStatus('已经是最后一章', 1800);
+      this.flashStatus(t('reader.screen.lastChapter'), 1800);
       return;
     }
     if (delta > 0) {
@@ -3629,7 +3697,7 @@ export class ReaderScreen {
     }
     this.navigating = true;
     this.patch({ navigating: true });
-    this.setStatus('loading', '正在切换章节…');
+    this.setStatus('loading', t('reader.screen.switchingChapter'));
     try {
       const content = await this.readWindow(book.id, windowIndexOf(this.content ?? this.windowShape(), spine));
       const landed = await view.loadWindow(content, spine);
@@ -3640,10 +3708,10 @@ export class ReaderScreen {
         this.content = content;
         this.hideStatus();
       } else {
-        this.flashStatus('这一章暂时无法跳转', 2600);
+        this.flashStatus(t('reader.screen.chapterUnreachable'), 2600);
       }
     } catch {
-      this.flashStatus('无法切换章节', 2600);
+      this.flashStatus(t('reader.screen.chapterSwitchFailed'), 2600);
     } finally {
       this.navigating = false;
       this.patch({ navigating: false });
@@ -3670,7 +3738,7 @@ export class ReaderScreen {
       try {
         saveThemePreference(this.themeScope(), selectTheme(this.readingPreference(), legacyTheme));
       } catch (error) {
-        this.flashStatus(error instanceof Error ? error.message : '主题保存失败', 6000);
+        this.flashStatus(error instanceof Error ? error.message : t('media.theme.saveFailed'), 6000);
       }
     }
     patch = withThemeMemory(this.settings, patch);
@@ -3713,6 +3781,79 @@ export class ReaderScreen {
     }
   }
 
+  private supportsBilingual(book: Book): boolean {
+    return ['txt', 'epub', 'chapters'].includes(book.format);
+  }
+
+  private setBilingual(patch: Partial<BilingualPreferences>): void {
+    if (!this.book) return;
+    this.bilingualPreferences = { ...this.bilingualPreferences, ...patch };
+    void this.options.platform.kv
+      .set(this.bilingualScope + encodeURIComponent(this.book.id), JSON.stringify(this.bilingualPreferences))
+      .catch(() => undefined);
+    this.patch({ bilingualPreferences: this.bilingualPreferences });
+    this.view?.showTranslations([]);
+    void this.translateChapter();
+  }
+
+  private async translateChapter(): Promise<void> {
+    this.bilingualRun?.abort();
+    this.bilingualRun = null;
+    const { book, view } = this;
+    const { enabled, target, polish } = this.bilingualPreferences;
+    if (
+      !book ||
+      !view ||
+      !this.supportsBilingual(book) ||
+      this.doc?.layout !== 'reflowable' ||
+      !this.chrome.bilingualAvailable ||
+      !enabled
+    ) {
+      if (this.chrome.bilingualStatus !== 'idle') this.patch({ bilingualStatus: 'idle' });
+      return;
+    }
+    const batches = translationBatches(view.elementHost.flow);
+    if (!batches.length) {
+      this.patch({ bilingualStatus: 'empty' });
+      return;
+    }
+    const run = new AbortController();
+    this.bilingualRun = run;
+    this.patch({ bilingualStatus: 'loading' });
+    let fragments: string[] = [];
+    const joiner = /^(zh|ja)/.test(target) ? '' : ' ';
+    try {
+      for (const batch of batches) {
+        const { translations } = await this.options.api.aiBilingual(
+          book.id,
+          { target, polish, paragraphs: batch.map((part) => part.text) },
+          { signal: run.signal },
+        );
+        if (run.signal.aborted) return;
+        if (
+          !Array.isArray(translations) ||
+          translations.length !== batch.length ||
+          translations.some((text) => typeof text !== 'string' || !text.trim())
+        )
+          throw new Error('Invalid translation response');
+        const entries: Array<[HTMLElement, string]> = [];
+        for (const [index, part] of batch.entries()) {
+          fragments.push(translations[index]!);
+          if (part.last) {
+            entries.push([part.block, fragments.join(joiner)]);
+            fragments = [];
+          }
+        }
+        view.showTranslations(entries, target);
+      }
+      this.patch({ bilingualStatus: 'idle' });
+    } catch {
+      if (!run.signal.aborted) this.patch({ bilingualStatus: 'error' });
+    } finally {
+      if (this.bilingualRun === run) this.bilingualRun = null;
+    }
+  }
+
   // ---- read aloud ----
 
   /**
@@ -3729,7 +3870,7 @@ export class ReaderScreen {
     if (!view) return;
     const engine = this.ensureTts();
     if (!engine) {
-      this.flashStatus('当前环境没有可用的朗读引擎', 2600);
+      this.flashStatus(t('reader.speech.noEngine'), 2600);
       return;
     }
     this.patch({ tts: { ...this.chrome.tts, active: true } });
@@ -3737,7 +3878,7 @@ export class ReaderScreen {
     const chunks = this.rememberSpeechChunks(view);
     if (chunks.length === 0) {
       // A fixed-layout page has no text; say so instead of showing an empty bar.
-      this.flashStatus('这一页没有可朗读的文字', 2400);
+      this.flashStatus(t('reader.speech.pageEmpty'), 2400);
       this.patch({ tts: { ...this.chrome.tts, active: false } });
       return;
     }
@@ -3874,7 +4015,7 @@ export class ReaderScreen {
   private toggleSpeech(): void {
     const engine = this.ensureTts();
     if (!engine) {
-      this.flashStatus('当前环境没有可用的朗读引擎', 2600);
+      this.flashStatus(t('reader.speech.noEngine'), 2600);
       return;
     }
     if (engine.active) {
@@ -3920,7 +4061,7 @@ export class ReaderScreen {
       default: voice.default,
     }));
     if (snapshot.state === 'unsupported') {
-      this.setStatus('error', snapshot.error || '当前浏览器不支持朗读');
+      this.setStatus('error', snapshot.error || t('reader.tts.unsupported'));
       this.patch({ tts: { ...this.chrome.tts, active: false, state: snapshot.state } });
       return;
     }
@@ -3936,8 +4077,8 @@ export class ReaderScreen {
       tts: {
         active,
         state: snapshot.state,
-        label: snapshot.chunk || (snapshot.error ? snapshot.error : '准备朗读…'),
-        chip: snapshot.total > 0 ? `${snapshot.index + 1}/${snapshot.total}` : '从头朗读',
+        label: snapshot.chunk || (snapshot.error ? snapshot.error : t('reader.speech.preparing')),
+        chip: snapshot.total > 0 ? `${snapshot.index + 1}/${snapshot.total}` : t('reader.speech.fromStart'),
         index: snapshot.index,
         total: snapshot.total,
         sentenceIndex,
@@ -4003,9 +4144,9 @@ export class ReaderScreen {
       if (feedback === lastFeedback) return;
       lastFeedback = feedback;
       if (status.state === 'offline') {
-        this.setStatus('offline', status.pending ? '离线 · 进度待同步' : '离线 · 阅读进度存在本机');
+        this.setStatus('offline', status.pending ? t('reader.screen.offlinePending') : t('reader.screen.offlineLocal'));
       } else if (status.state === 'error') {
-        this.setStatus('error', status.message || '同步失败');
+        this.setStatus('error', status.message || t('reader.screen.syncFailed'));
       } else if (status.state === 'signed-out') {
         this.options.onSignedOut();
       } else if (status.message) {
@@ -4065,14 +4206,54 @@ export class ReaderScreen {
       if (err.isConnectivity) {
         this.setStatus(
           'offline',
-          this.book?.format === 'chapters' ? '这一章尚未缓存，连上服务端后可读' : '这本书还没有下载，连上服务端后可读',
+          this.book?.format === 'chapters' ? t('reader.screen.chapterNotCached') : t('reader.screen.bookNotDownloaded'),
         );
         return;
       }
       this.setStatus('error', err.message);
       return;
     }
-    this.setStatus('error', err instanceof Error ? err.message : '无法打开这本书');
+    this.setStatus(err instanceof ApiError && err.isConnectivity ? 'offline' : 'error', this.loadErrorText(err));
+  }
+
+  /** What a failed open says, in the current interface language. */
+  private loadErrorText(err: unknown): string {
+    if (err instanceof ApiError) {
+      if (err.isConnectivity)
+        return this.book?.format === 'chapters'
+          ? t('reader.screen.chapterNotCached')
+          : t('reader.screen.bookNotDownloaded');
+      return formatApiError(err);
+    }
+    // A failure the client worded itself (a broken EPUB, an unsupported file) is worded again now.
+    if (err instanceof LocalizedError) return err.localized();
+    return err instanceof Error ? err.message : t('reader.open.failed');
+  }
+
+  /**
+   * The chrome text that was put into state as words rather than derived on render,
+   * re-read for a language switch: the idle read-aloud chip, the failure page, and
+   * the labels the client generated for a book parsed here (TXT parts, PDF and
+   * comic pages), which are getters on the parsed book. The stage and the book's
+   * shadow tree are not touched.
+   */
+  private localizedChrome(): Partial<ChromeState> {
+    const patch: Partial<ChromeState> = {};
+    const tts = this.chrome.tts;
+    if (tts.total === 0) patch.tts = { ...tts, chip: t('reader.speech.fromStart') };
+    if (this.chrome.openFailure && this.openError !== undefined)
+      patch.openFailure = this.loadErrorText(this.openError) || t('reader.open.failed');
+    const doc = this.doc;
+    if (doc && !this.content) {
+      const labels = new Map(doc.toc.map((entry) => [entry.id, entry.label]));
+      patch.toc = this.chrome.toc.map((entry) => {
+        const label = labels.get(entry.id);
+        return label === undefined ? entry : { ...entry, label };
+      });
+      const current = doc.sections.find((section) => section.id === this.chrome.currentSectionId);
+      if (current?.label) patch.chapterLabel = current.label;
+    }
+    return patch;
   }
 
   // ---- chrome state plumbing ----
@@ -4208,19 +4389,42 @@ function settingsView(
     showVoiceRow: activeEngine !== 'http',
     speechUnavailable: !context.availability.preferred,
     voices: [
-      { value: '', label: '跟随系统' },
+      { value: '', label: t('reader.speech.voiceSystem') },
       ...context.voices.map((voice) => ({
         value: voice.id,
-        label: `${voice.name} · ${voice.lang}${voice.default ? ' · 默认' : ''}`,
+        label: voice.default
+          ? t('reader.speech.voiceDefault', { name: voice.name, lang: voice.lang })
+          : `${voice.name} · ${voice.lang}`,
       })),
     ],
   };
 }
 
+/**
+ * Server notices this client words itself (docs/i18n.md §3.2). The server keeps
+ * sending its Chinese `notice` for older clients; `noticeCode` is the stable part.
+ */
+const NOTICE_KEYS = {
+  PDF_SCANNED_FALLBACK: 'reader.notice.PDF_SCANNED_FALLBACK',
+} as const satisfies Record<string, MessageKey>;
+
+/**
+ * What to tell the reader about how the book is shown (e.g. a scanned PDF opened as
+ * pages), in the interface language when the server sent a known `noticeCode`, and
+ * the server's own `notice` otherwise (an older server, or a code this build does
+ * not know yet). Empty when there is nothing to say.
+ */
+export function contentNotice(content: (BookContent & { noticeCode?: string }) | null | undefined): string {
+  if (!content) return '';
+  const code = content.noticeCode;
+  if (code && Object.hasOwn(NOTICE_KEYS, code)) return t(NOTICE_KEYS[code as keyof typeof NOTICE_KEYS]);
+  return content.notice ?? '';
+}
+
 function enginePickerOptions(
   availability: ReturnType<typeof speechAvailability>,
 ): Array<{ value: string; label: string }> {
-  const options: Array<{ value: string; label: string }> = [{ value: 'auto', label: '自动' }];
+  const options: Array<{ value: string; label: string }> = [{ value: 'auto', label: t('reader.speech.engineAuto') }];
   if (availability.native) options.push({ value: 'native', label: SPEECH_ENGINE_LABELS.native });
   if (availability.system) options.push({ value: 'system', label: SPEECH_ENGINE_LABELS.system });
   if (availability.http) options.push({ value: 'http', label: SPEECH_ENGINE_LABELS.http });

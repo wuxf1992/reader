@@ -18,6 +18,7 @@ import { TtsService } from '../../../server/src/services/tts.ts';
 import { BrowseService } from '../../../server/src/services/browse.ts';
 import { UploadService } from '../../../server/src/services/uploads.ts';
 import { pluginArchive } from '../../../server/test/helpers/plugin-package.ts';
+import { REVIEW_BROWSER_ARGS } from './locale.mjs';
 
 const repo = resolve(import.meta.dirname, '../../..');
 const root = await mkdtemp(join(tmpdir(), 'reader-ui-e2e-'));
@@ -138,7 +139,7 @@ try {
   const base = address.origin;
   browser = await chromium.launch({
     headless: true,
-    args: ['--host-resolver-rules=MAP reader-http.test 127.0.0.1', '--no-proxy-server'],
+    args: [...REVIEW_BROWSER_ARGS, '--host-resolver-rules=MAP reader-http.test 127.0.0.1', '--no-proxy-server'],
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
   });
   page = await browser.newPage({ viewport: { width: 390, height: 844 } });

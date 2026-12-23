@@ -1,4 +1,5 @@
 import '../styles/pwa.css';
+import { t } from '../shared/i18n/index.ts';
 
 const activatedUpdates = new WeakSet<ServiceWorkerRegistration>();
 
@@ -36,7 +37,7 @@ export function registerPwa(): void {
     .then((registration) => watchPwaUpdates(registration))
     .catch((error: unknown) => {
       // PWA availability must not prevent ordinary online reading.
-      console.warn('离线应用缓存注册失败', error);
+      console.warn(t('common.update.registerFailed'), error);
     });
 }
 
@@ -47,7 +48,7 @@ async function saveBeforeUpdate(): Promise<void> {
 
 /** Both update controls save locally before allowing a worker to take over. */
 async function activatePwaUpdate(registration: ServiceWorkerRegistration, save: () => Promise<void>): Promise<void> {
-  await waitForUpdate(save(), 15000, '保存阅读进度超时，本次未更新，请重试');
+  await waitForUpdate(save(), 15000, t('custom.saveTimeout'));
   const worker = registration.waiting;
   if (!worker) return;
   await new Promise<void>((resolve, reject) => {
@@ -61,7 +62,7 @@ async function activatePwaUpdate(registration: ServiceWorkerRegistration, save: 
     };
     const timeout = setTimeout(() => {
       cleanup();
-      reject(new Error('更新未完成，请重试'));
+      reject(new Error(t('common.update.failed')));
     }, 15_000);
     navigator.serviceWorker.addEventListener('controllerchange', changed);
     try {
@@ -75,20 +76,20 @@ async function activatePwaUpdate(registration: ServiceWorkerRegistration, save: 
 
 /** A manual check can also wait for the new shell to finish downloading. */
 export async function updatePwa(onStatus?: (message: string) => void): Promise<string> {
-  if (window.ReaderAndroid) return '请通过安装包更新应用';
-  if (!window.isSecureContext || !('serviceWorker' in navigator)) return '当前环境不支持网页更新';
-  onStatus?.('正在连接更新服务…');
+  if (window.ReaderAndroid) return t('custom.apk');
+  if (!window.isSecureContext || !('serviceWorker' in navigator)) return t('custom.unsupported');
+  onStatus?.(t('custom.connecting'));
   const registration = await waitForUpdate(
     navigator.serviceWorker.getRegistration(),
     10000,
-    '连接更新服务超时，请重试',
+    t('custom.connectTimeout'),
   );
-  if (!registration) return '更新服务尚未就绪，请稍后重试';
+  if (!registration) return t('custom.notReady');
   if (!registration.waiting) {
-    if (!navigator.onLine) return '请联网后重试';
-    onStatus?.('正在检查新版本…');
+    if (!navigator.onLine) return t('custom.online');
+    onStatus?.(t('custom.checkNew'));
     await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error('检查更新超时，请稍后重试')), 60_000);
+      const timeout = setTimeout(() => reject(new Error(t('custom.checkTimeout'))), 60_000);
       void registration.update().then(
         () => {
           clearTimeout(timeout);
@@ -102,7 +103,7 @@ export async function updatePwa(onStatus?: (message: string) => void): Promise<s
     });
     const worker = registration.installing;
     if (worker) {
-      onStatus?.('正在下载新版本，请稍候…');
+      onStatus?.(t('custom.downloading'));
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
           clearTimeout(timeout);
@@ -114,26 +115,26 @@ export async function updatePwa(onStatus?: (message: string) => void): Promise<s
             resolve();
           } else if (worker.state === 'redundant') {
             cleanup();
-            reject(new Error('新版下载失败，请重试'));
+            reject(new Error(t('custom.failed')));
           }
         };
         const timeout = setTimeout(() => {
           cleanup();
-          reject(new Error('新版下载未完成，请稍后重试'));
+          reject(new Error(t('custom.incomplete')));
         }, 60_000);
         worker.addEventListener('statechange', changed);
         changed();
       });
     }
   }
-  if (!registration.waiting && !activatedUpdates.has(registration)) return '已是最新版本';
+  if (!registration.waiting && !activatedUpdates.has(registration)) return t('custom.latest');
   await activatePwaUpdate(registration, async () => {
-    onStatus?.('正在保存阅读进度…');
+    onStatus?.(t('common.update.saving'));
     await saveBeforeUpdate();
-    onStatus?.('正在启用新版本…');
+    onStatus?.(t('custom.activating'));
   });
   location.reload();
-  return '正在更新…';
+  return t('common.update.updating');
 }
 
 /** Keep activation opt-in, including when another tab activates the new worker. */
@@ -144,14 +145,14 @@ export function watchPwaUpdates(
 ): () => void {
   const banner = document.createElement('aside');
   banner.className = 'pwa-update';
-  banner.setAttribute('aria-label', '应用更新');
+  banner.setAttribute('aria-label', t('common.update.label'));
   const message = document.createElement('span');
   message.setAttribute('role', 'status');
-  message.textContent = '新版本已准备好';
+  message.textContent = t('common.update.ready');
   const button = document.createElement('button');
   button.className = 'button primary';
   button.type = 'button';
-  button.textContent = '立即更新';
+  button.textContent = t('common.update.now');
   banner.append(message, button);
   let updating = false;
   let reloaded = false;
@@ -169,28 +170,28 @@ export function watchPwaUpdates(
     button.disabled = false;
     button.removeAttribute('aria-busy');
     button.querySelector('.busy-spinner')?.remove();
-    button.textContent = '重试更新';
-    message.textContent = '更新未完成，请重试';
+    button.textContent = t('common.update.retry');
+    message.textContent = t('common.update.failed');
   };
   const onControllerChange = () => {
     // First installation only claims the page; it is not an update.
     activatedUpdates.add(registration);
-    if (!updating && banner.isConnected) message.textContent = '新版本已启用，刷新后使用';
+    if (!updating && banner.isConnected) message.textContent = t('common.update.activated');
   };
   button.addEventListener('click', () => {
     if (updating) return;
     updating = true;
     button.disabled = true;
     button.setAttribute('aria-busy', 'true');
-    button.textContent = '正在更新…';
+    button.textContent = t('common.update.updating');
     const spinner = document.createElement('span');
     spinner.className = 'busy-spinner';
     spinner.setAttribute('aria-hidden', 'true');
     button.prepend(spinner);
-    message.textContent = '正在保存阅读进度…';
+    message.textContent = t('common.update.saving');
     void activatePwaUpdate(registration, async () => {
       await save();
-      message.textContent = '正在更新…';
+      message.textContent = t('common.update.updating');
     }).then(finish, failed);
   });
   const onStateChange = () => show();

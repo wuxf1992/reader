@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts';
 import { ApiError } from '../api/errors.ts';
 
 export interface OfflineReadBudget {
@@ -21,7 +22,7 @@ export async function withOfflineTimeout<T>(
         timeout = setTimeout(
           () => {
             if (budget) budget.timedOut = true;
-            reject(new ApiError('offline', '网络响应超时，使用本地缓存'));
+            reject(new ApiError('offline', t('custom.timeout')));
           },
           budget?.timedOut ? 0 : 3000,
         );

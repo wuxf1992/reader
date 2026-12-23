@@ -13,6 +13,8 @@ import { PALETTES, type ThemeMode as ReaderPalette } from '../../render/theme.ts
  * the two in step and holds every palette to the spec's contrast pairs.
  */
 
+import { t } from '../i18n/index.ts';
+
 export const channels = ['read', 'video', 'music', 'audio'] as const;
 export type ThemeChannel = (typeof channels)[number];
 
@@ -74,7 +76,9 @@ function palette(
 export const themes = {
   warm: {
     id: 'warm',
-    name: '暖陶',
+    get name() {
+      return t('common.theme.warm');
+    },
     readingOnly: false,
     light: palette(
       [
@@ -123,7 +127,9 @@ export const themes = {
   },
   blue: {
     id: 'blue',
-    name: '雾蓝',
+    get name() {
+      return t('common.theme.blue');
+    },
     readingOnly: false,
     light: palette(
       [
@@ -172,7 +178,9 @@ export const themes = {
   },
   green: {
     id: 'green',
-    name: '青绿',
+    get name() {
+      return t('common.theme.green');
+    },
     readingOnly: false,
     light: palette(
       [
@@ -221,7 +229,9 @@ export const themes = {
   },
   glass: {
     id: 'glass',
-    name: '液态玻璃',
+    get name() {
+      return t('common.theme.glass');
+    },
     readingOnly: false,
     light: palette(
       [
@@ -270,7 +280,9 @@ export const themes = {
   },
   gray: {
     id: 'gray',
-    name: '黑白灰',
+    get name() {
+      return t('common.theme.gray');
+    },
     readingOnly: false,
     light: palette(
       [
@@ -474,7 +486,7 @@ export function saveThemePreference(scope: string, patch: Partial<ThemePreferenc
   try {
     localStorage.setItem(preferenceKey(scope), JSON.stringify(next));
   } catch {
-    throw new Error('设备无法保存主题，请检查浏览器存储空间或隐私设置。');
+    throw new Error(t('error.theme.saveFailed'));
   }
   // Storage events do not fire in the tab that made the change; tell this tab directly.
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(themeChangeEvent, { detail: { scope } }));
@@ -541,11 +553,61 @@ export const themeTokens = ({ theme, mode, preset }: ResolvedTheme): ThemeTokens
  * The stylesheet mirrors these in theme-tokens.css (`.reader-screen[data-paper]`).
  */
 export const readerPapers = {
-  white: { id: 'white', name: '白纸', dark: false, bg: '#FFFFFF', ink: '#1A1A1A', muted: '#666666', line: '#E0E0E0' },
-  warm: { id: 'warm', name: '暖黄', dark: false, bg: '#F4ECD8', ink: '#3B3226', muted: '#6B5D47', line: '#E2D5B8' },
-  green: { id: 'green', name: '浅绿', dark: false, bg: '#DDE9D6', ink: '#26331F', muted: '#4C5E43', line: '#C5D6BB' },
-  gray: { id: 'gray', name: '灰调', dark: false, bg: '#E6E6E3', ink: '#2A2A2A', muted: '#575754', line: '#D1D1CD' },
-  night: { id: 'night', name: '夜间', dark: true, bg: '#1D1C1A', ink: '#D8D4CA', muted: '#9D988D', line: '#34322E' },
+  white: {
+    id: 'white',
+    get name() {
+      return t('common.paper.white');
+    },
+    dark: false,
+    bg: '#FFFFFF',
+    ink: '#1A1A1A',
+    muted: '#666666',
+    line: '#E0E0E0',
+  },
+  warm: {
+    id: 'warm',
+    get name() {
+      return t('common.paper.warm');
+    },
+    dark: false,
+    bg: '#F4ECD8',
+    ink: '#3B3226',
+    muted: '#6B5D47',
+    line: '#E2D5B8',
+  },
+  green: {
+    id: 'green',
+    get name() {
+      return t('common.paper.green');
+    },
+    dark: false,
+    bg: '#DDE9D6',
+    ink: '#26331F',
+    muted: '#4C5E43',
+    line: '#C5D6BB',
+  },
+  gray: {
+    id: 'gray',
+    get name() {
+      return t('common.paper.gray');
+    },
+    dark: false,
+    bg: '#E6E6E3',
+    ink: '#2A2A2A',
+    muted: '#575754',
+    line: '#D1D1CD',
+  },
+  night: {
+    id: 'night',
+    get name() {
+      return t('common.paper.night');
+    },
+    dark: true,
+    bg: '#1D1C1A',
+    ink: '#D8D4CA',
+    muted: '#9D988D',
+    line: '#34322E',
+  },
 } as const;
 export type PaperId = keyof typeof readerPapers;
 export type ReaderPaper = 'theme' | PaperId | `local-${ReaderPalette}`;
@@ -604,11 +666,25 @@ function readingPresetTokens(id: ReadingPreset): { mode: ThemeMode; tokens: Them
 }
 
 export const themeOptions: ReadonlyArray<{ value: AppThemeId; label: string }> = [
-  ...Object.values(themes).map((theme) => ({ value: theme.id, label: theme.name })),
-  ...Object.entries(PALETTES).map(([id, p]) => ({ value: `local-${id}` as ReadingPreset, label: p.label })),
+  ...Object.values(themes).map((theme) => ({
+    value: theme.id,
+    get label() {
+      return theme.name;
+    },
+  })),
+  ...Object.entries(PALETTES).map(([id, p]) => ({
+    value: `local-${id}` as ReadingPreset,
+    get label() {
+      return p.label;
+    },
+  })),
   ...paperIds.map((id) => ({
     value: `paper-${id}` as ReadingPreset,
-    label: readerPapers[id].name + (id === 'green' || id === 'night' ? '纸色' : ''),
+    get label() {
+      return id === 'green' || id === 'night'
+        ? t('custom.paperName', { name: readerPapers[id].name })
+        : readerPapers[id].name;
+    },
   })),
 ];
 export const themeName = (id: AppThemeId): string =>
@@ -699,8 +775,9 @@ export class ThemeController {
 
 /** The summary shown on 我的 and the settings home: "跟随系统", or "雾蓝 · 深色". */
 export function themeSummary(preference: ThemePreference): string {
-  if (preference.mode === 'system') return '跟随系统';
-  return (
-    themeName(selectedTheme(preference, systemPrefersDark())) + ' · ' + (preference.mode === 'dark' ? '深色' : '浅色')
-  );
+  if (preference.mode === 'system') return t('common.theme.system');
+  return t('common.theme.summary', {
+    theme: themeName(selectedTheme(preference, systemPrefersDark())),
+    mode: t(preference.mode === 'dark' ? 'common.theme.dark' : 'common.theme.light'),
+  });
 }

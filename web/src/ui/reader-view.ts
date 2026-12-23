@@ -17,6 +17,8 @@ import { ChineseChapterText, type ChineseVariant } from '../render/chinese.ts';
 import { findGlossaryRanges, type GlossaryTermRef } from './glossary-marks.ts';
 import { isNoteReference, noteAt } from './footnote.ts';
 import { chapterSpan, locateSpanPage, pagesPerByte, spanPageCounts, type MeasuredPages } from './chapter-span.ts';
+import { t } from '../shared/i18n/index.ts';
+import { TRANSLATION_MARK } from './bilingual.ts';
 
 export interface ReaderViewOptions {
   onSelection?(anchor: TextAnchor | null, rect: DOMRect | null): void;
@@ -677,7 +679,7 @@ export class ReaderView {
       const section = this.doc.sections[this.sectionIndex];
       if (section)
         void this.renderFixed(section).catch(() => {
-          this.host.flow.textContent = 'PDF 页面渲染失败，请重新打开';
+          this.host.flow.textContent = t('reader.pdf.renderFailed');
         });
     }
   }
@@ -876,7 +878,11 @@ export class ReaderView {
     overlay.setAttribute('aria-hidden', 'true');
     overlay.setAttribute('inert', '');
     Object.assign(overlay.style, box);
-    const current = this.snapshotPage('reader-page-snapshot', { left: '0', top: '0', width: box.width, height: box.height }, null);
+    const current = this.snapshotPage(
+      'reader-page-snapshot',
+      { left: '0', top: '0', width: box.width, height: box.height },
+      null,
+    );
     current.style.willChange = 'transform';
     overlay.append(current);
     this.container.append(overlay);
@@ -933,11 +939,13 @@ export class ReaderView {
       // shortcut: previews stay within a chapter; extend them when adjacent chapters are preloaded.
       if (target >= 0 && target < drag.total) {
         // A reversal reuses the same chapter shadow tree at a new offset.
-        const preview = drag.spare ?? this.snapshotPage(
-          'reader-page-snapshot',
-          { left: '0', top: '0', width: drag.overlay.style.width, height: drag.overlay.style.height },
-          null,
-        );
+        const preview =
+          drag.spare ??
+          this.snapshotPage(
+            'reader-page-snapshot',
+            { left: '0', top: '0', width: drag.overlay.style.width, height: drag.overlay.style.height },
+            null,
+          );
         drag.spare = null;
         preview.style.clipPath = this.host.style.clipPath;
         preview.style.willChange = 'transform';
@@ -947,15 +955,12 @@ export class ReaderView {
         else {
           preview.scrollTop = this.screenOffset(target);
           const slice = this.textPages()?.[target];
-          if (slice)
-            preview.style.clipPath = `inset(0 0 ${Math.max(0, drag.height - slice.visibleHeight)}px 0)`;
+          if (slice) preview.style.clipPath = `inset(0 0 ${Math.max(0, drag.height - slice.visibleHeight)}px 0)`;
         }
         drag.preview = preview;
       }
     }
-    const x = drag.preview
-      ? Math.max(-drag.width, Math.min(drag.width, deltaX))
-      : rubberBand(deltaX, drag.width);
+    const x = drag.preview ? Math.max(-drag.width, Math.min(drag.width, deltaX)) : rubberBand(deltaX, drag.width);
     drag.x = x;
     drag.current.style.transform = `translate3d(${x}px, 0, 0)`;
     if (drag.preview) drag.preview.style.transform = `translate3d(${x + drag.neighbour * drag.width}px, 0, 0)`;
@@ -973,9 +978,10 @@ export class ReaderView {
           : drag.width
         : 0;
     const remaining = Math.abs(x - drag.x);
-    const duration = direction && x !== 0
-      ? settleDuration(remaining, drag.width, velocityX)
-      : Math.round(135 + Math.min(1, remaining / drag.width) * 85);
+    const duration =
+      direction && x !== 0
+        ? settleDuration(remaining, drag.width, velocityX)
+        : Math.round(135 + Math.min(1, remaining / drag.width) * 85);
     const frames = [drag.current, ...(drag.preview ? [drag.preview] : [])];
     await Promise.all(
       frames.map(async (frame, index) => {
@@ -1392,6 +1398,50 @@ export class ReaderView {
     return parts.join('').trim();
   }
 
+  /** Update the reading surface without replacing nodes that bookmarks and speech still reference. */
+  showTranslations(entries: ReadonlyArray<readonly [HTMLElement, string]>, target?: string): void {
+    const flow = this.host.flow;
+    const obsolete = target ? [] : [...flow.querySelectorAll(TRANSLATION_MARK)];
+    const changed = entries.filter(
+      ([block, text]) => flow.contains(block) && block.querySelector(TRANSLATION_MARK)?.textContent !== text,
+    );
+    if (!changed.length && !obsolete.length) return;
+
+    this.cancelDrag();
+    const anchor = this.speechAnchor();
+    const before = anchor && this.chunkRect(anchor);
+    const scroller = this.scroller;
+    const top = scroller.scrollTop;
+    this.measureWithin();
+    obsolete.forEach((element) => element.remove());
+    for (const [block, text] of changed) {
+      block.querySelector(TRANSLATION_MARK)?.remove();
+      const translation = flow.ownerDocument.createElement('span');
+      translation.dataset['readerMark'] = 'translation';
+      translation.lang = target ?? '';
+      translation.dir = 'auto';
+      translation.textContent = text;
+      block.append(translation);
+    }
+    this.pageCache.clear();
+    this.invalidateTextPages();
+    this.syncPageTrim();
+    const after = anchor && this.chunkRect(anchor);
+    if (before && after && this.usesTextPages()) {
+      this.showScreen(this.textPageAt(scroller.scrollTop + after.top - scroller.getBoundingClientRect().top));
+    } else if (before && after && this.usesColumns()) {
+      this.scrollToColumnAt(scroller.scrollLeft + after.left - scroller.getBoundingClientRect().left);
+    } else if (before && after) {
+      scroller.scrollTop += after.top - before.top;
+      if (top <= SCROLL_PIXEL_TOLERANCE) scroller.scrollTop = 0;
+    } else {
+      this.restoreOffset();
+    }
+    this.syncPageMask();
+    this.repaintMarks();
+    this.emitPosition();
+  }
+
   showTextAnchor(anchor: TextAnchor): boolean {
     if (this.doc.sections[this.sectionIndex]?.id !== anchor.sectionId) return false;
     const range = this.textAnchorRange(anchor);
@@ -1432,7 +1482,7 @@ export class ReaderView {
         mark.dataset['readerMark'] = 'glossary';
         mark.dataset['glossaryKey'] = term.key;
         mark.setAttribute('type', 'button');
-        mark.setAttribute('aria-label', `查看词条：${term.label}`);
+        mark.setAttribute('aria-label', t('reader.mark.glossary', { label: term.label }));
         mark.addEventListener('click', (event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -1597,7 +1647,7 @@ export class ReaderView {
       mark.dataset['readerMark'] = kind;
       if (id) {
         mark.dataset['noteId'] = id;
-        mark.setAttribute('aria-label', '查看高亮或批注');
+        mark.setAttribute('aria-label', t('reader.mark.note'));
         mark.setAttribute('type', 'button');
         mark.addEventListener('click', (event) => {
           event.preventDefault();

@@ -40,7 +40,11 @@ try {
   ]) {
     const browser = await engine.launch({ headless: true });
     try {
-      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+      const context = await browser.newContext({
+        locale: 'zh-CN',
+        viewport: { width: 390, height: 844 },
+        serviceWorkers: 'block',
+      });
       const errors = [];
       context.on('page', (page) => page.on('pageerror', (error) => errors.push(error.message)));
       let page = await context.newPage();

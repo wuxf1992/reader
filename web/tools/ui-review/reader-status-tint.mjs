@@ -52,7 +52,11 @@ try {
     const browser = await engine.launch({ headless: true });
     try {
       for (const width of [390, 1280]) {
-        const page = await browser.newPage({ viewport: { width, height: 844 }, serviceWorkers: 'block' });
+        const page = await browser.newPage({
+          locale: 'zh-CN',
+          viewport: { width, height: 844 },
+          serviceWorkers: 'block',
+        });
         const errors = [];
         page.on('pageerror', (error) => errors.push(error.message));
         await page.route('https://wuxf.top/**', (route) => route.abort());

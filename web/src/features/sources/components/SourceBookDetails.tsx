@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { Button, Callout, Segmented } from '../../../ui/toolkit.tsx';
 import { Sheet } from '../../../ui/sheet.tsx';
 import { Icon } from '../../../ui/icon.tsx';
@@ -26,6 +27,7 @@ export function SourceBookDetails({
   canPreview: boolean;
   onChapterCount: (ref: string, count: number) => void;
 }) {
+  useI18n();
   const { api } = useRuntime();
   const queryClient = useQueryClient();
   const [failedCover, setFailedCover] = useState<string | null>(null);
@@ -58,77 +60,103 @@ export function SourceBookDetails({
   const count = directory.data?.length ?? sourceChapterCount(entry);
   const chapters = descending ? directory.data?.slice().reverse() : directory.data;
 
-  const description = entry.description?.trim() || '暂无简介';
+  const description = entry.description?.trim() || t('sources.detail.noDescription');
   const long = description.length > 160;
   return (
     <article className="book-detail source-book-detail">
       <div className="source-book-detail-heading">
         <div className="source-book-detail-cover">
           {cover && cover !== failedCover ? (
-            <img src={cover} alt={`${entry.title}封面`} onError={() => setFailedCover(cover)} />
+            <img
+              src={cover}
+              alt={t('customSources.detail.coverAlt', { title: entry.title })}
+              onError={() => setFailedCover(cover)}
+            />
           ) : (
-            <span>暂无封面</span>
+            <span>{t('customSources.detail.noCover')}</span>
           )}
         </div>
         <div className="source-book-detail-title">
           <h3>{entry.title}</h3>
-          <p className="book-detail-author">{entry.authors?.join('、') || '作者未知'}</p>
+          <p className="book-detail-author">
+            {entry.authors?.join(t('sources.author.separator')) || t('sources.author.unknown')}
+          </p>
           {inShelf !== undefined && (
-            <span className="source-shelf-state">{inShelf ? '已加入书架' : '尚未加入书架'}</span>
+            <span className="source-shelf-state">
+              {inShelf ? t('customSources.detail.onShelf') : t('customSources.detail.offShelf')}
+            </span>
           )}
         </div>
       </div>
       <dl>
-        <dt>书源</dt>
-        <dd>{entry.sourceName || sourceName || '暂无信息'}</dd>
-        <dt>最新章节</dt>
-        <dd>{entry.latestChapter || '暂无信息'}</dd>
+        <dt>{t('sources.catalog.sourceLabel')}</dt>
+        <dd>{entry.sourceName || sourceName || t('sources.search.noInfo')}</dd>
+        <dt>{t('customSources.detail.latestChapter')}</dt>
+        <dd>{entry.latestChapter || t('sources.search.noInfo')}</dd>
       </dl>
       <SourceOriginLinks entry={entry} />
       {canPreview && (
         <button
           type="button"
           className="source-directory-trigger"
-          aria-label="查看目录"
+          aria-label={t('customSources.detail.viewContents')}
           aria-haspopup="dialog"
           onClick={() => setDirectory(directoryId)}
         >
-          <strong>章节目录</strong>
+          <strong>{t('customSources.detail.chapterContents')}</strong>
           <span>
-            {count === undefined ? '章数待获取' : `共 ${count} 章`}
+            {count === undefined
+              ? t('customSources.detail.chapterCountUnavailable')
+              : t('customSources.detail.chapterCount', { count: count })}
             <Icon name="chevron-right" size={18} aria-hidden="true" />
           </span>
         </button>
       )}
       {directoryOpen && (
-        <Sheet onClose={() => setDirectory(null)} title="章节目录" className="source-directory-modal" size="wide">
-          <section className="source-book-directory" aria-label={entry.title + '章节目录'}>
+        <Sheet
+          onClose={() => setDirectory(null)}
+          title={t('customSources.detail.chapterContents')}
+          className="source-directory-modal"
+          size="wide"
+        >
+          <section
+            className="source-book-directory"
+            aria-label={entry.title + t('customSources.detail.chapterContents')}
+          >
             <div className="source-directory-heading">
               <div>
                 <h3>{entry.title}</h3>
-                <p>{count === undefined ? '章数待获取' : `共 ${count} 章`}</p>
+                <p>
+                  {count === undefined
+                    ? t('customSources.detail.chapterCountUnavailable')
+                    : t('customSources.detail.chapterCount', { count: count })}
+                </p>
               </div>
               <Segmented
-                label="章节排序"
+                label={t('mediaAdmin.order.label')}
                 value={descending ? 'desc' : 'asc'}
                 onChange={(value) => setDescending(value === 'desc')}
                 options={[
-                  { value: 'desc', label: '倒序' },
-                  { value: 'asc', label: '正序' },
+                  { value: 'desc', label: t('customSources.detail.descending') },
+                  { value: 'asc', label: t('customSources.detail.ascending') },
                 ]}
               />
             </div>
-            {(directory.isPending || directory.isFetching) && <p role="status">正在加载目录…</p>}
+            {(directory.isPending || directory.isFetching) && <p role="status">{t('sources.search.loadingCatalog')}</p>}
             {directory.isError && (
               <Callout tone="error">
-                {directory.error.message || '目录加载失败'}
-                <Button onClick={() => void directory.refetch()}>重试加载目录</Button>
+                {directory.error.message || t('sources.catalog.loadFailed')}
+                <Button onClick={() => void directory.refetch()}>{t('customSources.detail.retryContents')}</Button>
               </Callout>
             )}
             {directory.data && (
               <>
-                {!directory.data.length && <p>暂无章节</p>}
-                <ol key={descending ? 'desc' : 'asc'} tabIndex={0} aria-label="滚动查看章节">
+                {!directory.data.length && <p>{t('customSources.detail.noChapters')}</p>}
+                <ol
+                  key={descending ? 'desc' : 'asc'}
+                  tabIndex={0}
+                  aria-label={t('customSources.detail.scrollChapters')}
+                >
                   {chapters?.map((chapter) => (
                     <li key={chapter.id}>{chapter.title}</li>
                   ))}
@@ -138,7 +166,7 @@ export function SourceBookDetails({
           </section>
         </Sheet>
       )}
-      <h4>内容简介</h4>
+      <h4>{t('reader.chrome.description')}</h4>
       <p id="source-book-description" className="book-detail-description">
         {long && !expanded ? description.slice(0, 160) + '…' : description}
       </p>
@@ -148,7 +176,7 @@ export function SourceBookDetails({
           aria-controls="source-book-description"
           onClick={() => setExpanded((value) => !value)}
         >
-          {expanded ? '收起简介' : '展开完整简介'}
+          {expanded ? t('customSources.detail.collapseDescription') : t('customSources.detail.expandDescription')}
         </Button>
       )}
     </article>

@@ -14,6 +14,9 @@ import { newId } from '../../../core/id.ts';
 import { navigateToVideo } from '../../sources/device-playback.ts';
 
 import { playModes, type PlayMode } from './play-mode.ts';
+import { subscribeLocale, t } from '../../../shared/i18n/index.ts';
+import { LocalizedError } from '../../../formats/localized-error.ts';
+import { errorLiveText, liveText, resolveLiveText, type LiveText } from './localized-text.ts';
 export { playModes, type PlayMode };
 /** Lives outside screen mounts. Navigation must not destroy background audio. */
 export class MediaPlayer extends EventTarget {
@@ -154,14 +157,38 @@ export class MediaPlayer extends EventTarget {
     try {
       await this.play(this.queue, this.queueIndex, true);
     } catch (error) {
-      this.error = error instanceof Error ? error.message : '无法打开原生视频播放器，请重试。';
+      this.errorSource = errorLiveText(error, () => t('media.player.nativeVideoFailed'));
       this.changed();
     }
   }
-  title = '';
-  error = '';
-  support = '';
-  loadingStatus = '';
+  private titleSource: LiveText = '';
+  get title(): string {
+    return resolveLiveText(this.titleSource);
+  }
+  set title(value: string) {
+    this.titleSource = value;
+  }
+  private errorSource: LiveText = '';
+  get error(): string {
+    return resolveLiveText(this.errorSource);
+  }
+  set error(value: string) {
+    this.errorSource = value;
+  }
+  private supportSource: LiveText = '';
+  get support(): string {
+    return resolveLiveText(this.supportSource);
+  }
+  set support(value: string) {
+    this.supportSource = value;
+  }
+  private loadingSource: LiveText = '';
+  get loadingStatus(): string {
+    return resolveLiveText(this.loadingSource);
+  }
+  set loadingStatus(value: string) {
+    this.loadingSource = value;
+  }
   private proxyFallback = false;
   private corsRetry = false;
   private allowAutomaticFallback = false;
@@ -179,8 +206,8 @@ export class MediaPlayer extends EventTarget {
       if (this.retryWithProxy()) return;
       ++this.sourceAttempt;
       this.media.pause();
-      this.loadingStatus = '';
-      this.error = '连接或缓冲超时，请检查网络后重试。';
+      this.loadingSource = '';
+      this.errorSource = liveText(() => t('media.player.timeout'));
       this.changed();
     }, 20000);
   }
@@ -209,8 +236,8 @@ export class MediaPlayer extends EventTarget {
       this.clearStartupTimer();
       if (this.ready && Number.isFinite(this.media.currentTime)) this.session.position = this.media.currentTime;
       this.ready = false;
-      this.error = '';
-      this.loadingStatus = '正在尝试兼容跨域的直连方式…';
+      this.errorSource = '';
+      this.loadingSource = liveText(() => t('media.player.tryingCors'));
       this.media.crossOrigin = 'anonymous';
       (this.media as HTMLMediaElement & { referrerPolicy?: string }).referrerPolicy = 'no-referrer';
       this.media.src = this.api.streamUrl(this.session);
@@ -237,8 +264,8 @@ export class MediaPlayer extends EventTarget {
     this.clearStartupTimer();
     if (this.ready && Number.isFinite(this.media.currentTime)) this.session.position = this.media.currentTime;
     this.ready = false;
-    this.error = '';
-    this.loadingStatus = '直连不可用，正在通过服务器连接…';
+    this.errorSource = '';
+    this.loadingSource = liveText(() => t('media.player.viaServer'));
     this.media.removeAttribute('crossorigin');
     this.media.src = this.api.streamUrl(this.session) + '&proxy=1';
     this.beginWebPlayback(this.generation);
@@ -252,8 +279,9 @@ export class MediaPlayer extends EventTarget {
       if (generation !== this.generation || attempt !== this.sourceAttempt) return;
       if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError' && this.recoverWebPlayback()) return;
       this.clearStartupTimer();
-      this.loadingStatus = '';
-      this.error = playbackFailure(error, this.media.error);
+      this.loadingSource = '';
+      const mediaCode = this.media.error?.code;
+      this.errorSource = liveText(() => playbackFailure(error, mediaCode ? { code: mediaCode } : null));
       this.changed();
     });
   }
@@ -287,13 +315,15 @@ export class MediaPlayer extends EventTarget {
     this.customVideoControls = true;
     this.video.controls = false;
     host.append(this.chapterSeek, this.miniTime);
-    this.chapterSeek.setAttribute('aria-label', '视频播放进度');
+    this.videoTimeline = true;
+    this.relabel();
     return () => {
       this.customVideoControls = false;
       this.video.controls = !this.playbackBlocked;
       this.audioControls.prepend(this.chapterSeek);
       this.mini.insertBefore(this.miniTime, this.miniProgress);
-      this.chapterSeek.setAttribute('aria-label', '当前章节播放位置');
+      this.videoTimeline = false;
+      this.relabel();
     };
   }
   /** The subtitle state the 字幕与音轨 sheet draws (web video only; native has its own menu). */
@@ -334,10 +364,49 @@ export class MediaPlayer extends EventTarget {
       video.webkitEnterFullscreen();
       return;
     }
-    throw new Error('此浏览器不支持全屏播放。');
+    throw new LocalizedError(() => t('media.player.noFullscreen'));
   }
   focusControlsEntry() {
     if (this.active && this.visible) this.miniTitle.focus({ preventScroll: true });
+  }
+  /** Whether the seek bar is mounted as the video timeline (it names itself differently there). */
+  private videoTimeline = false;
+  private readonly volumeCaption = document.createElement('span');
+  private readonly volumeInput = document.createElement('input');
+  private readonly nativeTrackCaption = document.createTextNode('');
+  private readonly nativeTrackSelect = document.createElement('select');
+  private nativeTracks: Array<{ id: string; groupId: string; label: string; supported: boolean; selected: boolean }> =
+    [];
+  private destroyed = false;
+  private readonly offLocale: () => void;
+  private readonly onNativeChange?: () => void;
+  private renderNativeTracks() {
+    this.nativeTrackSelect.replaceChildren();
+    for (const track of this.nativeTracks) {
+      const option = document.createElement('option');
+      option.value = track.id;
+      option.textContent = track.supported ? track.label : t('media.player.trackUnsupported', { label: track.label });
+      option.disabled = !track.supported;
+      option.selected = track.selected;
+      this.nativeTrackSelect.append(option);
+    }
+  }
+  /** The labels this long-lived DOM carries, reworded on every interface-language switch. */
+  private relabel() {
+    this.miniTitle.setAttribute('aria-label', t('media.player.openControls'));
+    this.miniProgress.setAttribute('aria-label', t('media.player.chapterProgress'));
+    this.miniClose.setAttribute('aria-label', t('media.player.close'));
+    this.miniClose.title = t('media.player.close');
+    this.chapterSeek.setAttribute(
+      'aria-label',
+      this.videoTimeline ? t('media.player.videoProgress') : t('media.player.chapterPosition'),
+    );
+    this.volumeInput.setAttribute('aria-label', t('media.player.volume'));
+    this.volumeCaption.textContent = t('media.player.volume');
+    this.nativeTrackCaption.data = t('media.audioTrack.caption');
+    this.nativeTrackSelect.setAttribute('aria-label', t('media.player.nativeTrack'));
+    if (this.nativeTracks.length) this.renderNativeTracks();
+    this.audioTracks.relabel();
   }
   constructor(private readonly api: MediaApi) {
     super();
@@ -345,18 +414,14 @@ export class MediaPlayer extends EventTarget {
     this.element.hidden = true;
     this.mini.className = 'media-mini';
     this.miniTitle.className = 'media-mini-title';
-    this.miniTitle.setAttribute('aria-label', '打开播放控制');
     this.miniTitle.setAttribute('aria-expanded', 'false');
     this.miniTitle.addEventListener('click', () => this.dispatchEvent(new Event('open-controls')));
-    this.miniToggle.setAttribute('aria-label', '暂停音频');
+    this.miniToggle.setAttribute('aria-label', t('media.player.pauseAudio'));
     this.miniToggle.addEventListener('click', () => this.toggle());
     this.miniToggle.className = 'media-mini-toggle';
     this.miniTime.className = 'media-mini-time';
     this.miniProgress.className = 'media-mini-progress';
-    this.miniProgress.setAttribute('aria-label', '当前章节进度');
     this.miniClose.className = 'media-mini-close';
-    this.miniClose.setAttribute('aria-label', '关闭播放器');
-    this.miniClose.title = '关闭播放器';
     this.miniClose.addEventListener('click', () => void this.stop());
     render(createElement(Icon, { name: 'close', size: 20 }), this.miniClose);
     this.mini.append(this.miniTitle, this.miniToggle, this.miniClose, this.miniTime, this.miniProgress);
@@ -364,10 +429,9 @@ export class MediaPlayer extends EventTarget {
     this.chapterSeek.type = 'range';
     this.chapterSeek.min = '0';
     this.chapterSeek.step = '0.1';
-    this.chapterSeek.setAttribute('aria-label', '当前章节播放位置');
     this.chapterSeek.addEventListener('input', () => {
       this.seekSession ??= this.session;
-      this.chapterSeek.setAttribute('aria-valuetext', this.chapterSeek.value + ' 秒');
+      this.chapterSeek.setAttribute('aria-valuetext', t('media.player.seconds', { count: this.chapterSeek.value }));
     });
     this.chapterSeek.addEventListener('change', () => {
       const origin = this.seekSession,
@@ -382,13 +446,12 @@ export class MediaPlayer extends EventTarget {
     };
     this.chapterSeek.addEventListener('pointercancel', cancelSeek);
     this.chapterSeek.addEventListener('blur', cancelSeek);
-    const volume = document.createElement('input');
+    const volume = this.volumeInput;
     volume.type = 'range';
     volume.min = '0';
     volume.max = '1';
     volume.step = '0.05';
     volume.value = '1';
-    volume.setAttribute('aria-label', '音量');
     volume.addEventListener('input', () => {
       this.media.volume = Number(volume.value);
       this.media.muted = false;
@@ -398,9 +461,8 @@ export class MediaPlayer extends EventTarget {
         if (media === this.media) volume.value = String(media.muted ? 0 : media.volume);
       });
     this.volumeLabel.className = 'media-volume';
-    const volumeCaption = document.createElement('span');
+    const volumeCaption = this.volumeCaption;
     volumeCaption.className = 'media-volume-label';
-    volumeCaption.textContent = '音量';
     this.volumeLabel.append(volumeCaption, volume);
     this.audioControls.append(this.chapterSeek, this.volumeLabel);
     this.subtitles = new SubtitleControls(api, this.video);
@@ -409,11 +471,9 @@ export class MediaPlayer extends EventTarget {
     this.nativeControls.className = 'media-native-controls';
     this.nativeControls.hidden = true;
     const nativeTrackLabel = document.createElement('label');
-    nativeTrackLabel.textContent = '音轨 ';
     nativeTrackLabel.hidden = true;
-    const nativeTrackSelect = document.createElement('select');
-    nativeTrackSelect.setAttribute('aria-label', '原生音轨');
-    nativeTrackLabel.append(nativeTrackSelect);
+    const nativeTrackSelect = this.nativeTrackSelect;
+    nativeTrackLabel.append(this.nativeTrackCaption, nativeTrackSelect);
     this.nativeControls.append(nativeTrackLabel);
     nativeTrackSelect.addEventListener('change', () => {
       const state = this.native?.state,
@@ -432,7 +492,8 @@ export class MediaPlayer extends EventTarget {
           tracksVersion: state.tracksVersion,
         });
     });
-    this.native?.addEventListener('change', () => {
+    const handleNativeChange = () => {
+      if (this.destroyed) return;
       const state = this.native!.state;
       if (this.restoreNative && state.sessionId) {
         this.restoreNative = false;
@@ -459,7 +520,7 @@ export class MediaPlayer extends EventTarget {
         this.audio.hidden = true;
         this.video.hidden = true;
         this.element.hidden = !this.visible;
-        this.title = state.title || '正在播放';
+        this.titleSource = state.title || liveText(() => t('nav.title.nowPlaying'));
         this.session = {
           id: state.sessionId,
           itemId: state.itemId || '',
@@ -484,7 +545,7 @@ export class MediaPlayer extends EventTarget {
           end: state.end ?? null,
         };
         this.queueIndex = state.queueIndex ?? this.queueIndex;
-        this.title = state.title || this.title;
+        if (state.title) this.titleSource = state.title;
       }
       if (state.sessionId !== this.session.id) return;
       const tracks = Array.isArray(state.audioTracks)
@@ -502,26 +563,23 @@ export class MediaPlayer extends EventTarget {
       const signature = JSON.stringify(tracks);
       if (nativeTrackSelect.dataset.tracks !== signature) {
         nativeTrackSelect.dataset.tracks = signature;
-        nativeTrackSelect.replaceChildren();
-        for (const track of tracks) {
-          const option = document.createElement('option');
-          option.value = track.id;
-          option.textContent = track.label + (track.supported ? '' : '（设备不支持）');
-          option.disabled = !track.supported;
-          option.selected = track.selected;
-          nativeTrackSelect.append(option);
-        }
+        this.nativeTracks = tracks;
+        this.renderNativeTracks();
       }
       if (typeof state.sleepAt === 'number' && Number.isFinite(state.sleepAt) && state.sleepAt >= 0)
         this.sleepAt = state.sleepAt;
       if (typeof state.speed === 'number' && Number.isFinite(state.speed) && state.speed >= 0.5 && state.speed <= 3)
         this.playbackRate = state.speed;
       this.ready = true;
-      this.loadingStatus = '';
-      this.error = state.error || '';
+      this.loadingSource = '';
+      this.errorSource = state.error || '';
       // Native service owns end-of-part transitions even when this page is suspended.
       this.changed();
-    });
+    };
+    if (this.native) {
+      this.onNativeChange = handleNativeChange;
+      this.native.addEventListener('change', handleNativeChange);
+    }
     this.audio.controls = false;
     this.video.controls = true;
     this.video.playsInline = true;
@@ -530,21 +588,21 @@ export class MediaPlayer extends EventTarget {
       media.preload = 'metadata';
       media.addEventListener('loadedmetadata', () => {
         if (media === this.media) {
-          this.loadingStatus = '正在缓冲…';
+          this.loadingSource = liveText(() => t('media.player.buffering'));
           this.changed();
         }
       });
       media.addEventListener('waiting', () => {
         if (media === this.media) {
-          this.loadingStatus = '正在缓冲…';
+          this.loadingSource = liveText(() => t('media.player.buffering'));
           this.changed();
         }
       });
       media.addEventListener('playing', () => {
         if (media === this.media) {
           this.clearStartupTimer();
-          this.loadingStatus = '';
-          this.error = '';
+          this.loadingSource = '';
+          this.errorSource = '';
           this.changed();
           console.info('[media-playback]', {
             stage: 'playing',
@@ -608,8 +666,9 @@ export class MediaPlayer extends EventTarget {
         if (media === this.media) {
           if (this.recoverWebPlayback()) return;
           this.clearStartupTimer();
-          this.loadingStatus = '';
-          this.error = playbackFailure(undefined, media.error);
+          this.loadingSource = '';
+          const mediaCode = media.error?.code;
+          this.errorSource = liveText(() => playbackFailure(undefined, mediaCode ? { code: mediaCode } : null));
           this.changed();
         }
       });
@@ -628,8 +687,43 @@ export class MediaPlayer extends EventTarget {
       this.subtitles.element,
       this.audioTracks.element,
     );
+    this.relabel();
+    // The player outlives every screen, so it follows the interface language itself.
+    this.offLocale = subscribeLocale(() => {
+      if (this.destroyed) return;
+      this.relabel();
+      if (this.active) this.changed();
+    });
+  }
+  /** Idempotently unsubscribes global listeners and tears down timers/sub-controls. */
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    ++this.generation;
+    this.offLocale();
+    if (this.onNativeChange) this.native?.removeEventListener('change', this.onNativeChange);
+    this.clearStartupTimer();
+    if (this.timer) clearTimeout(this.timer);
+    if (this.sleepTicker) clearInterval(this.sleepTicker);
+    this.timer = null;
+    this.sleepTicker = null;
+    this.lease?.stop();
+    this.lease = null;
+    this.subtitles.destroy();
+    this.audioTracks.clear();
+    this.active = false;
+    this.session = null;
+    this.ready = false;
+    this.loadingSource = '';
+    this.errorSource = '';
+    this.supportSource = '';
+    this.nativeTracks = [];
+    render(null, this.miniTitle);
+    render(null, this.miniToggle);
+    render(null, this.miniClose);
   }
   private changed() {
+    if (this.destroyed) return;
     const audio = this.media === this.audio;
     this.element.classList.toggle('media-player-audio', audio);
     this.mini.hidden = false;
@@ -639,7 +733,18 @@ export class MediaPlayer extends EventTarget {
       this.miniTitle,
     );
     render(createElement(Icon, { name: this.paused ? 'play' : 'pause', size: 20 }), this.miniToggle);
-    this.miniToggle.setAttribute('aria-label', (this.paused ? '继续' : '暂停') + (audio ? '音频' : '视频'));
+    this.miniToggle.setAttribute(
+      'aria-label',
+      t(
+        this.paused
+          ? audio
+            ? 'media.player.resumeAudio'
+            : 'media.player.resumeVideo'
+          : audio
+            ? 'media.player.pauseAudio'
+            : 'media.player.pauseVideo',
+      ),
+    );
     this.miniToggle.disabled = this.playbackBlocked;
     this.audio.controls = false;
     this.video.controls = !this.playbackBlocked && !this.customVideoControls;
@@ -693,7 +798,7 @@ export class MediaPlayer extends EventTarget {
     elapsedLabel.textContent = clock(elapsed);
     separator.textContent = ' / ';
     separator.className = 'media-time-separator';
-    durationLabel.textContent = duration === null ? '时长未知' : clock(duration);
+    durationLabel.textContent = duration === null ? t('media.player.unknownDuration') : clock(duration);
     this.miniTime.replaceChildren(elapsedLabel, separator, durationLabel);
     this.chapterSeek.style.setProperty('--media-progress', String(duration ? (elapsed / duration) * 100 : 0) + '%');
     this.miniProgress.hidden = duration === null || duration === 0;
@@ -882,7 +987,7 @@ export class MediaPlayer extends EventTarget {
       }
       if (epoch !== this.generation) return;
       if (session && this.pendingProgress.has(session)) {
-        this.error = '当前进度尚未保存，请稍后重试切换。';
+        this.errorSource = liveText(() => t('media.player.switchUnsaved'));
         return;
       }
       // Keep the current playback view mounted while only the session URL and
@@ -892,7 +997,7 @@ export class MediaPlayer extends EventTarget {
     } catch (error) {
       if (this.session === session) {
         this.queueIndex = index;
-        this.error = error instanceof Error ? error.message : '切换失败，请重试。';
+        this.errorSource = errorLiveText(error, () => t('media.player.switchFailed'));
       }
     } finally {
       this.switching = false;
@@ -939,19 +1044,19 @@ export class MediaPlayer extends EventTarget {
     this.finishedSession = '';
     this.ready = false;
     this.completed = false;
-    this.title = selected.title;
-    this.error = '';
+    this.titleSource = selected.title;
+    this.errorSource = '';
     this.active = true;
     this.playbackBlocked = false;
     this.proxyFallback = false;
     this.corsRetry = false;
     this.startupAt = performance.now();
-    this.loadingStatus = options.autoplay === false ? '' : '正在连接媒体源…';
+    this.loadingSource = options.autoplay === false ? '' : liveText(() => t('media.player.connecting'));
     this.allowAutomaticFallback = options.autoplay !== false;
     if (!this.native || (selected.video && !nativeVideo))
-      this.lease = new PlaybackLease(this.api, session, (message, terminal) => {
+      this.lease = new PlaybackLease(this.api, session, (_message, terminal) => {
         if (this.session !== session) return;
-        this.error = message;
+        this.errorSource = liveText(() => t(terminal ? 'media.lease.lost' : 'media.lease.retrying'));
         if (terminal) {
           this.playbackBlocked = true;
           this.pause();
@@ -968,9 +1073,9 @@ export class MediaPlayer extends EventTarget {
     this.media.playbackRate = rate;
     if (this.nativeActive) this.native?.command('stop');
     this.nativeActive = !!this.native && (!selected.video || nativeVideo);
-    this.support = this.nativeActive
-      ? '由 Android 原生播放器直接播放。'
-      : playbackSupport(this.media, session.contentType);
+    this.supportSource = this.nativeActive
+      ? liveText(() => t('media.player.nativeSupport'))
+      : liveText(() => playbackSupport(this.media, session.contentType));
     if (!this.nativeActive)
       void this.api
         .request<{ probe: { info: { streams: PlaybackStream[] } | null } }>(
@@ -978,7 +1083,8 @@ export class MediaPlayer extends EventTarget {
         )
         .then((resource) => {
           if (generation !== this.generation || this.session !== session) return;
-          this.support = playbackSupport(this.media, session.contentType, resource.probe.info?.streams ?? []);
+          const streams = resource.probe.info?.streams ?? [];
+          this.supportSource = liveText(() => playbackSupport(this.media, session.contentType, streams));
           this.changed();
         })
         .catch(() => {
@@ -1036,7 +1142,7 @@ export class MediaPlayer extends EventTarget {
     if (generation !== this.generation) return;
     if (this.pendingProgress.has(session) || this.playbackBlocked || !this.ready) {
       this.finishedSession = '';
-      this.error = '本章完成进度尚未保存，点击继续重试。';
+      this.errorSource = liveText(() => t('media.player.chapterUnsaved'));
       this.changed();
       return;
     }
@@ -1085,7 +1191,7 @@ export class MediaPlayer extends EventTarget {
         this.pendingProgress.delete(session);
       } catch (error) {
         if (this.session === session) {
-          this.error = error instanceof Error ? error.message : '进度保存失败';
+          this.errorSource = errorLiveText(error, () => t('media.player.progressFailed'));
           this.changed();
         }
       }
@@ -1108,7 +1214,7 @@ export class MediaPlayer extends EventTarget {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        reject(new Error('进度保存超时，将在下次保存时重试。'));
+        reject(new LocalizedError(() => t('media.player.progressTimeout')));
         controller.abort();
       }, 15000);
     });
@@ -1144,8 +1250,8 @@ export class MediaPlayer extends EventTarget {
         this.ready = false;
         this.media.load();
       }
-      this.error = '';
-      this.loadingStatus = '正在连接媒体源…';
+      this.errorSource = '';
+      this.loadingSource = liveText(() => t('media.player.connecting'));
       this.watchStartup(generation);
       this.changed();
       const attempt = ++this.sourceAttempt;
@@ -1156,19 +1262,20 @@ export class MediaPlayer extends EventTarget {
           const name = (error as { name?: string })?.name;
           if (name !== 'NotAllowedError' && name !== 'AbortError' && this.recoverWebPlayback()) return;
           this.clearStartupTimer();
-          this.loadingStatus = '';
-          this.error = playbackFailure(error, this.media.error);
+          this.loadingSource = '';
+          const mediaCode = this.media.error?.code;
+          this.errorSource = liveText(() => playbackFailure(error, mediaCode ? { code: mediaCode } : null));
           this.changed();
         }
         return;
       }
       if (generation === this.generation) {
-        this.error = '';
+        this.errorSource = '';
         this.changed();
       }
     } catch {
       if (generation === this.generation) {
-        if (!this.error) this.error = '播放连接恢复失败，请稍后重试。';
+        if (!this.errorSource) this.errorSource = liveText(() => t('media.player.recoverFailed'));
         this.changed();
       }
     }

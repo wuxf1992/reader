@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n/index.ts';
 import type { ExtensionForm, ExtensionPage, SourceEntry, SourceInstance } from '../../api/sources.ts';
 import type { MediaChannel } from '../media/api/media-api.ts';
 
@@ -24,11 +25,21 @@ const CHANNEL_ORDER: Record<BridgeChannel, number> = {
 };
 
 export const BRIDGE_CHANNEL_LABELS: Record<BridgeChannel, string> = {
-  novel: '小说',
-  comic: '漫画',
-  video: '视频',
-  audiobook: '有声书',
-  music: '音乐',
+  get novel() {
+    return t('customSources.channel.novel');
+  },
+  get comic() {
+    return t('customSources.channel.comic');
+  },
+  get video() {
+    return t('mediaAdmin.resource.video');
+  },
+  get audiobook() {
+    return t('stats.kind.audiobook');
+  },
+  get music() {
+    return t('stats.kind.music');
+  },
 };
 
 export function inferChannel(sourceType: string): BridgeChannel {
@@ -176,8 +187,8 @@ export interface ExtensionSearchView {
 
 export function defaultPoolOptions(main = '') {
   return [
-    { value: main, label: '主力源' },
-    { value: 'backup', label: '备用源' },
+    { value: main, label: t('customSources.pool.primary') },
+    { value: 'backup', label: t('customSources.pool.backup') },
   ];
 }
 
@@ -202,10 +213,15 @@ export function extractExtensionSearchView(page: ExtensionPage, pool: string): E
     const forms = raw.forms ?? [];
     const playForm = forms.find((form) => form.id === 'play');
     const episodesForm = forms.find((form) => form.id === 'episodes');
+    // Independently versioned plugins send these fixed submit values as protocol data.
+    // Keep matching them in every interface language.
     const isPaginationRow =
       !playForm &&
       forms.length > 0 &&
-      forms.every((form) => form.id === 'episodes' && (form.submit === '上一页' || form.submit === '下一页'));
+      forms.every(
+        (form) =>
+          form.id === 'episodes' && (form.submit === '\u4e0a\u4e00\u9875' || form.submit === '\u4e0b\u4e00\u9875'),
+      );
 
     if (isPaginationRow) {
       paginationForms = forms;

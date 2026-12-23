@@ -1,3 +1,4 @@
+import { t, formatApiError, useI18n } from '../../../shared/i18n/index.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useParams, useSearchParams } from 'react-router-dom';
@@ -15,10 +16,11 @@ import { safeHttpUrl } from '../source-search-bridge.ts';
 import { SourcePlaybackPlayer } from '../components/SourcePlaybackPlayer.tsx';
 
 const INLINE_URL_RE = /(https?:\/\/[^\s<>"'`]+)/g;
-const TRAILING_PUNCT_RE = /[),.;，。；！!]+$/;
+const TRAILING_PUNCT_RE = /[),.;\uff0c\u3002\uff1b\uff01!]+$/;
 
 /** Renders rule descriptions while turning safe http(s) site URLs into clean, clickable links. */
 function DescriptionText({ text }: { text: string }) {
+  useI18n();
   const parts = text.split(INLINE_URL_RE);
   if (parts.length === 1) return <p className="source-description">{text}</p>;
   return (
@@ -69,6 +71,7 @@ function ContentView({
   onSelectAll(keys: string[]): void;
   onClearSelected(): void;
 }) {
+  useI18n();
   const safeLinks = content.links?.filter((link) => safeHttpUrl(link.url, 8192)) ?? [];
   const hasBatchForm = content.forms.some((form) => form.selectionOnly || form.id === 'batch');
   const selectableKeys = new Set(
@@ -91,18 +94,20 @@ function ContentView({
         </div>
       )}
       {hasBatchForm && (selectableKeys.size > 0 || selected.size > 0) && (
-        <div className="extension-links" role="group" aria-label="批量选择">
+        <div className="extension-links" role="group" aria-label={t('customSources.forms.batchSelection')}>
           <Button
             type="button"
             disabled={busy || [...selectableKeys].every((key) => selected.has(key))}
             onClick={() => onSelectAll([...selectableKeys])}
           >
-            全选当前页
+            {t('customSources.forms.selectPage')}
           </Button>
           <Button type="button" disabled={busy || selected.size === 0} onClick={onClearSelected}>
-            清空已选
+            {t('customSources.forms.clearSelection')}
           </Button>
-          {hiddenSelectedCount > 0 && <small>有 {hiddenSelectedCount} 个已选项不在当前页</small>}
+          {hiddenSelectedCount > 0 && (
+            <small>{t('customSources.hiddenSelected', { count: hiddenSelectedCount })}</small>
+          )}
         </div>
       )}
       {content.forms
@@ -160,7 +165,7 @@ function ContentView({
                     {item.selectable && item.key && (
                       <input
                         type="checkbox"
-                        aria-label={`选择 ${item.title}`}
+                        aria-label={t('sources.extension.select', { title: item.title })}
                         checked={selected.has(item.key)}
                         onChange={() => onToggleSelected(item.key!)}
                       />
@@ -168,7 +173,13 @@ function ContentView({
                     <h3>{item.title}</h3>
                     {item.description && <DescriptionText text={item.description} />}
                   </div>
-                  {item.collapsible && <ActionMenu label="管理" title={`${item.title}管理`} items={menu} />}
+                  {item.collapsible && (
+                    <ActionMenu
+                      label={t('sources.manage')}
+                      title={t('sources.manageTitle', { name: item.title })}
+                      items={menu}
+                    />
+                  )}
                 </div>
                 {!item.collapsible && !!item.forms?.length && (
                   <div className="extension-actions">
@@ -216,6 +227,7 @@ function ContentView({
 }
 
 export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: string; pageId: string } } = {}) {
+  useI18n();
   const route = useParams();
   const [params] = useSearchParams();
   if ((embedded?.sourceId ?? route.sourceId) === 'tv-video' && (embedded?.pageId ?? route.pageId) === 'tv') {
@@ -229,6 +241,7 @@ export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: strin
 
 function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pageId: string } } = {}) {
   const runtime = useRuntime();
+  const { t } = useI18n();
   const { api } = runtime;
   const route = useParams();
   const sourceId = embedded?.sourceId ?? route.sourceId;
@@ -344,7 +357,7 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
       return true;
     } catch (reason) {
       if (reason instanceof ApiError && reason.isAuthFailure) void api.signOut();
-      else setError(reason instanceof Error ? reason.message : '操作失败');
+      else setError(reason instanceof Error ? reason.message : t('sources.extension.actionFailed'));
       if (submission)
         setValues((previous) => {
           const current = { ...(previous[submission.key] ?? initialValues(submission.form)) };
@@ -385,13 +398,13 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
   if (!sourceId && !admin)
     return (
       <div className={embedded ? 'extension-screen' : 'sources-screen extension-screen'}>
-        <FloatingNotice message="只有管理员可以访问插件配置。" error />
+        <FloatingNotice message={t('sources.extension.adminOnly')} error />
       </div>
     );
   if (pageQuery.isPending)
     return (
       <div className="sources-screen extension-screen">
-        <FloatingNotice message="正在加载扩展页面…" busy />
+        <FloatingNotice message={t('sources.extension.loading')} busy />
         <main className="sources-body" />
       </div>
     );
@@ -399,12 +412,16 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
     return (
       <div className="sources-screen extension-screen">
         <main className="sources-body">
-          <p className="notice error">{pageQuery.error instanceof Error ? pageQuery.error.message : '加载失败'}</p>
+          <p className="notice error">
+            {pageQuery.error instanceof Error ? formatApiError(pageQuery.error) : t('sources.extension.loadFailed')}
+          </p>
         </main>
       </div>
     );
   if (!page) return null;
-  const status = busy ? '正在处理…' : error || (noticeTab === activeTab ? (page.notice ?? '') : '');
+  const status = busy
+    ? t('sources.extension.processing')
+    : error || (noticeTab === activeTab ? (page.notice ?? '') : '');
   const statusError = Boolean(error || (!busy && page.noticeKind === 'error'));
   const Body = embedded ? 'div' : 'main';
   return (
@@ -415,14 +432,14 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
           backTo={sourceId ? '/sources?tab=sources' : '/sources?tab=plugins'}
           actions={
             <Button disabled={busy} onClick={() => void execute()}>
-              刷新
+              {t('sources.action.refresh')}
             </Button>
           }
         />
       )}
       {tabs.length > 0 && (
         <div className="extension-toolbar">
-          <div className="extension-tabs" role="tablist" aria-label="配置分类">
+          <div className="extension-tabs" role="tablist" aria-label={t('sources.extension.tabsLabel')}>
             {visibleTabs.map((tab, index) => (
               <button
                 type="button"
@@ -454,8 +471,8 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
           </div>
           {toolTabs.length > 0 && (
             <ActionMenu
-              label="来源工具"
-              text="更多"
+              label={t('customSources.extension.tools')}
+              text={t('reader.speech.more')}
               items={toolTabs.map((tab) => ({
                 label: tab.title,
                 checked: activeTab === tab.id,
@@ -538,10 +555,10 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
       )}
       {confirmation && (
         <ConfirmSheet
-          title="确认操作"
+          title={t('sources.extension.confirmTitle')}
           text={confirmation.form.confirm ?? ''}
-          confirmText={`确认${confirmation.form.submit}`}
-          cancelText="取消"
+          confirmText={t('sources.extension.confirmAction', { action: confirmation.form.submit })}
+          cancelText={t('common.action.cancel')}
           onCancel={() => setConfirmation(null)}
           onConfirm={() => void execute(confirmation.form.id, confirmation.values, confirmation)}
         />

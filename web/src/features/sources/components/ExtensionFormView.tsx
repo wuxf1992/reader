@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { ExtensionField, ExtensionForm } from '../../../api/sources.ts';
 import { Select } from '../../../ui/select.tsx';
@@ -36,6 +37,7 @@ function FieldControl({
   onChange(value: unknown): void;
   onSelectAction?(field: ExtensionField, value: string): void;
 }) {
+  useI18n();
   const common = { 'aria-label': field.label, required: field.required, disabled };
   if (field.type === 'textarea')
     return (
@@ -109,6 +111,7 @@ export function FormView({
   onSubmit(form: ExtensionForm, values: FormValues, formKey: string): void;
   onSelectAction(field: ExtensionField, value: string, form: ExtensionForm, formKey: string): void;
 }) {
+  useI18n();
   const reads = useRef(new Map<string, symbol>());
   const [fileStatus, setFileStatus] = useState<Record<string, { name: string; failed?: boolean }>>({});
   const blocked = busy || form.fields.some((field) => field.type === 'file' && fileStatus[field.key]);
@@ -160,7 +163,7 @@ export function FormView({
       {form.title && (
         <h3>
           {form.title}
-          {form.selectionOnly ? ` · 已选 ${selected.size} 个` : ''}
+          {form.selectionOnly ? t('customSources.forms.selectedCount', { count: selected.size }) : ''}
         </h3>
       )}
       {form.fields.map((field) =>
@@ -206,6 +209,7 @@ function FileControl({
   disabled: boolean;
   onSelect(file?: File): void;
 }) {
+  useI18n();
   const input = useRef<HTMLInputElement>(null);
   const filename = value && typeof value === 'object' && 'name' in value ? String(value.name) : '';
   useEffect(() => {
@@ -227,10 +231,12 @@ function FileControl({
       </label>
       {status ? (
         <small role={status.failed ? 'alert' : 'status'}>
-          {status.failed ? `无法读取「${status.name}」，请重新选择文件。` : `正在读取「${status.name}」…`}
+          {status.failed
+            ? t('customSources.forms.fileReadFailed', { name: status.name })
+            : t('customSources.forms.readingFile', { name: status.name })}
         </small>
       ) : filename ? (
-        <small>已选择「{filename}」</small>
+        <small>{t('customSources.selectedFile', { name: filename })}</small>
       ) : null}
       {(status || filename) && (
         <Button
@@ -241,7 +247,7 @@ function FileControl({
             onSelect();
           }}
         >
-          清除文件
+          {t('customSources.forms.clearFile')}
         </Button>
       )}
     </div>

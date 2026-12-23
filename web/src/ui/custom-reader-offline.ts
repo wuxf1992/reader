@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts';
 import type { ReaderApi } from '../api/client.ts';
 import { ApiError } from '../api/errors.ts';
 import type { Book, BookContent, Manifest, Progress } from '../api/types.ts';
@@ -26,10 +27,7 @@ export async function readBookWindow(
   const compatible = !!cached && cached.revision === params.expectedRevision;
   if (compatible && cached.revision) return cached;
   try {
-    const content = await withOfflineTimeout(
-      params.api.items(bookId, group, signal ? { signal } : {}),
-      compatible,
-    );
+    const content = await withOfflineTimeout(params.api.items(bookId, group, signal ? { signal } : {}), compatible);
     signal?.throwIfAborted();
     await params.publicationCache.putWindow(bookId, group, content).catch(() => undefined);
     return content;
@@ -58,7 +56,7 @@ export async function prefetchFollowingChapters(params: {
   };
   try {
     if (!shouldPrefetch() || (await platform.connectivity()) === 'offline') {
-      message('当前网络下暂停预缓存');
+      message(t('custom.reader.preloadingPausedOnThisNetwork'));
       return;
     }
     signal.throwIfAborted();
@@ -73,13 +71,18 @@ export async function prefetchFollowingChapters(params: {
         window =
           saved && saved.revision === content.revision
             ? saved
-            : await readBookWindow({ api, publicationCache, expectedRevision: content.revision }, book.id, group, signal);
+            : await readBookWindow(
+                { api, publicationCache, expectedRevision: content.revision },
+                book.id,
+                group,
+                signal,
+              );
         signal.throwIfAborted();
-        if (window.revision !== content.revision) throw new Error('目录已更新，请刷新后重试');
+        if (window.revision !== content.revision) throw new Error(t('custom.reader.theContentsHaveChangedRefresh'));
         item = window.items.find((item) => item.seq === spine);
       }
-      if (!item) throw new Error('暂时无法获取后续章节');
-      message(`正在预缓存 ${step}/${count} 章`);
+      if (!item) throw new Error(t('custom.reader.subsequentChaptersAreTemporarilyUnavailable'));
+      message(t('custom.reader.preloadingChapterPP', { p0: step, p1: count }));
       const ref = renditionRef(item);
       if (!(await publicationCache.resource(book.id, ref))) {
         signal.throwIfAborted();
@@ -90,9 +93,14 @@ export async function prefetchFollowingChapters(params: {
         if (!signal.aborted) await params.onChapterCached(item.href);
       }
     }
-    message(count ? `后续 ${count} 章已缓存` : '已到最后一章');
+    message(count ? t('custom.reader.nextPChaptersCached', { p0: count }) : t('custom.reader.youHaveReachedTheFinal'));
   } catch (error) {
-    if (!signal.aborted) message(`预缓存暂停：${error instanceof Error ? error.message : '缓存失败'}`);
+    if (!signal.aborted)
+      message(
+        t('custom.reader.preloadingPausedP', {
+          p0: error instanceof Error ? error.message : t('custom.reader.cacheFailed'),
+        }),
+      );
   }
 }
 
@@ -188,9 +196,7 @@ export async function revalidateCachedNovelBook(params: {
           if (!current()) return;
           if (!cached?.byteLength) {
             // Commit the new directory only after its landing chapter is usable offline.
-            const bytes = new Uint8Array(
-              await (await api.asset(book.id, ref, { signal: run.signal })).arrayBuffer(),
-            );
+            const bytes = new Uint8Array(await (await api.asset(book.id, ref, { signal: run.signal })).arrayBuffer());
             if (!current()) return;
             await publicationCache.putResource(book.id, ref, bytes);
           }
@@ -257,7 +263,10 @@ export async function cachedTocEntries(
       return {
         ...entry,
         cached:
-          recent.has(href) || cached.has(OFFLINE_FILE) || cached.has(ref) || cached.has(offlineRenditionRef(book.format, ref)),
+          recent.has(href) ||
+          cached.has(OFFLINE_FILE) ||
+          cached.has(ref) ||
+          cached.has(offlineRenditionRef(book.format, ref)),
       };
     });
 }

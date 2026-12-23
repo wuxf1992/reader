@@ -26,6 +26,7 @@ for (const engine of [webkit, chromium]) {
       [390, 844],
     ]) {
       const page = await browser.newPage({
+        locale: 'zh-CN',
         viewport: { width, height },
         hasTouch: width < 1000,
         isMobile: width < 1000,

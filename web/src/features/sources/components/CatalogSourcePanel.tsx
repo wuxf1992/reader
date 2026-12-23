@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { useSourceShelf } from '../hooks/useSourceShelf.ts';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -31,6 +32,7 @@ export function CatalogSourcePanel({
   request: SourceSearchRequest | null;
   returnState: { returnTo: string };
 }) {
+  useI18n();
   const runtime = useRuntime();
   const { acquiringRefs, bookIdFor, acquireEntry } = useSourceShelf(item.source.id);
   const hasFilters = Boolean(item.source.descriptor?.capabilities.includes('search.filters'));
@@ -121,7 +123,11 @@ export function CatalogSourcePanel({
       <div className="source-bridge-bar">
         <div className="source-bridge-bar-left">
           {poolOptions.length > 1 && (
-            <div className="source-bridge-pools" role="group" aria-label={`${item.label}搜索范围`}>
+            <div
+              className="source-bridge-pools"
+              role="group"
+              aria-label={t('customSources.search.scopeLabel', { source: item.label })}
+            >
               {poolOptions.map((option) => (
                 <button
                   key={option.value}
@@ -138,7 +144,7 @@ export function CatalogSourcePanel({
           )}
           {status === 'searching' ? (
             <button type="button" className="source-bridge-action" onClick={stop}>
-              停止搜索
+              {t('sources.search.stop')}
             </button>
           ) : (
             <button
@@ -147,19 +153,23 @@ export function CatalogSourcePanel({
               onClick={() => void runSearch(query, pool)}
             >
               <Icon name="search" size={14} />
-              {queryChanged ? `搜索「${query}」` : status === 'idle' ? `搜索${item.label}` : '重新搜索'}
+              {queryChanged
+                ? t('customSources.search.queryAction', { query: query })
+                : status === 'idle'
+                  ? t('customSources.search.sourceAction', { source: item.label })
+                  : t('sources.search.restart')}
             </button>
           )}
         </div>
         <div className="source-bridge-bar-right">
           {item.browsable && (
             <Link className="source-bridge-link" to={sourceExploreLink(item)} state={returnState}>
-              浏览
+              {t('customSources.browse.action')}
               <Icon name="chevron-right" size={16} />
             </Link>
           )}
           <Link className="source-bridge-link" to={sourceSearchLink(item, query)} state={returnState}>
-            在书源页查看全部
+            {t('customSources.search.viewAll')}
             <Icon name="chevron-right" size={16} />
           </Link>
         </div>
@@ -168,20 +178,22 @@ export function CatalogSourcePanel({
       {status !== 'idle' && (
         <p className={status === 'error' ? 'source-bridge-status is-error' : 'source-bridge-status'} role="status">
           {status === 'searching'
-            ? `正在搜索${item.label}`
+            ? t('customSources.search.searchingSource', { source: item.label })
             : status === 'stopped'
-              ? '已停止搜索'
+              ? t('sources.search.state.stopped')
               : status === 'error'
-                ? `搜索失败：${error}`
-                : '搜索完成'}
-          {page?.batch ? ` · 已检查 ${page.batch.completed} / ${page.batch.total} 个来源` : ''}
-          {groups.length > 0 ? ` · 已找到 ${groups.length} 项` : ''}
+                ? t('customSources.search.failed', { error: error })
+                : t('sources.search.state.complete')}
+          {page?.batch
+            ? t('customSources.search.checkedCount', { completed: page.batch.completed, total: page.batch.total })
+            : ''}
+          {groups.length > 0 ? t('customSources.search.resultCount', { count: groups.length }) : ''}
         </p>
       )}
 
       {status === 'complete' && groups.length === 0 && (
         <p className="source-bridge-status">
-          在{item.label}的当前来源里没有找到「{lastSearchedRef.current}」，可切换备用源或前往书源页尝试。
+          {t('customSources.emptyCatalogSearch', { source: item.label, query: lastSearchedRef.current })}
         </p>
       )}
 
@@ -193,9 +205,11 @@ export function CatalogSourcePanel({
             const shelfId = bookIdFor(entry);
             const chapterLabel = sourceChapterLabel(entry);
             const metaParts = [
-              entry.authors?.join(' / ') || (item.channel === 'comic' ? '' : '作者未知'),
+              entry.authors?.join(' / ') || (item.channel === 'comic' ? '' : t('sources.author.unknown')),
               chapterLabel,
-              group.entries.length > 1 ? `${group.entries.length} 个来源` : entry.sourceName,
+              group.entries.length > 1
+                ? t('customSources.search.matchingSourceCount', { count: group.entries.length })
+                : entry.sourceName,
             ].filter(Boolean);
             return (
               <article className="source-bridge-row" key={group.key}>
@@ -211,7 +225,7 @@ export function CatalogSourcePanel({
                 </div>
                 {shelfId ? (
                   <Link className="source-bridge-action is-primary" to={`/book/${encodeURIComponent(shelfId)}`}>
-                    开始阅读
+                    {t('customSources.shelf.startReading')}
                   </Link>
                 ) : (
                   <button
@@ -221,7 +235,7 @@ export function CatalogSourcePanel({
                     aria-busy={acquiring}
                     onClick={() => acquireEntry(entry)}
                   >
-                    {acquiring ? '加入中…' : '加入书架'}
+                    {acquiring ? t('customSources.shelf.adding') : t('sources.action.addToShelf')}
                   </button>
                 )}
               </article>
@@ -233,7 +247,7 @@ export function CatalogSourcePanel({
       {groups.length > COMPACT_LIMIT && !expanded && (
         <div className="source-bridge-pager">
           <button type="button" className="source-bridge-action" onClick={() => setExpanded(true)}>
-            展开更多（共 {groups.length} 项）
+            {t('customSources.expandResults', { count: groups.length })}
           </button>
         </div>
       )}

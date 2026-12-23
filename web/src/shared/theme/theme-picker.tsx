@@ -1,3 +1,4 @@
+import { useI18n } from '../i18n/index.ts';
 import { Select } from '../../ui/select.tsx';
 import type { CSSProperties } from 'react';
 import {
@@ -21,15 +22,16 @@ export function ThemePicker({
   systemDark: boolean;
   onChange(preference: ThemePreference): void;
 }) {
+  const { t } = useI18n();
   const resolved = resolveAppTheme(preference, systemDark);
   return (
     <>
-      <div className="theme-chips" role="group" aria-label="明暗">
+      <div className="theme-chips" role="group" aria-label={t('media.theme.appearanceMode')}>
         {(
           [
-            { value: 'light', label: '日间' },
-            { value: 'dark', label: '夜间' },
-            { value: 'system', label: '跟随系统' },
+            { value: 'light', label: t('reader.chrome.day') },
+            { value: 'dark', label: t('common.paper.night') },
+            { value: 'system', label: t('common.locale.auto') },
           ] as const
         ).map((option) => (
           <button
@@ -43,7 +45,7 @@ export function ThemePicker({
           </button>
         ))}
       </div>
-      <div className="theme-swatches" role="group" aria-label="主题配色">
+      <div className="theme-swatches" role="group" aria-label={t('custom.palette')}>
         {themeOptions.map((option) => {
           const current = themeTokens(resolveTheme(option.value, resolved.mode));
           return (
@@ -74,9 +76,9 @@ export function ThemePicker({
         <div className="theme-system-pair">
           {(['light', 'dark'] as const).map((mode) => (
             <label key={mode}>
-              {mode === 'light' ? '日间配色' : '夜间配色'}
+              {mode === 'light' ? t('custom.lightPalette') : t('custom.darkPalette')}
               <Select
-                aria-label={mode === 'light' ? '日间配色' : '夜间配色'}
+                aria-label={mode === 'light' ? t('custom.lightPalette') : t('custom.darkPalette')}
                 value={preference.system[mode]}
                 onChange={(event) =>
                   onChange({ ...preference, system: { ...preference.system, [mode]: event.target.value } })

@@ -63,6 +63,7 @@ try {
     try {
       for (const width of [390, 1440]) {
         const page = await browser.newPage({
+          locale: 'zh-CN',
           viewport: { width, height: width === 390 ? 844 : 768 },
           serviceWorkers: 'block',
         });
@@ -209,7 +210,7 @@ try {
           await page.getByRole('button', { name: '牛皮纸', exact: true }).getAttribute('aria-pressed'),
           'true',
         );
-        await page.getByRole('button', { name: '跟随系统', exact: true }).click();
+        await page.locator('.theme-settings').getByRole('button', { name: '跟随系统', exact: true }).click();
         await page.emulateMedia({ colorScheme: 'dark' });
         await page.waitForFunction(() => document.documentElement.dataset.mode === 'dark');
         await openBook(page);

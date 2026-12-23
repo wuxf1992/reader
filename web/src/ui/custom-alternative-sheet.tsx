@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts';
 import { useState } from 'react';
 import { Sheet } from './sheet.tsx';
 import { Button } from './toolkit.tsx';
@@ -27,22 +28,28 @@ export function AlternativeChapterSheet({
 
   return (
     <Sheet
-      title="选择阅读章节"
+      title={t('reader.chrome.pickChapter')}
       initiallyExpanded={chapters.length > 6}
       initialFocus=".alternative-preview h4"
       busy={!!state.switching}
       onClose={() => handlers.onCancelAlternative?.()}
       footer={
         <>
-          {selected && <p className="alternative-selection">已选：{selected.title}</p>}
+          {selected && (
+            <p className="alternative-selection">
+              {t('custom.reader.selected')}
+              {selected.title}
+            </p>
+          )}
           {state.alternativeQuality && (
             <div role="status" className="chapter-quality alternative-selection">
-              <strong>已获取正文</strong>
+              <strong>{t('custom.reader.chapterTextDownloaded')}</strong>
               <p>
-                {state.alternativeQuality.characters} 字符 · {state.alternativeQuality.images} 张图片 ·{' '}
+                {state.alternativeQuality.characters} {t('custom.reader.characters')}
+                {state.alternativeQuality.images} {t('custom.reader.images')}{' '}
                 {(state.alternativeQuality.bytes / 1024).toFixed(1)} KiB · {state.alternativeQuality.elapsedMs} ms
               </p>
-              <p>完整性未核验，发现缺段或串文请使用其他书源。</p>
+              <p>{t('custom.reader.completenessHasNotBeenVerified')}</p>
             </div>
           )}
           {state.alternativeQualityError && (
@@ -51,23 +58,28 @@ export function AlternativeChapterSheet({
             </p>
           )}
           <Button disabled={disabled} onClick={() => handlers.onCheckAlternative?.()}>
-            {state.alternativeQualityBusy ? '正在检测正文…' : '检测所选章节 / 重试'}
+            {state.alternativeQualityBusy ? t('reader.chrome.checking') : t('reader.chrome.check')}
           </Button>
           <Button className="primary" disabled={disabled} onClick={() => handlers.onSwitchSource?.()}>
-            确认换源并阅读
+            {t('reader.chrome.confirmSwitch')}
           </Button>
         </>
       }
     >
       <div className="alternative-preview">
         <h4 tabIndex={-1}>{state.alternativeTitle}</h4>
-        {state.alternativeLatest && <p>最新章节：{state.alternativeLatest}</p>}
+        {state.alternativeLatest && (
+          <p>
+            {t('customSources.detail.latestChapterPrefix')}
+            {state.alternativeLatest}
+          </p>
+        )}
         {chapters.length > 12 && (
           <div className="field is-stacked">
             <input
               type="search"
-              aria-label="搜索章节"
-              placeholder="搜索章节"
+              aria-label={t('custom.reader.searchChapters')}
+              placeholder={t('custom.reader.searchChapters')}
               value={filter}
               onChange={(event) => setFilter(event.currentTarget.value)}
             />
@@ -76,7 +88,7 @@ export function AlternativeChapterSheet({
         {visible.length > 0 ? (
           <ul
             className="toc-list alternative-chapter-list"
-            aria-label="可选章节"
+            aria-label={t('custom.reader.availableChapters')}
             onKeyDown={(event) => {
               if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
               const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')];
@@ -108,10 +120,11 @@ export function AlternativeChapterSheet({
             ))}
           </ul>
         ) : (
-          <p role="status">{chapters.length ? '没有匹配的章节' : '这个来源没有可选章节'}</p>
+          <p role="status">
+            {chapters.length ? t('custom.reader.noMatchingChapters') : t('custom.reader.thisSourceHasNoAvailable')}
+          </p>
         )}
       </div>
     </Sheet>
   );
 }
-

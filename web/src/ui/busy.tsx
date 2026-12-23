@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts';
 import { useLayoutEffect, useState } from 'react';
 
 export function useDelayedBusy(busy: boolean): boolean {
@@ -11,7 +12,7 @@ export function useDelayedBusy(busy: boolean): boolean {
   return busy && visible;
 }
 
-export function BusyIndicator({ busy, label = '加载中…' }: { busy: boolean; label?: string }) {
+export function BusyIndicator({ busy, label = t('common.state.loading') }: { busy: boolean; label?: string }) {
   const visible = useDelayedBusy(busy);
   return visible ? (
     <span className="busy-indicator" role={label ? 'status' : undefined}>

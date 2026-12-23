@@ -1,3 +1,6 @@
+import type { LiveText } from '../media/services/localized-text.ts';
+import { usePlaybackMessage, liveText } from './use-playback-message.ts';
+import { t, useI18n } from '../../shared/i18n/index.ts';
 import { useEffect, useRef, useState } from 'react';
 import type { ExtensionForm } from '../../api/sources.ts';
 import { Icon } from '../../ui/icon.tsx';
@@ -55,6 +58,7 @@ export function VodPlayerView({
   client: SourcePlayerClient | LibraryPlayerClient;
   onSwitchToLive?: () => void;
 }) {
+  useI18n();
   const sourceClient = client instanceof SourcePlayerClient ? client : undefined;
   const library = client instanceof LibraryPlayerClient ? client : undefined;
 
@@ -65,9 +69,9 @@ export function VodPlayerView({
   );
   const [items, setItems] = useState<VideoItem[]>([]);
   const [pageInfo, setPageInfo] = useState<{ offset: number; total: number; scope?: string }>({ offset: 0, total: 0 });
-  const [busy, setBusy] = useState(library ? '正在加载播放信息…' : '');
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = usePlaybackMessage(liveText(() => (library ? t('customMedia.loadingPlaybackDetails') : '')));
+  const [error, setError] = usePlaybackMessage('');
+  const [notice, setNotice] = usePlaybackMessage('');
   const [panel, setPanel] = useState(true);
   const [full, setFull] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -111,7 +115,7 @@ export function VodPlayerView({
   const pager = [
     ...(workspace?.page.forms ?? []),
     ...(workspace?.page.sections ?? []).flatMap((s) => s.items.flatMap((i) => i.forms ?? [])),
-  ].filter((entry) => entry.id === 'episodes' && /上一页|下一页/.test(entry.submit));
+  ].filter((entry) => entry.id === 'episodes' && /\u4e0a\u4e00\u9875|\u4e0b\u4e00\u9875/.test(entry.submit));
 
   function persist(completed = false) {
     const current = active.current,
@@ -121,14 +125,15 @@ export function VodPlayerView({
     if (library)
       return library.session?.partId === current.key
         ? library.save(position, completed).catch((e: unknown) => {
-            if (alive.current) setNotice(e instanceof Error ? e.message : '进度保存失败');
+            if (alive.current)
+              setNotice(liveText(() => (e instanceof Error ? e.message : t('customMedia.couldNotSaveProgress'))));
           })
         : Promise.resolve();
     write(resumeKey(current.key), { position: completed ? 0 : position, updatedAt: Date.now() });
     return Promise.resolve();
   }
 
-  async function run(task: (signal: AbortSignal) => Promise<void>, label: string) {
+  async function run(task: (signal: AbortSignal) => Promise<void>, label: LiveText) {
     operation.current?.abort();
     const abort = new AbortController();
     operation.current = abort;
@@ -138,7 +143,8 @@ export function VodPlayerView({
     try {
       await task(abort.signal);
     } catch (e) {
-      if (!abort.signal.aborted && alive.current) setError(e instanceof Error ? e.message : '播放信息加载失败');
+      if (!abort.signal.aborted && alive.current)
+        setError(liveText(() => (e instanceof Error ? e.message : t('customMedia.couldNotLoadPlaybackDetails'))));
     } finally {
       if (alive.current && operation.current === abort) setBusy('');
     }
@@ -155,15 +161,14 @@ export function VodPlayerView({
       const nextHash = buildPlayerHash(next.title, next.url, next.kind, 'vod');
       if (next.url.startsWith('http:') && location.protocol === 'https:') {
         const target = playerEndpoint(next.url, sourceClient!.base);
-        if (!target) throw new Error('尚未配置 HTTP 播放入口，请从 Reader 更新后重试。');
+        if (!target) throw new Error(t('customMedia.httpPlaybackNotConfiguredUpdateReaderTry'));
         location.replace(target + nextHash);
         return;
       }
       try {
         if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
       } catch {}
-      const preserve =
-        active.current?.title === next.title ? media.current?.currentTime : undefined;
+      const preserve = active.current?.title === next.title ? media.current?.currentTime : undefined;
       const queuePage = state.queue?.page ?? state.page;
       const queueValues = state.queue?.values ?? state.values;
       const entries = workspaceItems(queuePage);
@@ -177,7 +182,7 @@ export function VodPlayerView({
         pager: [
           ...(queuePage.forms ?? []),
           ...(queuePage.sections ?? []).flatMap((s) => s.items.flatMap((i) => i.forms ?? [])),
-        ].filter((entry) => entry.id === 'episodes' && /上一页|下一页/.test(entry.submit)),
+        ].filter((entry) => entry.id === 'episodes' && /\u4e0a\u4e00\u9875|\u4e0b\u4e00\u9875/.test(entry.submit)),
         offset: 0,
         total: 0,
         values: queueValues,
@@ -198,7 +203,7 @@ export function VodPlayerView({
         const state = await sourceClient.action(entry, signal);
         await accept(state, signal, entry.id === 'play');
       },
-      entry.id === 'play' ? '正在切换剧集…' : '正在加载选集…',
+      liveText(() => (entry.id === 'play' ? t('customMedia.switchingEpisodes') : t('customMedia.loadingEpisodes'))),
     );
   }
 
@@ -207,15 +212,18 @@ export function VodPlayerView({
       ? queue.current
       : { items, pager: [], offset: pageInfo.offset, total: pageInfo.total, values: {} };
     if (library)
-      void run(async (signal) => {
-        await persist();
-        const next = await library.select(item, signal);
-        if (!signal.aborted) {
-          queue.current = nextQueue;
-          setVideo(next);
-          setSubtitle('');
-        }
-      }, '正在连接视频源…');
+      void run(
+        async (signal) => {
+          await persist();
+          const next = await library.select(item, signal);
+          if (!signal.aborted) {
+            queue.current = nextQueue;
+            setVideo(next);
+            setSubtitle('');
+          }
+        },
+        liveText(() => t('customMedia.connectingVideoSource')),
+      );
     else if (item.forms?.[0]) action(item.forms[0]);
   }
 
@@ -226,26 +234,34 @@ export function VodPlayerView({
     else if (library) {
       const offset = queue.current.offset + delta * 100;
       if (offset >= 0 && offset < queue.current.total)
-        void run(async (signal) => {
-          await persist();
-          const page = await library.playlist(offset, signal);
-          setItems(page.items);
-          setPageInfo(page);
-          queue.current = { items: page.items, pager: [], offset: page.offset, total: page.total, values: {} };
-          const next = await library.select(delta > 0 ? page.items[0]! : page.items.at(-1)!, signal);
-          if (!signal.aborted) setVideo(next);
-        }, '正在加载下一页…');
+        void run(
+          async (signal) => {
+            await persist();
+            const page = await library.playlist(offset, signal);
+            setItems(page.items);
+            setPageInfo(page);
+            queue.current = { items: page.items, pager: [], offset: page.offset, total: page.total, values: {} };
+            const next = await library.select(delta > 0 ? page.items[0]! : page.items.at(-1)!, signal);
+            if (!signal.aborted) setVideo(next);
+          },
+          liveText(() => t('customMedia.loadingNextPage')),
+        );
     } else {
-      const next = queue.current.pager.find((entry) => entry.submit.includes(delta > 0 ? '下一页' : '上一页'));
+      const next = queue.current.pager.find((entry) =>
+        (delta > 0 ? /\u4e0b\u4e00\u9875|next/i : /\u4e0a\u4e00\u9875|prev/i).test(entry.submit),
+      );
       if (next)
-        void run(async (signal) => {
-          await persist();
-          const page = await sourceClient!.action(next, signal);
-          await accept(page, signal, false);
-          const list = workspaceItems(page.page);
-          const item = delta > 0 ? list[0] : list.at(-1);
-          if (item?.forms?.[0]) await accept(await sourceClient!.action(item.forms[0], signal), signal, true);
-        }, '正在加载下一页…');
+        void run(
+          async (signal) => {
+            await persist();
+            const page = await sourceClient!.action(next, signal);
+            await accept(page, signal, false);
+            const list = workspaceItems(page.page);
+            const item = delta > 0 ? list[0] : list.at(-1);
+            if (item?.forms?.[0]) await accept(await sourceClient!.action(item.forms[0], signal), signal, true);
+          },
+          liveText(() => t('customMedia.loadingNextPage')),
+        );
     }
   }
 
@@ -270,7 +286,10 @@ export function VodPlayerView({
   function systemFullscreen() {
     const element = media.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (element?.webkitEnterFullscreen) element.webkitEnterFullscreen();
-    else void element?.requestFullscreen?.().catch(() => setNotice('当前浏览器不支持系统全屏，请使用网页全屏。'));
+    else
+      void element
+        ?.requestFullscreen?.()
+        .catch(() => setNotice(liveText(() => t('customMedia.systemFullscreenUnavailableUseBrowserFullscreen'))));
   }
 
   useEffect(() => {
@@ -284,17 +303,20 @@ export function VodPlayerView({
         .then((state) => accept(state, abort.signal, !video))
         .catch(() => {});
     } else if (library) {
-      void run(async (signal) => {
-        const page = await library.playlist(0, signal, library.selected);
-        if (signal.aborted) return;
-        setItems(page.items);
-        setPageInfo(page);
-        queue.current = { items: page.items, pager: [], offset: page.offset, total: page.total, values: {} };
-        const item = page.items.find((entry) => entry.id === library.selected);
-        if (!item) throw new Error('此视频不在播放授权范围内，请返回 Reader 重新选择。');
-        const next = await library.select(item, signal);
-        if (!signal.aborted) setVideo(next);
-      }, '正在加载播放信息…');
+      void run(
+        async (signal) => {
+          const page = await library.playlist(0, signal, library.selected);
+          if (signal.aborted) return;
+          setItems(page.items);
+          setPageInfo(page);
+          queue.current = { items: page.items, pager: [], offset: page.offset, total: page.total, values: {} };
+          const item = page.items.find((entry) => entry.id === library.selected);
+          if (!item) throw new Error(t('customMedia.videoOutsidePlaybackGrantSelectAgainReader'));
+          const next = await library.select(item, signal);
+          if (!signal.aborted) setVideo(next);
+        },
+        liveText(() => t('customMedia.loadingPlaybackDetails')),
+      );
     }
     return () => {
       alive.current = false;
@@ -312,7 +334,8 @@ export function VodPlayerView({
       if (!document.fullscreenElement) setFull(false);
     };
     const key = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || (event.target as HTMLElement).closest('input,textarea,select,[contenteditable]')) return;
+      if (event.defaultPrevented || (event.target as HTMLElement).closest('input,textarea,select,[contenteditable]'))
+        return;
       if (event.key === 'Escape') {
         if (settings) setSettings(false);
         else if (full) setFull(false);
@@ -363,7 +386,7 @@ export function VodPlayerView({
       if (position > 0 && position < Math.min(end, video.end ?? Infinity) - 1) {
         try {
           element.currentTime = position;
-          if (position > (video.start ?? 0)) setNotice('已恢复到上次观看位置');
+          if (position > (video.start ?? 0)) setNotice(liveText(() => t('customMedia.resumedYourLastPosition')));
         } catch {
           restored = false;
         }
@@ -379,7 +402,8 @@ export function VodPlayerView({
         audio
           ? Array.from(
               { length: audio.length },
-              (_, index) => audio[index]?.label || audio[index]?.language || `音轨 ${index + 1}`,
+              (_, index) =>
+                audio[index]?.label || audio[index]?.language || t('customMedia.audioTrack', { p0: index + 1 }),
             )
           : [],
       );
@@ -403,7 +427,7 @@ export function VodPlayerView({
       if (disposed || failed) return;
       failed = true;
       setAutoplayBlocked(false);
-      setError(message || '此线路无法播放，请换线路或使用本机播放器。');
+      setError(liveText(() => message || t('customMedia.lineCannotPlaySwitchLinesUseDevice')));
     };
     const failure = (message?: string) => {
       if (disposed || failed) return;
@@ -432,7 +456,7 @@ export function VodPlayerView({
       if (force || !element.paused)
         timeout = setTimeout(() => {
           if (!force && element.paused) return;
-          failure('缓冲超时，请重试或切换线路。');
+          failure(t('customMedia.bufferingTimedOutRetrySwitchLines'));
         }, 15_000);
     };
     const playing = () => {
@@ -489,8 +513,8 @@ export function VodPlayerView({
               html: (() => {
                 const node = document.createElement('button');
                 node.type = 'button';
-                node.textContent = '全屏';
-                node.setAttribute('aria-label', '全屏');
+                node.textContent = t('customMedia.fullscreen');
+                node.setAttribute('aria-label', t('customMedia.fullscreen'));
                 node.addEventListener('click', () => void toggleFullscreen());
                 return node;
               })(),
@@ -517,11 +541,14 @@ export function VodPlayerView({
           onBlocked,
         );
       })
-      .catch(() => failure('播放器加载失败，请刷新页面重试。'));
+      .catch(() => failure(t('customMedia.couldNotLoadPlayerRefreshTryAgain')));
 
     const timer = setInterval(() => {
       if (started && !element.paused) void persist();
-      if (library) void library.renew().catch(() => setNotice('播放授权续期失败，请返回 Reader 重新打开。'));
+      if (library)
+        void library
+          .renew()
+          .catch(() => setNotice(liveText(() => t('customMedia.couldNotRenewPlaybackAccessReopenFrom'))));
     }, 10_000);
     const leave = () => void persist();
     const onPause = () => {
@@ -581,14 +608,14 @@ export function VodPlayerView({
         subtitleUrl.current = URL.createObjectURL(new Blob([value.webvtt], { type: 'text/vtt' }));
         track = document.createElement('track');
         track.kind = 'subtitles';
-        track.label = subtitles.find((e) => e.id === subtitle)?.label ?? '字幕';
+        track.label = subtitles.find((e) => e.id === subtitle)?.label ?? t('customMedia.subtitles');
         track.src = subtitleUrl.current;
         track.default = true;
         element.append(track);
         track.track.mode = 'showing';
       })
       .catch(() => {
-        if (!abort.signal.aborted) setNotice('字幕读取失败，请重试。');
+        if (!abort.signal.aborted) setNotice(liveText(() => t('customMedia.couldNotReadSubtitlesTryAgain')));
       });
     return () => {
       abort.abort();
@@ -599,11 +626,14 @@ export function VodPlayerView({
   }, [subtitle, video?.url, retry]);
 
   const currentIndex = queue.current.items.findIndex((item) => sameItem(video, item));
-  const canPrevious = currentIndex > 0 || queue.current.offset > 0 || queue.current.pager.some((e) => e.submit.includes('上一页'));
+  const canPrevious =
+    currentIndex > 0 ||
+    queue.current.offset > 0 ||
+    queue.current.pager.some((e) => /\u4e0a\u4e00\u9875|prev/i.test(e.submit));
   const canNext =
     (currentIndex >= 0 && currentIndex + 1 < queue.current.items.length) ||
     queue.current.offset + 100 < queue.current.total ||
-    queue.current.pager.some((e) => e.submit.includes('下一页'));
+    queue.current.pager.some((e) => /\u4e0b\u4e00\u9875|next/i.test(e.submit));
   const selectedSubtitle = subtitles.find((s) => s.id === subtitle);
   const castSubtitleUrl = library && selectedSubtitle ? library.subtitleCastUrl(selectedSubtitle.id) : undefined;
 
@@ -614,7 +644,7 @@ export function VodPlayerView({
           <a
             className="vod-back"
             href={back}
-            aria-label="返回 Reader"
+            aria-label={t('customMedia.backReader')}
             onClick={(event) => {
               if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
               event.preventDefault();
@@ -632,17 +662,17 @@ export function VodPlayerView({
             <span>Reader</span>
           </a>
         )}
-        <h1 className="vod-title">{video?.title || '点播播放'}</h1>
+        <h1 className="vod-title">{video?.title || t('customMedia.demandPlayback')}</h1>
         <div className="vod-header-actions">
           {onSwitchToLive && workspace?.tv && (
             <button type="button" className="vod-chip-btn" onClick={onSwitchToLive}>
-              去直播
+              {t('customMedia.browseLiveTv')}
             </button>
           )}
           <button
             className="vod-icon-btn"
             type="button"
-            aria-label={panel ? '收起选集' : '打开选集'}
+            aria-label={panel ? t('customMedia.hideEpisodes') : t('customMedia.showEpisodes')}
             aria-expanded={panel}
             onClick={() => setPanel(!panel)}
           >
@@ -653,12 +683,18 @@ export function VodPlayerView({
 
       <div className="vod-layout">
         <div className="vod-main">
-          <section className="vod-screen" aria-label="视频播放器">
+          <section className="vod-screen" aria-label={t('customMedia.videoPlayer')}>
             <div ref={stage} className="vod-art-stage" />
             {(busy || error || autoplayBlocked || !video) && (
               <div className={'vod-feedback' + (error ? ' is-error' : '')} role={error ? 'alert' : 'status'}>
                 {busy && <Icon name="refresh" size={24} className="is-spinning" />}
-                <p>{error || busy || (autoplayBlocked ? '浏览器限制自动播放，请点击开始' : '选择剧集开始播放')}</p>
+                <p>
+                  {error ||
+                    busy ||
+                    (autoplayBlocked
+                      ? t('customMedia.autoplayWasBlockedTapStart')
+                      : t('customMedia.selectEpisodeStart'))}
+                </p>
                 {autoplayBlocked && !error && video && (
                   <div className="vod-feedback-actions">
                     <button
@@ -668,7 +704,7 @@ export function VodPlayerView({
                         void media.current?.play().catch(() => setAutoplayBlocked(true));
                       }}
                     >
-                      点击播放
+                      {t('customMedia.tapPlay')}
                     </button>
                   </div>
                 )}
@@ -683,14 +719,14 @@ export function VodPlayerView({
                         setRetry((v) => v + 1);
                       }}
                     >
-                      重试播放
+                      {t('customMedia.retryPlayback')}
                     </button>
                     {!library && (
                       <>
                         <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC</a>
                         <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse</a>
                         <a href={video.url} target="_blank" rel="noopener noreferrer">
-                          源地址
+                          {t('customMedia.sourceUrl')}
                         </a>
                       </>
                     )}
@@ -702,7 +738,7 @@ export function VodPlayerView({
               <button
                 className="vod-icon-btn vod-exit-full"
                 type="button"
-                aria-label="退出全屏"
+                aria-label={t('customMedia.exitFullscreen')}
                 onClick={() => void toggleFullscreen()}
               >
                 <Icon name="fullscreen-exit" size={20} />
@@ -710,12 +746,12 @@ export function VodPlayerView({
             )}
           </section>
 
-          <section className="vod-playbar" aria-label="播放控制">
+          <section className="vod-playbar" aria-label={t('customMedia.playbackControls')}>
             <button type="button" disabled={Boolean(busy) || !canPrevious} onClick={() => move(-1)}>
-              上一集
+              {t('customMedia.previousEpisode')}
             </button>
             <button type="button" disabled={Boolean(busy) || !canNext} onClick={() => move(1)}>
-              下一集
+              {t('customMedia.nextEpisode')}
             </button>
             <button
               type="button"
@@ -742,7 +778,7 @@ export function VodPlayerView({
             </button>
             <label className="vod-check">
               <input type="checkbox" checked={autoNext} onChange={(e) => setAutoNext(e.target.checked)} />
-              连播
+              {t('customMedia.autoplayNext')}
             </label>
             <button
               type="button"
@@ -751,17 +787,21 @@ export function VodPlayerView({
               onClick={() => setSettings(!settings)}
             >
               <Icon name="sliders" size={16} />
-              <span>设置</span>
+              <span>{t('customMedia.settings')}</span>
             </button>
           </section>
         </div>
 
-        <aside className="vod-catalog" aria-label="选集列表" aria-hidden={!panel}>
+        <aside className="vod-catalog" aria-label={t('customMedia.episodeList')} aria-hidden={!panel}>
           <div className="vod-catalog-head">
-            <h2>选集（{filtered.length}）</h2>
+            <h2>
+              {t('customMedia.episodeCountPrefix')}
+              {filtered.length}
+              {t('customMedia.episodeCountSuffix')}
+            </h2>
             {lineNames.length > 1 && (
-              <Select aria-label="点播线路" value={line} onChange={(e) => setLine(e.target.value)}>
-                <option value="">全部线路</option>
+              <Select aria-label={t('customMedia.demandLine')} value={line} onChange={(e) => setLine(e.target.value)}>
+                <option value="">{t('customMedia.allLines')}</option>
                 {lineNames.map((name) => (
                   <option key={name}>{name}</option>
                 ))}
@@ -784,7 +824,9 @@ export function VodPlayerView({
                 </button>
               );
             })}
-            {!filtered.length && <p className="vod-empty">{busy ? '正在加载选集…' : '暂无其他选集'}</p>}
+            {!filtered.length && (
+              <p className="vod-empty">{busy ? t('customMedia.loadingEpisodes') : t('customMedia.noOtherEpisodes')}</p>
+            )}
           </div>
           {(library || pager.length > 0) && (
             <div className="vod-pager">
@@ -794,28 +836,37 @@ export function VodPlayerView({
                     type="button"
                     disabled={Boolean(busy) || pageInfo.offset === 0}
                     onClick={() =>
-                      void run(async (signal) => {
-                        const page = await library.playlist(Math.max(0, pageInfo.offset - 100), signal);
-                        setItems(page.items);
-                        setPageInfo(page);
-                      }, '正在加载…')
+                      void run(
+                        async (signal) => {
+                          const page = await library.playlist(Math.max(0, pageInfo.offset - 100), signal);
+                          setItems(page.items);
+                          setPageInfo(page);
+                        },
+                        liveText(() => t('customMedia.loading')),
+                      )
                     }
                   >
-                    上一页
+                    {t('customMedia.previousPage')}
                   </button>
-                  <span>{pageInfo.total} 集</span>
+                  <span>
+                    {pageInfo.total}
+                    {t('customMedia.episodesUnit')}
+                  </span>
                   <button
                     type="button"
                     disabled={Boolean(busy) || pageInfo.offset + 100 >= pageInfo.total}
                     onClick={() =>
-                      void run(async (signal) => {
-                        const page = await library.playlist(pageInfo.offset + 100, signal);
-                        setItems(page.items);
-                        setPageInfo(page);
-                      }, '正在加载…')
+                      void run(
+                        async (signal) => {
+                          const page = await library.playlist(pageInfo.offset + 100, signal);
+                          setItems(page.items);
+                          setPageInfo(page);
+                        },
+                        liveText(() => t('customMedia.loading')),
+                      )
                     }
                   >
-                    下一页
+                    {t('customMedia.nextPage')}
                   </button>
                 </>
               ) : (
@@ -831,32 +882,41 @@ export function VodPlayerView({
       </div>
 
       {settings && (
-        <section className="vod-settings-sheet" aria-label="播放设置">
+        <section className="vod-settings-sheet" aria-label={t('customMedia.playbackSettings')}>
           <div className="vod-catalog-head">
-            <h2>播放设置</h2>
-            <button type="button" className="vod-icon-btn" aria-label="关闭设置" onClick={() => setSettings(false)}>
+            <h2>{t('customMedia.playbackSettings')}</h2>
+            <button
+              type="button"
+              className="vod-icon-btn"
+              aria-label={t('customMedia.closeSettings')}
+              onClick={() => setSettings(false)}
+            >
               <Icon name="close" size={18} />
             </button>
           </div>
           <div className="vod-settings-grid">
             <button type="button" onClick={systemFullscreen}>
-              系统全屏
+              {t('customMedia.systemFullscreen')}
             </button>
             <button type="button" onClick={() => void toggleFullscreen()}>
-              网页全屏
+              {t('customMedia.browserFullscreen')}
             </button>
             {document.pictureInPictureEnabled && (
               <button
                 type="button"
-                onClick={() => void media.current?.requestPictureInPicture?.().catch(() => setNotice('暂不支持画中画'))}
+                onClick={() =>
+                  void media.current
+                    ?.requestPictureInPicture?.()
+                    .catch(() => setNotice(liveText(() => t('customMedia.picturePictureUnavailable'))))
+                }
               >
-                画中画
+                {t('customMedia.picturePicture')}
               </button>
             )}
             <label>
-              倍速
+              {t('customMedia.speed')}
               <Select
-                aria-label="播放速度"
+                aria-label={t('customMedia.playbackSpeed')}
                 value={rate}
                 onChange={(e) => {
                   const v = Number(e.target.value);
@@ -873,9 +933,9 @@ export function VodPlayerView({
               </Select>
             </label>
             <label>
-              画面比例
+              {t('customMedia.aspectRatio')}
               <Select
-                aria-label="画面比例"
+                aria-label={t('customMedia.aspectRatio')}
                 value={vodFit}
                 onChange={(e) => {
                   const nextFit = e.target.value as 'contain' | 'cover' | 'fill';
@@ -883,20 +943,20 @@ export function VodPlayerView({
                   if (media.current) media.current.style.objectFit = nextFit;
                 }}
               >
-                <option value="contain">适应</option>
-                <option value="cover">铺满</option>
-                <option value="fill">拉伸</option>
+                <option value="contain">{t('customMedia.fit')}</option>
+                <option value="cover">{t('customMedia.fill')}</option>
+                <option value="fill">{t('customMedia.stretch')}</option>
               </Select>
             </label>
             {sourceTracks && sourceTracks.qualities.length > 1 && (
               <label>
-                清晰度
+                {t('customMedia.quality')}
                 <Select
-                  aria-label="清晰度"
+                  aria-label={t('customMedia.quality')}
                   defaultValue={-1}
                   onChange={(e) => sourceTracks.quality(Number(e.target.value))}
                 >
-                  <option value={-1}>自动</option>
+                  <option value={-1}>{t('customMedia.auto')}</option>
                   {sourceTracks.qualities.map((q) => (
                     <option key={q.value} value={q.value}>
                       {q.label}
@@ -907,8 +967,11 @@ export function VodPlayerView({
             )}
             {sourceTracks && sourceTracks.audio.length > 1 && (
               <label>
-                音轨
-                <Select aria-label="流媒体音轨" onChange={(e) => sourceTracks.audioTrack(Number(e.target.value))}>
+                {t('customMedia.audioTrack2')}
+                <Select
+                  aria-label={t('customMedia.streamAudioTrack')}
+                  onChange={(e) => sourceTracks.audioTrack(Number(e.target.value))}
+                >
                   {sourceTracks.audio.map((a) => (
                     <option key={a.value} value={a.value}>
                       {a.label}
@@ -919,9 +982,13 @@ export function VodPlayerView({
             )}
             {subtitles.length > 0 && (
               <label>
-                字幕
-                <Select aria-label="字幕" value={subtitle} onChange={(e) => setSubtitle(e.target.value)}>
-                  <option value="">关闭</option>
+                {t('customMedia.subtitles')}
+                <Select
+                  aria-label={t('customMedia.subtitles')}
+                  value={subtitle}
+                  onChange={(e) => setSubtitle(e.target.value)}
+                >
+                  <option value="">{t('customMedia.off2')}</option>
                   {subtitles.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.label}
@@ -932,9 +999,9 @@ export function VodPlayerView({
             )}
             {trackNames.length > 1 && (
               <label>
-                音轨
+                {t('customMedia.audioTrack2')}
                 <Select
-                  aria-label="音轨"
+                  aria-label={t('customMedia.audioTrack2')}
                   onChange={(e) => {
                     const tracks = (
                       media.current as HTMLVideoElement & {
@@ -969,10 +1036,14 @@ export function VodPlayerView({
           {video && (
             <div className="vod-external">
               <a href={video.url} target="_blank" rel="noopener noreferrer">
-                打开源地址
+                {t('customMedia.openSourceUrl')}
               </a>
-              <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>VLC 播放</a>
-              <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>Infuse 播放</a>
+              <a href={'vlc-x-callback://x-callback-url/stream?url=' + encodeURIComponent(video.url)}>
+                {t('customMedia.playVlc')}
+              </a>
+              <a href={'infuse://x-callback-url/play?url=' + encodeURIComponent(video.url)}>
+                {t('customMedia.playInfuse')}
+              </a>
             </div>
           )}
         </section>
@@ -984,8 +1055,11 @@ export function VodPlayerView({
         </p>
       )}
       <footer className="vod-footer">
-        <span>点播{engine ? ' · ' + engine : ''}</span>
-        <span>设备直连</span>
+        <span>
+          {t('customMedia.demand')}
+          {engine ? ' · ' + engine : ''}
+        </span>
+        <span>{t('customMedia.directPlayback')}</span>
       </footer>
     </main>
   );

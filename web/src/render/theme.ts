@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts';
 /**
  * The client's style intervention.
  *
@@ -55,8 +56,12 @@ export const PALETTES = {
   // Official palettes adapted for readable text and controls: catppuccin.com, rosepinetheme.com, ethanschoonover.com/solarized, nordtheme.com.
   // Flexoki by Steph Ango: https://stephango.com/flexoki; Everforest: https://github.com/sainnhe/everforest.
   light: {
-    label: '素白',
-    name: '清爽纸页',
+    get label() {
+      return t('custom.reader.white');
+    },
+    get name() {
+      return t('custom.reader.cleanPaper');
+    },
     scheme: 'light',
     background: '#fbfaf7',
     text: '#1a1a1a',
@@ -67,7 +72,9 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   'parchment-day': {
-    label: '羊皮纸',
+    get label() {
+      return t('custom.reader.parchment');
+    },
     name: 'Parchment',
     scheme: 'light',
     background: '#e3d4ad',
@@ -79,7 +86,9 @@ export const PALETTES = {
     onAccent: '#fff9e8',
   },
   'kraft-day': {
-    label: '牛皮纸',
+    get label() {
+      return t('custom.reader.kraftPaper');
+    },
     name: 'Kraft Paper',
     scheme: 'light',
     background: '#d9c29b',
@@ -91,7 +100,9 @@ export const PALETTES = {
     onAccent: '#fff6e7',
   },
   'flexoki-day': {
-    label: '墨纸',
+    get label() {
+      return t('custom.reader.inkPaper');
+    },
     name: 'Flexoki Light',
     scheme: 'light',
     background: '#fffcf0',
@@ -103,7 +114,9 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   'everforest-day': {
-    label: '森间晨光',
+    get label() {
+      return t('custom.reader.forestMorning');
+    },
     name: 'Everforest Light',
     scheme: 'light',
     background: '#f3f5d9',
@@ -115,7 +128,9 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   'catppuccin-latte-day': {
-    label: '晨雾拿铁',
+    get label() {
+      return t('custom.reader.morningLatte');
+    },
     name: 'Catppuccin Latte',
     scheme: 'light',
     background: '#eff1f5',
@@ -127,7 +142,9 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   'rose-pine-dawn-day': {
-    label: '玫瑰晨光',
+    get label() {
+      return t('custom.reader.roseDawn');
+    },
     name: 'Rosé Pine Dawn',
     scheme: 'light',
     background: '#faf4ed',
@@ -139,7 +156,9 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   'solarized-day': {
-    label: '暖砂纸页',
+    get label() {
+      return t('custom.reader.warmSand');
+    },
     name: 'Solarized Light',
     scheme: 'light',
     background: '#fdf6e3',
@@ -151,8 +170,12 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   sepia: {
-    label: '米黄',
-    name: '温润书卷',
+    get label() {
+      return t('custom.reader.cream');
+    },
+    get name() {
+      return t('custom.reader.warmBookPages');
+    },
     scheme: 'light',
     background: '#f5ecd9',
     text: '#3b3327',
@@ -163,8 +186,12 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   green: {
-    label: '浅绿',
-    name: '林间书页',
+    get label() {
+      return t('common.paper.green');
+    },
+    get name() {
+      return t('custom.reader.forestPages');
+    },
     scheme: 'light',
     background: '#d5ecd7',
     text: '#23392c',
@@ -175,8 +202,12 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   'wechat-day': {
-    label: '微信日间',
-    name: '简洁灰白',
+    get label() {
+      return t('custom.reader.wechatLight');
+    },
+    get name() {
+      return t('custom.reader.cleanGrayAndWhite');
+    },
     scheme: 'light',
     background: '#f4f5f7',
     text: '#1a1a1a',
@@ -187,8 +218,12 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   'houmo-day': {
-    label: '厚墨日间',
-    name: '暖纸墨香',
+    get label() {
+      return t('custom.reader.boldInkLight');
+    },
+    get name() {
+      return t('custom.reader.warmPaperAndInk');
+    },
     scheme: 'light',
     background: '#f9f2e8',
     text: '#404048',
@@ -199,8 +234,12 @@ export const PALETTES = {
     onAccent: '#ffffff',
   },
   dark: {
-    label: '静夜',
-    name: '柔和深灰',
+    get label() {
+      return t('custom.reader.quietNight');
+    },
+    get name() {
+      return t('custom.reader.softDarkGray');
+    },
     scheme: 'dark',
     background: '#16171a',
     text: '#d8d4cc',
@@ -211,7 +250,9 @@ export const PALETTES = {
     onAccent: '#111111',
   },
   'flexoki-night': {
-    label: '夜墨',
+    get label() {
+      return t('custom.reader.nightInk');
+    },
     name: 'Flexoki Dark',
     scheme: 'dark',
     background: '#100f0f',
@@ -223,7 +264,9 @@ export const PALETTES = {
     onAccent: '#100f0f',
   },
   'everforest-night': {
-    label: '森林暮色',
+    get label() {
+      return t('custom.reader.forestDusk');
+    },
     name: 'Everforest Dark',
     scheme: 'dark',
     background: '#2d353b',
@@ -235,7 +278,9 @@ export const PALETTES = {
     onAccent: '#2d353b',
   },
   'catppuccin-mocha-night': {
-    label: '醇夜摩卡',
+    get label() {
+      return t('custom.reader.midnightMocha');
+    },
     name: 'Catppuccin Mocha',
     scheme: 'dark',
     background: '#1e1e2e',
@@ -247,7 +292,9 @@ export const PALETTES = {
     onAccent: '#1e1e2e',
   },
   'rose-pine-moon-night': {
-    label: '玫瑰月影',
+    get label() {
+      return t('custom.reader.roseMoonlight');
+    },
     name: 'Rosé Pine Moon',
     scheme: 'dark',
     background: '#232136',
@@ -259,7 +306,9 @@ export const PALETTES = {
     onAccent: '#232136',
   },
   'nord-night': {
-    label: '北境极夜',
+    get label() {
+      return t('custom.reader.polarNight');
+    },
     name: 'Nord',
     scheme: 'dark',
     background: '#2e3440',
@@ -271,8 +320,12 @@ export const PALETTES = {
     onAccent: '#2e3440',
   },
   'wechat-night': {
-    label: '微信夜间',
-    name: '纯黑夜读',
+    get label() {
+      return t('custom.reader.wechatDark');
+    },
+    get name() {
+      return t('custom.reader.pureBlackReading');
+    },
     scheme: 'dark',
     background: '#000000',
     text: '#d8d4cc',
@@ -283,8 +336,12 @@ export const PALETTES = {
     onAccent: '#111111',
   },
   'wechat-soft-night': {
-    label: '微信柔灰夜间',
-    name: '柔灰夜读',
+    get label() {
+      return t('custom.reader.wechatSoftGrayNight');
+    },
+    get name() {
+      return t('custom.reader.softGrayReading');
+    },
     scheme: 'dark',
     background: '#1b1b1b',
     text: '#b6b6b1',
@@ -295,8 +352,12 @@ export const PALETTES = {
     onAccent: '#1b1b1b',
   },
   'houmo-night': {
-    label: '厚墨夜间',
-    name: '沉静蓝灰',
+    get label() {
+      return t('custom.reader.boldInkDark');
+    },
+    get name() {
+      return t('custom.reader.quietBlueGray');
+    },
     scheme: 'dark',
     background: '#333949',
     text: '#e0e3eb',

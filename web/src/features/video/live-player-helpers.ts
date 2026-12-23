@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n/index.ts';
 import type { Video, VideoItem } from './player-client.ts';
 
 export type VideoFit = 'contain' | 'cover' | 'fill';
@@ -19,14 +20,26 @@ export function lastLiveKey(base: string, scope: string): string {
 }
 export const FIT_ORDER: VideoFit[] = ['contain', 'cover', 'fill'];
 export const FIT_SHORT: Record<VideoFit, string> = {
-  contain: '适应',
-  cover: '铺满',
-  fill: '拉伸',
+  get contain() {
+    return t('customMedia.fit');
+  },
+  get cover() {
+    return t('customMedia.fill');
+  },
+  get fill() {
+    return t('customMedia.stretch');
+  },
 };
 export const FIT_FULL: Record<VideoFit, string> = {
-  contain: '适应画面',
-  cover: '等比铺满',
-  fill: '全屏拉伸',
+  get contain() {
+    return t('customMedia.fitImage');
+  },
+  get cover() {
+    return t('customMedia.fillProportionally');
+  },
+  get fill() {
+    return t('customMedia.stretchFullscreen');
+  },
 };
 
 export function haptic() {
@@ -58,7 +71,7 @@ export function extractResolutionHint(url: string): string {
   if (/(?:^|[^0-9])720p?(?:[^0-9]|$)/i.test(url)) return '720p';
   if (/(?:^|[^0-9])576p?(?:[^0-9]|$)/i.test(url)) return '576p';
   if (/(?:^|[^0-9])480p?(?:[^0-9]|$)/i.test(url)) return '480p';
-  if (/(?:hd|hq|fhd|uhd)(?:[^a-z]|$)/i.test(url)) return '高清';
+  if (/(?:hd|hq|fhd|uhd)(?:[^a-z]|$)/i.test(url)) return t('customMedia.hd');
   return '';
 }
 
@@ -73,14 +86,14 @@ export function readLocalFavs(key: string): string[] {
 
 export function parseLineLabel(submit: string, idx: number): { name: string; meta: string; bad: boolean } {
   const match = /^([^(]+?)(?:\s*\(([^)]+)\))?$/.exec(submit.trim());
-  const rawName = match?.[1]?.trim() || `线路 ${idx + 1}`;
-  const name = /^播放$/.test(rawName) ? `线路 ${idx + 1}` : rawName;
+  const rawName = match?.[1]?.trim() || t('customMedia.lineNumber', { p0: idx + 1 });
+  const name = /^\u64ad\u653e$/.test(rawName) ? t('customMedia.lineNumber', { p0: idx + 1 }) : rawName;
   const rawMeta = match?.[2]?.trim() ?? '';
-  const bad = /标错/.test(submit);
+  const bad = /\u6807\u9519/.test(submit);
   const meta = rawMeta
     .split('·')
     .map((s) => s.trim())
-    .filter((s) => s && s !== '标错')
+    .filter((s) => s && s !== t('customMedia.markFaulty'))
     .join(' · ');
   return { name, meta, bad };
 }
@@ -104,11 +117,11 @@ export function formatResolution(w: number, h: number): string {
 
 export function formatLatency(probe?: LineProbe): { text: string; tone: string } | null {
   if (!probe || probe.state === 'skipped') return null;
-  if (probe.state === 'testing') return { text: '测速中', tone: '' };
-  if (probe.state === 'mixed') return { text: 'HTTP 源', tone: '' };
-  if (probe.state === 'dead') return { text: `${probe.status} 不可用`, tone: 'is-slow' };
-  if (probe.state === 'cors') return { text: '跨域受限', tone: 'is-slow' };
-  if (probe.state === 'timeout') return { text: '超时', tone: 'is-slow' };
+  if (probe.state === 'testing') return { text: t('customMedia.testingSpeed'), tone: '' };
+  if (probe.state === 'mixed') return { text: t('customMedia.httpSource'), tone: '' };
+  if (probe.state === 'dead') return { text: t('customMedia.unavailable', { p0: probe.status }), tone: 'is-slow' };
+  if (probe.state === 'cors') return { text: t('customMedia.crossOriginRestricted'), tone: 'is-slow' };
+  if (probe.state === 'timeout') return { text: t('customMedia.timedOut'), tone: 'is-slow' };
   if (probe.ms >= 1000) return { text: `${(probe.ms / 1000).toFixed(1)}s`, tone: 'is-slow' };
   return { text: `${probe.ms}ms`, tone: probe.ms < 320 ? 'is-fast' : 'is-mid' };
 }
@@ -207,4 +220,3 @@ export function findChannelItem(
 export const sameChannel = (video: Video | undefined, item: VideoItem) => Boolean(video && video.title === item.title);
 export const isLandscapeSheet = () =>
   typeof window !== 'undefined' && (window.innerWidth >= 721 || window.innerWidth > window.innerHeight);
-

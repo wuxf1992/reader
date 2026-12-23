@@ -1,3 +1,4 @@
+import { t, useI18n } from '../../../shared/i18n/index.ts';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { SourceInstance } from '../../../api/sources.ts';
 import { Select } from '../../../ui/select.tsx';
@@ -17,6 +18,7 @@ export function SourceManagement({
   busy: string | null;
   onUpdate(id: string, patch: Record<string, unknown>): void;
 }) {
+  useI18n();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const navigate = useNavigate();
@@ -31,9 +33,9 @@ export function SourceManagement({
       <div className="source-manager-heading">
         {selected && (
           <label>
-            类型
+            {t('stats.kinds')}
             <Select
-              aria-label="管理类型"
+              aria-label={t('customSources.management.typeLabel')}
               value={selected.id}
               onChange={(event) => {
                 const id = event.currentTarget.value;
@@ -49,8 +51,12 @@ export function SourceManagement({
             >
               {sources.map((source) => (
                 <option key={source.id} value={source.id}>
-                  {source.name.replace('（多源搜索）', '')}
-                  {source.isDefault ? '（默认）' : !source.enabled ? '（已暂停）' : ''}
+                  {source.name.replace(/\uff08\u591a\u6e90\u641c\u7d22\uff09/g, '')}
+                  {source.isDefault
+                    ? t('sources.defaultSuffix')
+                    : !source.enabled
+                      ? t('customSources.management.pausedSuffix')
+                      : ''}
                 </option>
               ))}
             </Select>
@@ -58,46 +64,54 @@ export function SourceManagement({
         )}
         {admin && (
           <ActionMenu
-            label="管理"
-            text="设置"
-            title="来源类型设置"
+            label={t('sources.manage')}
+            text={t('reader.chrome.settings')}
+            title={t('customSources.management.typeSettings')}
             items={[
               selected && {
-                label: '基本设置',
+                label: t('sources.list.basicSettings'),
                 onSelect: () => navigate('/sources/manage/' + encodeURIComponent(selected.id), { state: returnState }),
               },
               selected && {
-                label: selected.isDefault ? '取消默认' : '设为默认',
+                label: selected.isDefault ? t('sources.list.unsetDefault') : t('sources.list.setDefault'),
                 disabled:
                   busy === selected.id ||
                   (!selected.isDefault && (!selected.enabled || !selected.descriptor?.capabilities.includes('search'))),
                 onSelect: () => onUpdate(selected.id, { isDefault: !selected.isDefault }),
               },
               selected && {
-                label: selected.enabled ? '暂停' : '启用',
+                label: selected.enabled ? t('sources.list.pause') : t('sources.plugins.enable'),
                 disabled: busy === selected.id,
                 onSelect: () => onUpdate(selected.id, { enabled: !selected.enabled }),
               },
-              { label: '添加来源类型', onSelect: () => navigate('/sources/manage/new', { state: returnState }) },
+              {
+                label: t('customSources.management.addType'),
+                onSelect: () => navigate('/sources/manage/new', { state: returnState }),
+              },
             ]}
           />
         )}
       </div>
-      {!selected && <p className="muted">还没有来源，请在“设置”中添加来源类型。</p>}
-      {selected && !selected.enabled && <p className="muted">此类型已暂停，在“设置”中启用后即可管理和使用。</p>}
+      {!selected && <p className="muted">{t('customSources.management.noSources')}</p>}
+      {selected && !selected.enabled && <p className="muted">{t('customSources.management.typePaused')}</p>}
       {selected?.descriptor?.credentialKeys?.length ? (
         <Link
           className="button"
           to={'/sources/' + encodeURIComponent(selected.id) + '/credentials'}
           state={returnState}
         >
-          来源登录
+          {t('customSources.management.sourceLogin')}
         </Link>
       ) : null}
       {selected?.enabled && page ? (
         <SourceExtensionPage key={selected.id + ':' + page.id} embedded={{ sourceId: selected.id, pageId: page.id }} />
       ) : (
-        selected?.enabled && <p className="muted">{selected.name}已启用，可在“搜书”或“浏览”中使用。</p>
+        selected?.enabled && (
+          <p className="muted">
+            {selected.name}
+            {t('customSources.management.enabledHint')}
+          </p>
+        )
       )}
     </div>
   );

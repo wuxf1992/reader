@@ -1,3 +1,4 @@
+import { t } from '../shared/i18n/index.ts';
 import { ApiError } from '../api/errors.ts';
 import type { ReaderApi } from '../api/client.ts';
 import type { Manifest } from '../api/types.ts';
@@ -34,11 +35,11 @@ export class OfflineDownloads {
       generation = this.generation,
       key = scope + '\n' + manifest.book.id;
     const current = () => !!scope && scope === this.scope() && generation === this.generation;
-    if (!current()) throw new ApiError('aborted', '账号已切换，请重新打开下载面板');
+    if (!current()) throw new ApiError('aborted', t('custom.openPanel'));
     let entry = this.tasks.get(key);
     if (entry && entry.revision !== manifest.content?.revision) {
       await entry.task.pause();
-      if (!current()) throw new ApiError('aborted', '账号已切换');
+      if (!current()) throw new ApiError('aborted', t('custom.accountChanged'));
       if (this.tasks.get(key) !== entry) return this.get(manifest);
       entry = undefined;
     }
@@ -51,13 +52,13 @@ export class OfflineDownloads {
       this.tasks.set(key, entry);
     }
     await entry.task.load();
-    if (!current()) throw new ApiError('aborted', '账号已切换');
+    if (!current()) throw new ApiError('aborted', t('custom.accountChanged'));
     return entry.task;
   }
   async clearBook(bookId: string): Promise<void> {
     const scope = this.scope(),
       entry = this.tasks.get(scope + '\n' + bookId);
-    if (!scope) throw new ApiError('aborted', '账号已退出');
+    if (!scope) throw new ApiError('aborted', t('custom.signedOut'));
     if (entry) await entry.task.clear();
     else await new PublicationCache(this.platform.kv, this.platform.blobs, scope).removeBook(bookId);
   }

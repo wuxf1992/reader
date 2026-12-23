@@ -13,6 +13,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { createReviewServer } from './server.mjs';
+import { REVIEW_BROWSER_ARGS } from './locale.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const repo = resolve(here, '../../..');
@@ -307,6 +308,7 @@ async function assertLoadedAndAdvancingVideo(page) {
 
 async function runReaderReview(browser, origin, checks, errors) {
   const context = await browser.newContext({
+    locale: 'zh-CN',
     viewport: { width: 390, height: heightFor(390) },
     isMobile: true,
     hasTouch: true,
@@ -484,6 +486,7 @@ async function loginAs(page, origin, username) {
 async function runMediaReview(browser, fixture, checks, errors) {
   const origin = fixture.baseUrl;
   const context = await browser.newContext({
+    locale: 'zh-CN',
     viewport: { width: 390, height: heightFor(390) },
     isMobile: true,
     hasTouch: true,
@@ -499,7 +502,7 @@ async function runMediaReview(browser, fixture, checks, errors) {
     }
   });
   page.on('requestfailed', (request) =>
-    console.warn(`media request failed ${request.url()} ${request.failure()?.errorText ?? ''}`),
+    console.warn(`media request failed ${new URL(request.url()).pathname} ${request.failure()?.errorText ?? ''}`),
   );
   await page.route('**/api/v1/sync**', (route) =>
     route.fulfill({
@@ -809,114 +812,53 @@ async function runMediaReview(browser, fixture, checks, errors) {
   await page.getByRole('button', { name: '取消收藏', exact: true }).click();
   assert.equal((await write).status(), 200);
 
-  // Detail -> POST /playback -> routed player (the fixture has an available
-  // disposable part, so this is the actual playback path).
-  const playback = page.waitForResponse(
-    (r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/media/playback'),
-  );
+  // Library movies use a scoped background grant and the independent player.
+  // Keep tickets and hashes out of test output.
+  const grants = [];
+  const trackGrant = (response) => {
+    if (response.request().method() === 'POST' && response.url().endsWith('/api/v1/media/background-grants')) {
+      grants.push(response.status());
+    }
+  };
+  page.on('response', trackGrant);
   await page.getByRole('button', { name: '播放电影', exact: true }).click();
-  assert.equal((await playback).status(), 201);
-  await page.waitForURL(/#\/media\/video\/player/);
-  await page.locator('.media-playback-page').waitFor({ state: 'attached' });
-  assert.equal(await page.locator('html').getAttribute('data-theme'), originalTheme);
-  assert.equal(await page.locator('.media-player').getAttribute('data-theme'), null, 'video inherits the app theme');
-  const videoPlayback = await assertLoadedAndAdvancingVideo(page);
-  assert.ok(
-    videoPlayback.after.currentTime > videoPlayback.before.currentTime,
-    'video playback session did not advance',
-  );
-  await capture(page, 'media-player', checks, errors);
-  const chrome = await page.locator('.art-video-player').evaluate((player) => {
-    const style = getComputedStyle(player);
-    const bottom = player.querySelector('.art-bottom');
-    return {
-      controlsBackground: getComputedStyle(player.querySelector('.art-controls')).backgroundColor,
-      scrim: getComputedStyle(bottom).backgroundImage,
-      overlayWidth: bottom.getBoundingClientRect().width,
-      playerWidth: player.getBoundingClientRect().width,
-      ink: style.getPropertyValue('--art-font-color').trim(),
-      expectedInk: style.getPropertyValue('--reader-viewer-ink').trim(),
-      accent: style.getPropertyValue('--art-theme').trim(),
-      brand: style.getPropertyValue('--color-brand').trim(),
-    };
-  });
-  assert.equal(chrome.controlsBackground, 'rgba(0, 0, 0, 0)');
-  assert.match(chrome.scrim, /linear-gradient/);
-  assert.equal(chrome.overlayWidth, chrome.playerWidth, 'scrim spans the stage');
-  assert.equal(chrome.ink, chrome.expectedInk, 'chrome uses the existing on-dark viewer ink');
-  assert.equal(chrome.accent, chrome.brand, 'progress uses the active app brand');
-  assert.equal(await page.locator('.art-video-player').count(), 1);
-  assert.equal(await page.locator('.art-control-fullscreen').count(), 0, 'Reader owns fullscreen');
-  const sessionVideo = await page.locator('.media-player video').elementHandle();
-  // The fixture's part ends at 2s. Reset after the playback and screenshot checks,
-  // so the transport assertions do not play into the part boundary.
+  await page.waitForURL((url) => url.origin === origin && url.pathname.endsWith('/device-player.html'));
+  assert.equal(grants.length, 1);
+  assert.ok(grants[0] >= 200 && grants[0] < 300);
+  await assertLoadedAndAdvancingVideo(page);
+  const stage = page.locator('.vod-art-stage');
+  await stage.locator('.art-video-player').waitFor({ state: 'attached' });
+  assert.equal(await stage.locator('video').count(), 1);
+  const sessionVideo = await stage.locator('video').elementHandle();
   await sessionVideo.evaluate((video) => {
     video.pause();
     video.currentTime = 0;
   });
   await page.waitForFunction(() => {
-    const video = document.querySelector('.media-player video');
+    const video = document.querySelector('.vod-art-stage video');
     return video.paused && !video.seeking && video.currentTime < 0.1;
   });
-  await page.locator('.art-control-playAndPause').click();
-  await page.waitForFunction(() => !document.querySelector('.media-player video').paused);
-  await page.locator('.art-control-playAndPause').click();
-  await page.waitForFunction(() => document.querySelector('.media-player video').paused);
-  await page.keyboard.press('Space');
-  await page.waitForFunction(() => !document.querySelector('.media-player video').paused);
-  await page.locator('.media-player video').click({ force: true });
-  await page.waitForFunction(() => document.querySelector('.media-player video').paused);
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await capture(page, 'media-player-dark', checks, errors);
-  await page.emulateMedia({ colorScheme: 'light' });
+  await capture(page, 'media-player', checks, errors);
+  const transport = stage.locator('.art-control-playAndPause');
+  await transport.click({ force: true });
+  await page.waitForFunction(() => !document.querySelector('.vod-art-stage video').paused);
+  await transport.click({ force: true });
+  await page.waitForFunction(() => document.querySelector('.vod-art-stage video').paused);
   for (const width of widths) {
     await page.setViewportSize({ width, height: heightFor(width) });
-    await page.getByRole('button', { name: '横屏全屏播放' }).click();
-    await page.waitForFunction(() => document.fullscreenElement?.classList.contains('media-player'));
-    assert.equal(
-      await page.locator('.media-video-stage').evaluate((stage) => Math.round(stage.getBoundingClientRect().height)),
-      await page.evaluate(() => innerHeight),
-      'fullscreen stage must fill the viewport',
-    );
+    await stage.getByRole('button', { name: '全屏', exact: true }).click({ force: true });
+    await page.locator('.vod-workspace.is-fullscreen').waitFor();
     await capture(page, 'media-player-fullscreen', checks, errors, [width]);
-    await page.getByRole('button', { name: '适应屏幕', exact: true }).click();
-    assert.equal(
-      await page.locator('.media-player video').evaluate((video) => getComputedStyle(video).objectFit),
-      'cover',
-    );
-    await page.getByRole('button', { name: '锁定', exact: true }).click();
-    await page.keyboard.press('Space');
-    assert.equal(await page.locator('.media-player video').evaluate((video) => video.paused), true);
-    assert.equal(
-      await page.locator('.artplayer-host').evaluate((host) => getComputedStyle(host).pointerEvents),
-      'none',
-    );
-    await capture(page, 'media-player-locked', checks, errors, [width]);
-    await page.getByRole('button', { name: '解除锁定' }).click();
-    await page.getByRole('button', { name: '完整画面', exact: true }).click();
     await page.getByRole('button', { name: '退出全屏', exact: true }).click();
-    await page.waitForFunction(() => !document.fullscreenElement);
+    await page.locator('.vod-workspace.is-fullscreen').waitFor({ state: 'detached' });
+    assert.ok(await sessionVideo.evaluate((video) => video === document.querySelector('.vod-art-stage video')));
   }
-  assert.equal(await sessionVideo.evaluate((video) => video === document.querySelector('.media-player video')), true);
-
-  // The player is a runtime-owned session. Navigate away and return through the
-  // mini-player control; a fresh POST /playback would indicate the session was
-  // lost during the route transition.
-  const playbackPostsBeforeRoute = [];
-  const countPlaybackPosts = (response) => {
-    if (response.request().method() === 'POST' && response.url().endsWith('/api/v1/media/playback'))
-      playbackPostsBeforeRoute.push(response.url());
-  };
-  page.on('response', countPlaybackPosts);
-  // Playback routes hide the channel nav. Return through the player heading,
-  // then reopen the persistent mini-player from the browse page.
-  await page.getByRole('button', { name: '← 返回浏览' }).click();
-  await page.locator('.media-mini').waitFor({ state: 'attached' });
-  await page.locator('.media-mini-title').click();
-  await page.waitForURL(/#\/media\/video\/player\?item=review-film&part=review-film-part/);
-  await page.locator('.media-playback-page').waitFor({ state: 'attached' });
-  assert.equal(playbackPostsBeforeRoute.length, 0, 'route return created a new playback session');
-  page.off('response', countPlaybackPosts);
+  await page.getByRole('link', { name: '返回 Reader' }).click();
+  await page.waitForURL((url) => url.hash === '#/media/video/items/review-film');
+  await waitMediaHeading(page, '人工保留标题');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), originalTheme);
+  assert.equal(grants.length, 1, 'return to the library must not issue another video grant');
+  page.off('response', trackGrant);
 
   // Responsive route contract: the default tab is active at both target widths,
   // and the Movies tab is a real navigation action.
@@ -1043,6 +985,7 @@ async function runMediaReview(browser, fixture, checks, errors) {
 
   // Member session: browse allowed content; administrator settings denied.
   const memberContext = await browser.newContext({
+    locale: 'zh-CN',
     viewport: { width: 390, height: heightFor(390) },
     isMobile: true,
     hasTouch: true,
@@ -1104,6 +1047,7 @@ try {
   mediaServer = await startMediaFixture();
   browser = await chromium.launch({
     headless: true,
+    args: REVIEW_BROWSER_ARGS,
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}),
   });
   await runReaderReview(browser, readerOrigin, checks, errors);

@@ -1,3 +1,4 @@
+import { t } from '../../shared/i18n/index.ts';
 import type { ReaderApi } from '../../api/client.ts';
 import type { OfflineStore } from '../../store/offline.ts';
 import type { PublicationCache } from '../../store/publications.ts';
@@ -21,7 +22,7 @@ export async function resolveReaderBook(
       if (!manifest) throw error;
       return manifest.book;
     });
-  if (offline.current !== snapshot) throw new ApiError('aborted', '阅读账号已切换');
+  if (offline.current !== snapshot) throw new ApiError('aborted', t('custom.reader.theReadingAccountHasChanged'));
   await offline.replaceBooks([book]).catch(() => undefined);
   return book;
 }

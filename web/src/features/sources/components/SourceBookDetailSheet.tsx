@@ -1,5 +1,6 @@
 import { SourceBookDetails } from './SourceBookDetails.tsx';
 import type { SourceEntry } from '../../../api/sources.ts';
+import { useI18n } from '../../../shared/i18n/index.ts';
 import { Sheet } from '../../../ui/sheet.tsx';
 import { SHELF_ACTION_LABELS } from '../../../ui/shelf-membership.ts';
 import { Button, Callout } from '../../../ui/toolkit.tsx';
@@ -48,11 +49,12 @@ export function SourceBookDetailSheet({
   onEdit?(): void;
   onChangeCover?(): void;
 }) {
+  const { t } = useI18n();
   const options = detail.options ?? [];
   const shelfBookId = publicationId;
   return (
     <Sheet
-      title={detail.title || '书籍详情'}
+      title={detail.title || t('sources.detail.title')}
       onClose={onClose}
       footer={
         shelfBookId ? (
@@ -63,17 +65,17 @@ export function SourceBookDetailSheet({
                 disabled={removing || acquiring}
                 onClick={() => onRemoveFromShelf(detail, shelfBookId)}
               >
-                {removing ? '处理中…' : SHELF_ACTION_LABELS.remove}
+                {removing ? t('sources.detail.processing') : SHELF_ACTION_LABELS.remove}
               </Button>
             )}
             {onGoToShelf && (
               <Button disabled={removing} onClick={onGoToShelf}>
-                前往书架
+                {t('sources.action.goToShelf')}
               </Button>
             )}
             {onRead && (
               <Button className="primary" disabled={removing} onClick={() => onRead(shelfBookId)}>
-                阅读
+                {t('sources.action.read')}
               </Button>
             )}
           </>
@@ -90,12 +92,12 @@ export function SourceBookDetailSheet({
           ))
         ) : (
           <Button className="primary" disabled={acquiring} onClick={() => onAcquire(detail)}>
-            加入书架
+            {t('sources.action.addToShelf')}
           </Button>
         )
       }
     >
-      {pending && <FloatingNotice message="正在读取书籍详情…" busy />}
+      {pending && <FloatingNotice message={t('sources.detail.loading')} busy />}
       {error && <Callout tone="error">{error.message}</Callout>}
       <div className="sheet-form">
         <SourceBookDetails
@@ -111,8 +113,8 @@ export function SourceBookDetailSheet({
         />
         {(onEdit || onChangeCover) && (
           <div className="book-detail-manage">
-            {onEdit && <Button onClick={onEdit}>编辑信息</Button>}
-            {onChangeCover && <Button onClick={onChangeCover}>更换封面</Button>}
+            {onEdit && <Button onClick={onEdit}>{t('sources.detail.edit')}</Button>}
+            {onChangeCover && <Button onClick={onChangeCover}>{t('sources.detail.changeCover')}</Button>}
           </div>
         )}
       </div>
