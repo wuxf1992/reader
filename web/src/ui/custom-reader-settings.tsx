@@ -18,15 +18,7 @@ import { Sheet } from './sheet.tsx';
 import { Button, IconButton, SectionTitle, SwitchRow } from './toolkit.tsx';
 import { Icon } from './icon.tsx';
 import { normalizeTapZones } from './tap-zones.ts';
-import {
-  LINE_HEIGHT_LADDER,
-  SegmentedRow,
-  SelectRow,
-  SliderRow,
-  SpeechSettings,
-  TapZoneEditor,
-} from './custom-reader-controls.tsx';
-import type { ChromeHandlers, ChromeState } from './reader-chrome.tsx';
+import type { ChromeHandlers, ChromeState, SettingsControls } from './reader-chrome.tsx';
 
 const FONT_SIZE_BASE = 20;
 
@@ -52,7 +44,16 @@ const SETTINGS_TITLES: Record<SettingsSection, string> = {
   },
 };
 
-export function ReaderSettings({ state, handlers }: { state: ChromeState; handlers: ChromeHandlers }): JSX.Element {
+export function ReaderSettings({
+  state,
+  handlers,
+  controls,
+}: {
+  state: ChromeState;
+  handlers: ChromeHandlers;
+  controls: SettingsControls;
+}): JSX.Element {
+  const { SliderRow, SpeechSettings } = controls;
   useI18n();
   const [section, setSection] = useState<SettingsSection>(state.settingsTab === 'speech' ? 'speech' : 'quick');
   const [directSpeech, setDirectSpeech] = useState(state.settingsTab === 'speech');
@@ -187,21 +188,24 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
           <SpeechSettings state={state} handlers={handlers} />
         </>
       ) : (
-        <SettingsBody section={section} state={state} handlers={handlers} />
+        <SettingsBody controls={controls} section={section} state={state} handlers={handlers} />
       )}
     </Sheet>
   );
 }
 
 function SettingsBody({
+  controls,
   section,
   state,
   handlers,
 }: {
+  controls: SettingsControls;
   section: 'text' | 'behavior' | 'display';
   state: ChromeState;
   handlers: ChromeHandlers;
 }): JSX.Element {
+  const { LINE_HEIGHT_LADDER, SegmentedRow, SelectRow, SliderRow, TapZoneEditor } = controls;
   if (section === 'text')
     return (
       <>
