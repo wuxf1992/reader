@@ -1,3 +1,4 @@
+import { PageTurnQueue } from './custom-page-turn.ts';
 import type { OfflineDownloads } from '../core/offline-downloads.ts';
 import {
   applyThemeTokens,
@@ -20,7 +21,7 @@ import { ApiError } from '../api/errors.ts';
 import { formatApiError, getLocale, subscribeLocale, t, type MessageKey } from '../shared/i18n/index.ts';
 import { LocalizedError } from '../formats/localized-error.ts';
 import { dismissNotice, notify } from './notifications.ts';
-import { cachedChapterLacksStyles, offlineRenditionRef, renditionRef } from './rendition.ts';
+import { cachedChapterLacksStyles, renditionRef } from './rendition.ts';
 import type { ReaderApi } from '../api/client.ts';
 import type { Book, BookContent, Manifest, Note, Progress } from '../api/types.ts';
 import { loadBook, isImagePath, extensionOf } from '../formats/index.ts';
@@ -77,6 +78,7 @@ import { isTextOnlyMarkup, textToChapterHtml } from '../formats/segments.ts';
 import { parseLocator } from './locator.ts';
 import {
   findCachedNovelManifest,
+  cachedStagedSection,
   cachedTocEntries,
   prefetchFollowingChapters,
   readBookWindow,
@@ -279,9 +281,7 @@ export class ReaderScreen {
   private followingDrag = false;
   private progressTimer: ReturnType<typeof setTimeout> | null = null;
   private progressWrite: Promise<void> = Promise.resolve();
-  private pageTurnQueue: Promise<void> = Promise.resolve();
-  private pageTurnEpoch = 0;
-  private pageTurnSeq = 0;
+  private readonly pageTurns = new PageTurnQueue();
   private turningPage = false;
   private turningDirection: 'next' | 'previous' | null = null;
   private sectionLoading = false;
@@ -1298,15 +1298,6 @@ export class ReaderScreen {
    * the reference as-is, so an unknown value is a no-op rather than a failed
    * chapter.
    */
-  private async cachedStagedSection(book: Book, ref: string): Promise<Uint8Array | null> {
-    const offline = offlineRenditionRef(book.format, ref);
-    if (offline !== ref) {
-      const saved = await this.publicationCache.resource(book.id, offline);
-      if (saved) return saved;
-    }
-    return this.publicationCache.resource(book.id, ref);
-  }
-
   private async readStagedSection(
     book: Book,
     item: { href: string; kind: string; mediaType: string; format?: string; resourceRef?: string },
@@ -1315,7 +1306,7 @@ export class ReaderScreen {
     // Keyed by the rendition, not just the section: a client that read the plain
     // text before this change and the markup after it must not serve the cached
     // plain text for a chapter it is now rendering as a document.
-    const cached = await this.cachedStagedSection(book, ref);
+    const cached = await cachedStagedSection(this.publicationCache, book, ref);
     if (
       cached &&
       (book.format === 'epub' || book.format === 'mobi') &&
@@ -1624,7 +1615,7 @@ export class ReaderScreen {
         for (const item of window.items) {
           signal.throwIfAborted();
           const ref = renditionRef(item);
-          const bytes = await this.cachedStagedSection(book, ref);
+          const bytes = await cachedStagedSection(this.publicationCache, book, ref);
           if (!bytes) throw new Error(t('reader.screen.searchChapterUncached'));
           const html = new TextDecoder().decode(bytes);
           yield {
@@ -1718,7 +1709,7 @@ export class ReaderScreen {
       current: () => !this.disposed && token === this.loadingToken && epoch === this.viewEpoch && view === this.view,
       busy: () => this.manualDownloadRunning || this.prefetchActive,
       online: async () => (await this.options.platform.connectivity()) === 'online',
-      cached: (ref) => this.cachedStagedSection(book, ref),
+      cached: (ref) => cachedStagedSection(this.publicationCache, book, ref),
       readWindow: (group, signal) => this.readWindow(book.id, group, signal),
     });
   }
@@ -2797,8 +2788,9 @@ export class ReaderScreen {
     this.stopPrefetch();
     this.warmer.stop();
     this.prefetchChapter = null;
-    this.pageTurnEpoch++;
-    this.pageTurnQueue = Promise.resolve();
+    this.pageTurns.cancel();
+    this.turningPage = false;
+    this.turningDirection = null;
     this.view?.cancelPendingOpen();
   }
 
@@ -2814,27 +2806,11 @@ export class ReaderScreen {
       if (dragged) view?.cancelDrag();
       return Promise.resolve();
     }
-    const epoch = this.pageTurnEpoch;
-    const turnSeq = ++this.pageTurnSeq;
-    // A chapter fetch is asynchronous. Preserve tap order instead of letting
-    // the next tap act on the old chapter while the first one is still loading.
-    const turn = async () => {
-      if (
-        epoch !== this.pageTurnEpoch ||
-        this.disposed ||
-        view !== this.view ||
-        this.chrome.refreshing ||
-        this.navigating
-      )
-        return;
+    return this.pageTurns.enqueue(async (current, last) => {
+      const active = () => current() && !this.disposed && view === this.view;
+      if (!active() || this.chrome.refreshing || this.navigating) return;
       if (dragged) {
-        if (
-          !(await view.endDrag(direction, velocityX)) ||
-          epoch !== this.pageTurnEpoch ||
-          this.disposed ||
-          view !== this.view
-        )
-          return;
+        if (!(await view.endDrag(direction, velocityX)) || !active()) return;
       } else view.preparePageAnimation();
       const before = this.pendingPosition ?? view.position();
       let moved: boolean;
@@ -2843,20 +2819,22 @@ export class ReaderScreen {
       try {
         moved = direction === 'next' ? await view.next() : await view.previous();
       } catch (error) {
-        if (epoch === this.pageTurnEpoch && !this.disposed && view === this.view) {
+        if (active()) {
           view.animatePage('none');
           this.handleLoadError(error);
         }
         return;
       } finally {
-        this.turningPage = false;
-        this.turningDirection = null;
+        if (current()) {
+          this.turningPage = false;
+          this.turningDirection = null;
+        }
       }
-      if (epoch !== this.pageTurnEpoch || this.disposed || view !== this.view) return;
+      if (!active()) return;
       if (!moved) {
         view.animatePage('none');
         this.flashStatus(direction === 'next' ? t('reader.screen.lastPage') : t('reader.screen.firstPage'));
-        if (turnSeq === this.pageTurnSeq && this.pendingPosition) await this.flushProgress().catch(() => undefined);
+        if (last() && this.pendingPosition) await this.flushProgress().catch(() => undefined);
         return;
       }
       if (dragged) view.cancelDrag();
@@ -2868,11 +2846,8 @@ export class ReaderScreen {
         (after.sectionId !== before.sectionId ||
           (this.book?.format === 'chapters' && after.chapterPages > 0 && after.pageInChapter === after.chapterPages));
       // Flush on trailing turn or chapter boundary so rapid bursts stay fast without losing chapter progress.
-      if (turnSeq === this.pageTurnSeq || chapterBoundary) await this.flushProgress().catch(() => undefined);
-    };
-    const pending = this.pageTurnQueue.then(turn, turn);
-    this.pageTurnQueue = pending;
-    return pending;
+      if (last() || chapterBoundary) await this.flushProgress().catch(() => undefined);
+    });
   }
 
   private bodyGesturesBlocked(): boolean {

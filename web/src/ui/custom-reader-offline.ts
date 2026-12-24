@@ -12,6 +12,15 @@ import type { ChromeTocEntry } from './reader-chrome.tsx';
 import type { ReadingOverrides } from './reading-overrides.ts';
 import { offlineRenditionRef, renditionRef } from './rendition.ts';
 
+export async function cachedStagedSection(cache: PublicationCache, book: Book, ref: string): Promise<Uint8Array | null> {
+  const offline = offlineRenditionRef(book.format, ref);
+  if (offline !== ref) {
+    const saved = await cache.resource(book.id, offline);
+    if (saved) return saved;
+  }
+  return cache.resource(book.id, ref);
+}
+
 export async function readBookWindow(
   params: {
     api: ReaderApi;

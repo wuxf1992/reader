@@ -1,4 +1,5 @@
-import { rubberBand, settleDuration } from './custom-page-motion.ts';
+import { PageDrag } from './custom-page-drag.ts';
+import { TextPagination } from './custom-text-pagination.ts';
 import { clampBrightness, type ThemeMode } from '../render/theme.ts';
 import { shouldPrefetch } from '../render/prefetch.ts';
 import type { BookDoc, Section, StagedBook } from '../formats/types.ts';
@@ -12,7 +13,7 @@ import { collectSpokenChunks, type SpokenChunk } from '../render/tts-text.ts';
 import { adoptWindow } from '../formats/windowed.ts';
 import { BOOK_RESOURCE_MARKER, chapterRefFromLink } from '../formats/book-resource.ts';
 import { anchorRange, readingText, selectedAnchor, textNodes, type TextAnchor } from './text-anchor.ts';
-import { paginateLines, nearestTextPage, type TextPage } from './line-pages.ts';
+import { nearestTextPage, type TextPage } from './line-pages.ts';
 import { ChineseChapterText, type ChineseVariant } from '../render/chinese.ts';
 import { findGlossaryRanges, type GlossaryTermRef } from './glossary-marks.ts';
 import { isNoteReference, noteAt } from './footnote.ts';
@@ -293,23 +294,7 @@ export class ReaderView {
   private animationTimer: ReturnType<typeof setTimeout> | null = null;
   private pageAnimation: Animation | null = null;
   private fadingPage: HTMLElement | null = null;
-  private drag: {
-    overlay: HTMLDivElement;
-    current: HTMLDivElement;
-    preview: HTMLDivElement | null;
-    spare: HTMLDivElement | null;
-    frame: number | null;
-    pendingX: number;
-    width: number;
-    height: number;
-    total: number;
-    stride: number;
-    usesColumns: boolean;
-    page: number;
-    neighbour: number;
-    x: number;
-    settling: false | 'cancel' | 'turn';
-  } | null = null;
+  private readonly pageDrag: PageDrag;
   private animationRun = 0;
   private pageTurnDistance: number | null = null;
   private spokenChunks: SpokenChunk[] = [];
@@ -340,14 +325,12 @@ export class ReaderView {
   private noteAnchors: Array<{ id?: string; anchor: TextAnchor; color: string }> = [];
   private glossaryTerms: GlossaryTermRef[] = [];
   private searchAnchor: TextAnchor | null = null;
-  private textPageCache: TextPage[] | null = null;
-  private textPagesMeasured = false;
+  private readonly pagination: TextPagination;
   /** Keep the same character through successive reflows; only a deliberate turn replaces it. */
   private textPageAnchor: Range | null = null;
-  private textLineGeometry: Array<{ top: number; bottom: number; node: Text }> = [];
   private readonly fontsChanged = () => {
     this.animatePage('none');
-    this.invalidateTextPages();
+    this.pagination.invalidate();
     this.restoreOffset();
     this.repaintMarks();
     this.emitPosition();
@@ -369,6 +352,8 @@ export class ReaderView {
     this.container = options.container;
     this.settings = { ...DEFAULT_SETTINGS, direction: options.doc.direction };
     this.host = createBookHost();
+    this.pagination = new TextPagination(this.host);
+    this.pageDrag = new PageDrag(this.container, this.host, (target) => this.screenOffset(target), () => this.textPages());
     this.host.setAttribute('data-layout', options.doc.layout);
     if (options.doc.pdf) this.host.setAttribute('data-pdf', 'true');
     this.host.className = 'book-host';
@@ -633,7 +618,7 @@ export class ReaderView {
     if (next) this.settings = { ...this.settings, ...next };
     this.settings.brightness = clampBrightness(this.settings.brightness);
     if (previous.mode !== this.settings.mode) this.textPageAnchor = null;
-    this.invalidateTextPages();
+    this.pagination.invalidate();
     // Remembered page counts were laid out under the old typography. Paint-only
     // settings (colours, the turn animation, which side turns forward) move nothing.
     if (!changed || changed.some((key) => !PAINT_ONLY_SETTINGS.has(key))) this.pageCache.clear();
@@ -689,46 +674,7 @@ export class ReaderView {
     this.animatePage('none');
     if (this.settings.pageAnimation !== 'fade' || !this.usesTextPages()) return;
     if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    this.fadingPage = this.snapshotPage('reader-page-fade');
-  }
-
-  private hostFrameBox(): { left: string; top: string; width: string; height: string } {
-    const parent = this.container.getBoundingClientRect(),
-      page = this.host.getBoundingClientRect();
-    const scaleX = this.container.offsetWidth > 0 ? parent.width / this.container.offsetWidth : 1;
-    const scaleY = this.container.offsetHeight > 0 ? parent.height / this.container.offsetHeight : 1;
-    return {
-      left: `${(page.left - parent.left) / scaleX - this.container.clientLeft + this.container.scrollLeft}px`,
-      top: `${(page.top - parent.top) / scaleY - this.container.clientTop + this.container.scrollTop}px`,
-      width: `${page.width / scaleX}px`,
-      height: `${page.height / scaleY}px`,
-    };
-  }
-
-  private snapshotPage(
-    className: string,
-    box: { left: string; top: string; width: string; height: string } = this.hostFrameBox(),
-    mount: HTMLElement | null = this.container,
-  ): HTMLDivElement {
-    const frame = document.createElement('div');
-    for (const attribute of this.host.attributes) {
-      if (!['class', 'style', 'data-animating', 'id'].includes(attribute.name))
-        frame.setAttribute(attribute.name, attribute.value);
-    }
-    frame.className = className;
-    frame.setAttribute('aria-hidden', 'true');
-    frame.setAttribute('inert', '');
-    frame.style.cssText = this.host.style.cssText;
-    Object.assign(frame.style, box);
-    const shadow = frame.attachShadow({ mode: 'open' });
-    shadow.append(...[...this.host.shadow.childNodes].map((node) => node.cloneNode(true)));
-    if (mount) {
-      mount.append(frame);
-      frame.scrollTop = this.host.scrollTop;
-      const flow = shadow.querySelector<HTMLElement>('.book-flow');
-      if (flow) flow.scrollLeft = this.host.flow.scrollLeft;
-    }
-    return frame;
+    this.fadingPage = this.pageDrag.snapshotPage('reader-page-fade');
   }
 
   /** Restart each turn, including repeated turns in the same direction. */
@@ -851,9 +797,9 @@ export class ReaderView {
 
   /** Preview pages without changing the live scroller or publishing tentative progress. */
   beginDrag(): boolean {
-    if (this.drag?.settling === 'cancel') this.cancelDrag();
+    if (this.pageDrag.cancelling) this.cancelDrag();
     if (
-      this.drag ||
+      this.pageDrag.active ||
       this.doc.layout !== 'reflowable' ||
       this.settings.mode !== 'paged' ||
       this.settings.direction === 'rtl' ||
@@ -862,153 +808,23 @@ export class ReaderView {
       return false;
     if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return false;
     this.animatePage('none');
-    // Batch all layout reads before mutating the DOM to avoid layout thrashing.
-    const width = this.host.clientWidth;
-    if (width <= 0) return false;
-    const height = this.host.clientHeight;
     const usesColumns = this.usesColumns();
     const total = usesColumns ? this.columnCount() : this.screenCount();
     const stride = usesColumns ? this.columnStride(total) : 0;
-    const scrollTop = this.host.scrollTop;
-    const scrollLeft = this.host.flow.scrollLeft;
     const page = usesColumns ? this.columnIndex(total, stride) : this.scrollPage();
-    const box = this.hostFrameBox();
-    const overlay = document.createElement('div');
-    overlay.className = 'reader-page-drag';
-    overlay.setAttribute('aria-hidden', 'true');
-    overlay.setAttribute('inert', '');
-    Object.assign(overlay.style, box);
-    const current = this.snapshotPage(
-      'reader-page-snapshot',
-      { left: '0', top: '0', width: box.width, height: box.height },
-      null,
-    );
-    current.style.willChange = 'transform';
-    overlay.append(current);
-    this.container.append(overlay);
-    current.scrollTop = scrollTop;
-    current.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = scrollLeft;
-    this.drag = {
-      overlay,
-      current,
-      preview: null,
-      spare: null,
-      frame: null,
-      pendingX: 0,
-      width,
-      height,
-      total,
-      stride,
-      usesColumns,
-      page,
-      neighbour: 0,
-      x: 0,
-      settling: false,
-    };
-    return true;
+    return this.pageDrag.begin(usesColumns, total, stride, page);
   }
 
   dragTo(deltaX: number, tracking = false): void {
-    const drag = this.drag;
-    if (!drag || drag.settling) return;
-    // Render pickup and release synchronously. Between them only the latest
-    // touch sample can be displayed by the next refresh.
-    if (tracking && drag.neighbour && typeof requestAnimationFrame === 'function') {
-      drag.pendingX = deltaX;
-      if (drag.frame === null) {
-        drag.frame = requestAnimationFrame(() => {
-          drag.frame = null;
-          if (this.drag === drag) this.dragTo(drag.pendingX);
-        });
-      }
-      return;
-    }
-    if (drag.frame !== null) {
-      cancelAnimationFrame(drag.frame);
-      drag.frame = null;
-    }
-    const neighbour = deltaX < 0 ? 1 : deltaX > 0 ? -1 : drag.neighbour;
-    if (neighbour !== 0 && neighbour !== drag.neighbour) {
-      if (drag.preview) {
-        drag.spare = drag.preview;
-        drag.preview.remove();
-      }
-      drag.preview = null;
-      drag.neighbour = neighbour;
-      const target = drag.page + neighbour;
-      // shortcut: previews stay within a chapter; extend them when adjacent chapters are preloaded.
-      if (target >= 0 && target < drag.total) {
-        // A reversal reuses the same chapter shadow tree at a new offset.
-        const preview =
-          drag.spare ??
-          this.snapshotPage(
-            'reader-page-snapshot',
-            { left: '0', top: '0', width: drag.overlay.style.width, height: drag.overlay.style.height },
-            null,
-          );
-        drag.spare = null;
-        preview.style.clipPath = this.host.style.clipPath;
-        preview.style.willChange = 'transform';
-        drag.overlay.prepend(preview);
-        if (drag.usesColumns)
-          preview.shadowRoot!.querySelector<HTMLElement>('.book-flow')!.scrollLeft = target * drag.stride;
-        else {
-          preview.scrollTop = this.screenOffset(target);
-          const slice = this.textPages()?.[target];
-          if (slice) preview.style.clipPath = `inset(0 0 ${Math.max(0, drag.height - slice.visibleHeight)}px 0)`;
-        }
-        drag.preview = preview;
-      }
-    }
-    const x = drag.preview ? Math.max(-drag.width, Math.min(drag.width, deltaX)) : rubberBand(deltaX, drag.width);
-    drag.x = x;
-    drag.current.style.transform = `translate3d(${x}px, 0, 0)`;
-    if (drag.preview) drag.preview.style.transform = `translate3d(${x + drag.neighbour * drag.width}px, 0, 0)`;
+    this.pageDrag.dragTo(deltaX, tracking);
   }
 
-  async endDrag(direction: 'next' | 'previous' | null, velocityX = 0): Promise<boolean> {
-    const drag = this.drag;
-    if (!drag || drag.settling) return false;
-    drag.settling = direction ? 'turn' : 'cancel';
-    const targetNeighbour = direction === 'next' ? 1 : direction === 'previous' ? -1 : 0;
-    const x =
-      direction && drag.preview && drag.neighbour === targetNeighbour
-        ? direction === 'next'
-          ? -drag.width
-          : drag.width
-        : 0;
-    const remaining = Math.abs(x - drag.x);
-    const duration =
-      direction && x !== 0
-        ? settleDuration(remaining, drag.width, velocityX)
-        : Math.round(135 + Math.min(1, remaining / drag.width) * 85);
-    const frames = [drag.current, ...(drag.preview ? [drag.preview] : [])];
-    await Promise.all(
-      frames.map(async (frame, index) => {
-        const transform = `translate3d(${x + (index ? drag.neighbour * drag.width : 0)}px, 0, 0)`;
-        if (typeof frame.animate === 'function') {
-          const from = frame.style.transform || `translate3d(${index ? drag.neighbour * drag.width : 0}px, 0, 0)`;
-          const animation = frame.animate([{ transform: from }, { transform }], {
-            duration,
-            easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-            fill: 'forwards',
-          });
-          await animation.finished.catch(() => undefined);
-        } else frame.style.transform = transform;
-      }),
-    );
-    if (this.drag !== drag) return false;
-    if (!direction) this.cancelDrag();
-    return direction !== null;
+  endDrag(direction: 'next' | 'previous' | null, velocityX = 0): Promise<boolean> {
+    return this.pageDrag.endDrag(direction, velocityX);
   }
 
   cancelDrag(): void {
-    const drag = this.drag;
-    this.drag = null;
-    if (!drag) return;
-    if (drag.frame !== null) cancelAnimationFrame(drag.frame);
-    for (const animation of drag.overlay.getAnimations?.({ subtree: true }) ?? []) animation.cancel();
-    drag.overlay.remove();
+    this.pageDrag.cancelDrag();
   }
 
   private usesColumns(): boolean {
@@ -1019,36 +835,8 @@ export class ReaderView {
     return this.doc.layout === 'reflowable' && this.settings.mode === 'paged' && this.isPlainText();
   }
 
-  private invalidateTextPages(): void {
-    this.textPageCache = null;
-    this.textPagesMeasured = false;
-    this.textLineGeometry = [];
-    this.host.flow.style.removeProperty('padding-bottom');
-    this.host.style.removeProperty('clip-path');
-  }
-
-  /** Measure once per layout, never redistribute pages across the scroll range. */
   private textPages(): TextPage[] | null {
-    if (!this.usesTextPages()) return null;
-    if (this.textPagesMeasured) return this.textPageCache;
-    this.textPagesMeasured = true;
-    const height = this.host.clientHeight;
-    const pages = paginateLines(this.lineBoxes(), height);
-    if (!pages.length) {
-      this.textPagesMeasured = false;
-      return null;
-    } // No geometry yet (or a layout-free test DOM).
-    this.textPageCache = pages;
-    const flow = this.host.flow;
-    const naturalBottom =
-      flow.getBoundingClientRect().bottom - this.host.getBoundingClientRect().top + this.host.scrollTop;
-    const extra = Math.max(0, pages.at(-1)!.offset + height + 1 - naturalBottom);
-    if (extra > 0) {
-      const padding = Number.parseFloat(getComputedStyle(flow).paddingBottom) || 0;
-      // The last short page must be reachable without the browser clamping backwards.
-      flow.style.paddingBottom = `${padding + extra}px`;
-    }
-    return pages;
+    return this.usesTextPages() ? this.pagination.pages() : null;
   }
 
   private showScreen(page: number, remember = true): void {
@@ -1057,58 +845,13 @@ export class ReaderView {
     this.scroller.scrollTop = this.screenOffset(page);
     if (slice) this.host.style.clipPath = `inset(0 0 ${Math.max(0, this.host.clientHeight - slice.visibleHeight)}px 0)`;
     else this.host.style.removeProperty('clip-path');
-    if (remember || !this.textPageAnchor) this.rememberTextPage(slice);
+    if (remember || !this.textPageAnchor) this.textPageAnchor = this.pagination.anchor(slice);
     this.syncPageMask();
-  }
-
-  /** Find the first character of the first row, even inside a wrapped paragraph. */
-  private rememberTextPage(page: TextPage | undefined): void {
-    this.textPageAnchor = null;
-    if (!page || page.offset === 0) return;
-    const line = this.textLineGeometry.find((l) => l.top >= page.offset - 0.5);
-    if (!line) return;
-    this.textPageAnchor = this.rangeAtLine(line);
-  }
-
-  private rangeAtLine(line: { node: Text; top: number }): Range | null {
-    const range = document.createRange();
-    const hostTop = this.host.getBoundingClientRect().top;
-    let low = 0,
-      high = line.node.length;
-    while (low < high) {
-      const mid = Math.floor((low + high) / 2);
-      range.setStart(line.node, mid);
-      range.setEnd(line.node, mid + 1);
-      const rect = [...range.getClientRects()].find((r) => r.width > 0 && r.height > 0);
-      const bottom = rect ? rect.bottom - hostTop + this.host.scrollTop : -Infinity;
-      if (bottom > line.top + 0.5) high = mid;
-      else low = mid + 1;
-    }
-    if (low >= line.node.length) return null;
-    range.setStart(line.node, low);
-    range.setEnd(line.node, low + 1);
-    return range;
   }
 
   private leadingTextRange(): Range | null {
     if (this.doc.layout !== 'reflowable' || this.usesColumns()) return null;
-    const box = this.host.getBoundingClientRect();
-    if (box.width <= 0 || box.height <= 0) return null;
-    for (const node of textNodes(this.host.flow)) {
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      const rect = [...range.getClientRects()].find(
-        (r) =>
-          r.width > 0 &&
-          r.height > 0 &&
-          r.bottom > box.top + 1 &&
-          r.top < box.bottom &&
-          r.right > box.left &&
-          r.left < box.right,
-      );
-      if (rect) return this.rangeAtLine({ node, top: rect.top - box.top + this.host.scrollTop });
-    }
-    return null;
+    return this.pagination.leadingTextRange();
   }
 
   private textPageAt(offset: number): number {
@@ -1424,7 +1167,7 @@ export class ReaderView {
       block.append(translation);
     }
     this.pageCache.clear();
-    this.invalidateTextPages();
+    this.pagination.invalidate();
     this.syncPageTrim();
     const after = anchor && this.chunkRect(anchor);
     if (before && after && this.usesTextPages()) {
@@ -2056,7 +1799,7 @@ export class ReaderView {
 
   private async renderReflowable(section: Section): Promise<void> {
     this.options.pageHost?.hide();
-    this.invalidateTextPages();
+    this.pagination.invalidate();
     // The client typesets what the server sent.
     //
     // Whether the server's rendition arrived with paragraphs or as one slab, this
@@ -2100,7 +1843,7 @@ export class ReaderView {
     // measured before they arrive — so the trim is re-synced on the same callback.
     this.syncPageTrim();
     this.waitForImages().then(() => {
-      this.invalidateTextPages();
+      this.pagination.invalidate();
       this.syncPageTrim();
       this.restoreOffset();
       this.refreshSpokenChunks();
@@ -2194,7 +1937,7 @@ export class ReaderView {
     if (this.doc.layout === 'fixed') return;
     this.measureWithin();
     if (this.settings.mode === 'scroll') this.textPageAnchor = this.leadingTextRange();
-    this.invalidateTextPages();
+    this.pagination.invalidate();
     this.restoreOffset();
     this.repaintMarks();
   }
@@ -2303,7 +2046,7 @@ export class ReaderView {
     this.resizeObserver = new ResizeObserver(() => {
       if (geometry === this.layoutGeometry()) return;
       this.animatePage('none');
-      this.invalidateTextPages();
+      this.pagination.invalidate();
       // A rotation changes the viewport, and the page's line grid with it: the trim is
       // recomputed before the offset is restored for the same reason as everywhere else.
       this.restoreOffset();
@@ -2714,29 +2457,13 @@ export class ReaderView {
    * set on is the text that was rendered.
    */
   private lineBoxes(): Array<{ top: number; bottom: number }> {
+    if (this.usesTextPages()) return this.pagination.lineBoxes();
     const flow = this.host.flow;
     const hostTop = this.host.getBoundingClientRect().top;
     const scrollTop = this.host.scrollTop;
     const lines: Array<{ top: number; bottom: number }> = [];
     const root = flow.firstElementChild;
     if (!root) return lines;
-    if (this.usesTextPages()) {
-      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-      let node: Node | null;
-      while ((node = walker.nextNode())) {
-        if (!node.textContent?.trim()) continue;
-        const range = document.createRange();
-        range.selectNodeContents(node);
-        for (const rect of typeof range.getClientRects === 'function' ? range.getClientRects() : []) {
-          if (rect.width > 0 && rect.height > 0) {
-            const line = { top: rect.top - hostTop + scrollTop, bottom: rect.bottom - hostTop + scrollTop };
-            lines.push(line);
-            this.textLineGeometry.push({ ...line, node: node as Text });
-          }
-        }
-      }
-      return lines;
-    }
     for (const block of root.querySelectorAll('p, h1, h2, h3, h4, h5, h6, li, blockquote, div')) {
       const range = document.createRange();
       range.selectNodeContents(block);
@@ -2829,7 +2556,7 @@ export class ReaderView {
 
   private snapStrayScroll(): void {
     // A drag being followed is between two pages on purpose.
-    if (this.drag) return;
+    if (this.pageDrag.active) return;
     if (!this.usesColumns() || this.doc.layout === 'fixed') return;
     const scroller = this.scroller;
     const stride = this.columnStride(this.columnCount());
