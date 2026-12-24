@@ -66,13 +66,16 @@ export class ChapterPrefetch {
   private run: AbortController | null = null;
   private chapter: number | null = null;
 
+  private running = false;
+
   get active() {
-    return this.run !== null;
+    return this.running;
   }
 
   stop() {
     this.run?.abort();
     this.run = null;
+    this.running = false;
     this.chapter = null;
   }
 
@@ -89,8 +92,10 @@ export class ChapterPrefetch {
       return;
     }
     const run = (this.run = new AbortController());
+    this.running = true;
     void prefetchFollowingChapters(params, run.signal).finally(() => {
-      if (this.run === run) this.run = null;
+      // Keep the signal until stop() so leaving the chapter cancels every subscriber.
+      if (this.run === run) this.running = false;
     });
   }
 }
