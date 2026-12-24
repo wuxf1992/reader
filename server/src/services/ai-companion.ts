@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { digestKeys, sha256 } from './custom-ai-digest.ts';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppContext } from '../http/context.ts';
 import type { AssetPayload, ContentItem, Manifest } from '../indexer/formats/index.ts';
@@ -308,7 +308,7 @@ export class AiCompanionService {
 
     const uptoSeq = this.resolveUptoSeq(userId, bookId, manifest, options.sectionIndex);
     const windowSize = Math.min(MAX_WINDOW, Math.max(1, Math.trunc(options.window ?? DEFAULT_WINDOW)));
-    const digestPrefix = this.digestPrefix(bookId, manifest.revision, locale);
+    const keys = digestKeys(this.ctx.db, bookId, manifest.revision, locale);
 
     let newlyExtracted = 0;
     let scannedToStart = false;
@@ -332,7 +332,7 @@ export class AiCompanionService {
           seq,
           item.href,
           c.model,
-          digestPrefix + '*',
+          keys.pattern,
           DIGEST_TEXT_VERSION,
         );
         if (existing) return false;
@@ -341,7 +341,7 @@ export class AiCompanionService {
       if (text === null) unreadable.add(seq);
       if (!text || text.trim().length < 20) return false;
       const limited = text.slice(0, Math.min(c.maxInputChars, DIGEST_CHAPTER_CHAR_LIMIT));
-      const contentHash = digestPrefix + sha256(limited);
+      const contentHash = keys.forText(limited);
       const cached = this.ctx.db.get<{ digest_text: string }>(
         'SELECT digest_text FROM ai_chapter_digests WHERE book_id = ? AND section_seq = ? AND content_hash = ? AND model = ?',
         bookId,
@@ -410,7 +410,7 @@ export class AiCompanionService {
     }
 
     // Physical spoiler-free SQL boundary: NEVER select section_seq > uptoSeq.
-    const digests = this.readCachedDigests(bookId, c.model, uptoSeq, digestPrefix, manifest.items);
+    const digests = this.readCachedDigests(bookId, c.model, uptoSeq, keys, manifest.items);
     const graph = mergeCompanionGraph(digests);
     const digested = new Set(digests.map((d) => d.sectionSeq));
     const uncachedChapters = scannedToStart
@@ -499,7 +499,7 @@ export class AiCompanionService {
           bookId,
           c.model,
           uptoSeq,
-          this.digestPrefix(bookId, manifest.revision, locale),
+          digestKeys(this.ctx.db, bookId, manifest.revision, locale),
           manifest.items,
         )
       : [];
@@ -541,7 +541,7 @@ export class AiCompanionService {
           bookId,
           model,
           uptoSeq,
-          this.digestPrefix(bookId, manifest.revision, options.locale ?? DEFAULT_LOCALE),
+          digestKeys(this.ctx.db, bookId, manifest.revision, options.locale ?? DEFAULT_LOCALE),
           manifest.items,
         )
       : [];
@@ -593,7 +593,7 @@ export class AiCompanionService {
       bookId,
       model,
       this.resolveUptoSeq(userId, bookId, manifest, uptoSeq),
-      this.digestPrefix(bookId, manifest.revision, locale),
+      digestKeys(this.ctx.db, bookId, manifest.revision, locale),
       manifest.items,
     );
     if (!digests.length) return '';
@@ -649,20 +649,11 @@ export class AiCompanionService {
     return lines.join('\n').slice(0, 800);
   }
 
-  private digestPrefix(bookId: string, revision: string | undefined, locale: RequestLocale): string {
-    const edition =
-      revision ??
-      this.ctx.db.get<{ content_hash: string }>('SELECT content_hash FROM books WHERE id = ?', bookId)?.content_hash;
-    // Legacy digests used personal corrections. Reuse only original-text digests for this edition.
-    // Localize the prefix itself so exact lookups and GLOB scans share the same edition and language.
-    return localizedHash(`raw:${sha256(edition ?? '')}:`, locale);
-  }
-
   private readCachedDigests(
     bookId: string,
     model: string,
     uptoSeq: number,
-    digestPrefix: string,
+    keys: ReturnType<typeof digestKeys>,
     items: readonly ContentItem[],
   ): ChapterDigestRecord[] {
     const rows = this.ctx.db.all<DigestRow>(
@@ -673,7 +664,7 @@ export class AiCompanionService {
       bookId,
       model,
       uptoSeq,
-      digestPrefix + '*',
+      keys.pattern,
       DIGEST_TEXT_VERSION,
     );
     // Keep only the newest record per section_seq.
@@ -1044,10 +1035,6 @@ export function recapPromptEnglish(
   const threads = openThreads.length ? `\nOpen threads so far:\n- ${openThreads.slice(0, 6).join('\n- ')}` : '';
   const prompt = `The reader is now at chapter ${uptoSeq + 1} of "${bookTitle}". Using only the summaries of the chapters already read below, write one coherent "previously on" recap (main plot progress, where the key characters stand now, foreshadowing worth watching). Keep character and place names exactly as they appear in the summaries.\n\n${body}${threads}`;
   return { system, prompt };
-}
-
-function sha256(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
 function safeJsonArray<T>(raw: string): T[] {
