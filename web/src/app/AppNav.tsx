@@ -33,7 +33,7 @@ export function navMode(pathname: string): NavMode {
 
 interface Destination {
   to: string;
-  label: Extract<MessageKey, `nav.title.${string}`>;
+  label: Extract<MessageKey, `nav.title.${string}` | 'custom.tvTitle'>;
   icon: IconName;
   current(path: string): boolean;
 }
@@ -51,7 +51,7 @@ const destinations: Destination[] = [
     current: (path) => /^\/(shelf|library|sources)(\/|$)/.test(path),
   },
   { to: '/media/video', label: 'nav.title.media', icon: 'video', current: (path) => path.startsWith('/media') },
-  { to: '/tv', label: 'nav.title.tv', icon: 'video', current: (path) => path === '/tv' },
+  { to: '/tv', label: 'custom.tvTitle', icon: 'video', current: (path) => path === '/tv' },
   { to: '/me', label: 'nav.title.me', icon: 'account', current: (path) => path === '/me' || path.startsWith('/me/') },
 ];
 
