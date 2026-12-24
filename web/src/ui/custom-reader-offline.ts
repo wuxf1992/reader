@@ -47,19 +47,57 @@ export async function readBookWindow(
   }
 }
 
-export async function prefetchFollowingChapters(params: {
+interface ChapterRequest {
   book: Book;
   content: BookContent;
   chapterPosition: number;
   count: number;
-  signal: AbortSignal;
+  autoCache: boolean;
+  manualDownloadRunning: boolean;
   api: ReaderApi;
   platform: Platform;
   publicationCache: PublicationCache;
   onMessage: (value: string) => void;
-  onChapterCached: (href: string) => Promise<void>;
-}): Promise<void> {
-  const { book, content, chapterPosition, count, signal, api, platform, publicationCache } = params;
+  onChapterCached: (href: string) => void;
+}
+
+/** Deduplicate the current chapter until a move or explicit cancellation. */
+export class ChapterPrefetch {
+  private run: AbortController | null = null;
+  private chapter: number | null = null;
+
+  get active() {
+    return this.run !== null;
+  }
+
+  stop() {
+    this.run?.abort();
+    this.run = null;
+    this.chapter = null;
+  }
+
+  start(params: ChapterRequest) {
+    if (this.chapter === params.chapterPosition) return;
+    this.stop();
+    this.chapter = params.chapterPosition;
+    if (!params.autoCache || params.manualDownloadRunning) {
+      params.onMessage(
+        params.autoCache
+          ? t('custom.reader.preloadingPausedDuringAManual')
+          : t('custom.reader.automaticPreloadingIsOff'),
+      );
+      return;
+    }
+    const run = (this.run = new AbortController());
+    void prefetchFollowingChapters(params, run.signal).finally(() => {
+      if (this.run === run) this.run = null;
+    });
+  }
+}
+
+async function prefetchFollowingChapters(params: ChapterRequest, signal: AbortSignal): Promise<void> {
+  const { book, content, chapterPosition, api, platform, publicationCache } = params;
+  const count = Math.min(params.count, content.total - chapterPosition - 1);
   const message = (value: string) => {
     if (!signal.aborted) params.onMessage(value);
   };
@@ -99,7 +137,7 @@ export async function prefetchFollowingChapters(params: {
         const bytes = new Uint8Array(await blob.arrayBuffer());
         signal.throwIfAborted();
         await publicationCache.putResource(book.id, ref, bytes);
-        if (!signal.aborted) await params.onChapterCached(item.href);
+        if (!signal.aborted) params.onChapterCached(item.href);
       }
     }
     message(count ? t('custom.reader.nextPChaptersCached', { p0: count }) : t('custom.reader.youHaveReachedTheFinal'));

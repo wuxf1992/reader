@@ -80,7 +80,7 @@ import {
   findCachedNovelManifest,
   cachedStagedSection,
   cachedTocEntries,
-  prefetchFollowingChapters,
+  ChapterPrefetch,
   readBookWindow,
   revalidateCachedNovelBook,
 } from './custom-reader-offline.ts';
@@ -266,11 +266,9 @@ export class ReaderScreen {
   private navigating = false;
   private tocRun = 0;
   private tocCacheRun = 0;
-  private prefetchRun: AbortController | null = null;
+  private readonly prefetch = new ChapterPrefetch();
   private lastResumeGroup = '';
   private readonly recentTocWrites = new Set<string>();
-  private prefetchActive = false;
-  private prefetchChapter: number | null = null;
   private prefetchReady = false;
   private readonly warmer = new ChapterWarmer();
   private lastViewportHeight = 0;
@@ -387,9 +385,8 @@ export class ReaderScreen {
     const onHide = (): void => {
       void this.readingTime.flush();
       if (this.positionReady && !this.disposed) void this.flushProgress().catch(() => undefined);
-      this.stopPrefetch();
+      this.prefetch.stop();
       this.warmer.stop();
-      this.prefetchChapter = null;
     };
     const onShow = (persisted = false): void => {
       if (this.disposed || !this.positionReady) return;
@@ -453,8 +450,7 @@ export class ReaderScreen {
         const running = options.downloads.running(this.book.id);
         if (running === this.manualDownloadRunning) return;
         this.manualDownloadRunning = running;
-        this.stopPrefetch();
-        this.prefetchChapter = null;
+        this.prefetch.stop();
         if (running) {
           this.prefetchMessage = t('custom.reader.preloadingPausedDuringAManual');
           this.patch({});
@@ -464,8 +460,7 @@ export class ReaderScreen {
     this.bindSyncStatus();
     this.listeners.push(
       options.platform.onConnectivityChange((state) => {
-        this.stopPrefetch();
-        this.prefetchChapter = null;
+        this.prefetch.stop();
         if (state === 'online') this.startPrefetch();
         else {
           this.prefetchMessage = t('custom.reader.preloadingPausedOnThisNetwork');
@@ -658,7 +653,7 @@ export class ReaderScreen {
                   onCacheSetting={(patch) => void this.updateSetting(patch)}
                   onClearCache={async (id) => {
                     if (id === this.book?.id) {
-                      this.stopPrefetch();
+                      this.prefetch.stop();
                       this.prefetchReady = false;
                     }
                     await this.options.downloads.clearBook(id);
@@ -950,9 +945,8 @@ export class ReaderScreen {
     this.cacheRefresh?.abort();
     this.remoteProgress = null;
     this.positionReady = false;
-    this.stopPrefetch();
+    this.prefetch.stop();
     this.warmer.stop();
-    this.prefetchChapter = null;
     this.prefetchReady = false;
     this.prefetchMessage = '';
     this.pdfLoading?.abort();
@@ -1334,8 +1328,7 @@ export class ReaderScreen {
         .catch(() => undefined);
     }
     if (!cached) {
-      this.stopPrefetch();
-      this.prefetchChapter = null;
+      this.prefetch.stop();
     }
     let bytes: Uint8Array;
     if (cached) {
@@ -1378,7 +1371,7 @@ export class ReaderScreen {
     this.bilingualRun?.abort();
     this.cacheRefresh?.abort();
     this.remoteProgress = null;
-    this.stopPrefetch();
+    this.prefetch.stop();
     this.warmer.stop();
     this.prefetchReady = false;
     this.pdfLoading?.abort();
@@ -1707,17 +1700,11 @@ export class ReaderScreen {
       sectionCount: view.sectionCount,
       chapterCount: this.chapterCount,
       current: () => !this.disposed && token === this.loadingToken && epoch === this.viewEpoch && view === this.view,
-      busy: () => this.manualDownloadRunning || this.prefetchActive,
+      busy: () => this.manualDownloadRunning || this.prefetch.active,
       online: async () => (await this.options.platform.connectivity()) === 'online',
       cached: (ref) => cachedStagedSection(this.publicationCache, book, ref),
       readWindow: (group, signal) => this.readWindow(book.id, group, signal),
     });
-  }
-
-  private stopPrefetch(): void {
-    this.prefetchRun?.abort();
-    this.prefetchRun = null;
-    this.prefetchActive = false;
   }
 
   private startPrefetch(position = this.view?.position()): void {
@@ -1735,25 +1722,13 @@ export class ReaderScreen {
       !['chapters', 'txt'].includes(book.format)
     )
       return;
-    if (this.prefetchChapter === position.chapterPosition) return;
-    this.stopPrefetch();
-    this.prefetchChapter = position.chapterPosition;
-    if (!this.settings.autoCache || this.manualDownloadRunning) {
-      this.prefetchMessage = this.settings.autoCache
-        ? t('custom.reader.preloadingPausedDuringAManual')
-        : t('custom.reader.automaticPreloadingIsOff');
-      this.patch({});
-      return;
-    }
-    const run = (this.prefetchRun = new AbortController());
-    this.prefetchActive = true;
-    const count = Math.min(this.settings.autoCacheChapters, content.total - position.chapterPosition - 1);
-    void prefetchFollowingChapters({
+    this.prefetch.start({
       book,
       content,
       chapterPosition: position.chapterPosition,
-      count,
-      signal: run.signal,
+      count: this.settings.autoCacheChapters,
+      autoCache: this.settings.autoCache,
+      manualDownloadRunning: this.manualDownloadRunning,
       api: this.options.api,
       platform: this.options.platform,
       publicationCache: this.publicationCache,
@@ -1761,26 +1736,22 @@ export class ReaderScreen {
         this.prefetchMessage = value;
         this.patch({});
       },
-      onChapterCached: async (href) => {
-        if (this.chrome.tocOpen && this.prefetchRun === run) this.markTocCached(href);
-        if (this.prefetchRun === run) {
-          const view = this.view;
-          const doc = this.doc;
-          const current = view?.position();
-          if (!view || !doc || !current) return;
-          const local = current.chapterPosition - view.windowOffset;
-          const needsWarm = [local + 1, local - 1].some((index) => {
-            const section = index >= 0 && index < view.sectionCount ? doc.sections[index] : undefined;
-            return !!section && section.html === undefined && section.image === undefined;
-          });
-          if (needsWarm) {
-            this.warmer.stop();
-            this.warmAdjacentChapters(current);
-          }
+      onChapterCached: (href) => {
+        if (this.chrome.tocOpen) this.markTocCached(href);
+        const view = this.view;
+        const doc = this.doc;
+        const current = view?.position();
+        if (!view || !doc || !current) return;
+        const local = current.chapterPosition - view.windowOffset;
+        const needsWarm = [local + 1, local - 1].some((index) => {
+          const section = index >= 0 && index < view.sectionCount ? doc.sections[index] : undefined;
+          return !!section && section.html === undefined && section.image === undefined;
+        });
+        if (needsWarm) {
+          this.warmer.stop();
+          this.warmAdjacentChapters(current);
         }
       },
-    }).finally(() => {
-      if (this.prefetchRun === run) this.prefetchActive = false;
     });
   }
 
@@ -1918,7 +1889,7 @@ export class ReaderScreen {
         isOverridesUnchanged: (expected) => this.overrides === expected,
         currentSectionId: () => this.view?.position().sectionId,
         onFatalError: (error) => {
-          this.stopPrefetch();
+          this.prefetch.stop();
           this.cancelPageTurns();
           this.stopSpeech();
           this.positionReady = false;
@@ -2028,8 +1999,7 @@ export class ReaderScreen {
     if (this.chrome.switching || this.chrome.refreshing || this.chrome.refreshingChapter || this.navigating) return;
     this.cacheRefresh?.abort();
     this.remoteProgress = null;
-    this.stopPrefetch();
-    this.prefetchChapter = null;
+    this.prefetch.stop();
     const token = this.loadingToken;
     this.patch({ switching: true });
     try {
@@ -2116,8 +2086,7 @@ export class ReaderScreen {
       this.navigating
     )
       return;
-    this.stopPrefetch();
-    this.prefetchChapter = null;
+    this.prefetch.stop();
     this.cacheRefresh?.abort();
     const run = new AbortController();
     this.chapterRefresh = run;
@@ -2298,8 +2267,7 @@ export class ReaderScreen {
     const token = this.loadingToken;
     this.cacheRefresh?.abort();
     const previousHrefs = new Set(previousManifest.content?.items.map((item) => item.href));
-    this.stopPrefetch();
-    this.prefetchChapter = null;
+    this.prefetch.stop();
     this.patch({ refreshing: true });
     this.setStatus('loading', t('reader.screen.refreshingToc'));
     try {
@@ -2476,9 +2444,8 @@ export class ReaderScreen {
   private buildView(): void {
     const loadingToken = this.loadingToken;
     this.bilingualRun?.abort();
-    this.stopPrefetch();
+    this.prefetch.stop();
     this.warmer.stop();
-    this.prefetchChapter = null;
     this.sectionLoading = false;
     this.sectionLoadingStatus = false;
     this.turningDirection = null;
@@ -2785,9 +2752,8 @@ export class ReaderScreen {
    * detached node, which sounds exactly like the reader being ignored.
    */
   private cancelPageTurns(): void {
-    this.stopPrefetch();
+    this.prefetch.stop();
     this.warmer.stop();
-    this.prefetchChapter = null;
     this.pageTurns.cancel();
     this.turningPage = false;
     this.turningDirection = null;
@@ -3744,8 +3710,7 @@ export class ReaderScreen {
       this.paintNotes();
     }
     if ('autoCache' in patch || 'autoCacheChapters' in patch) {
-      this.stopPrefetch();
-      this.prefetchChapter = null;
+      this.prefetch.stop();
       this.startPrefetch();
     }
     // Fixed-layout fit and direction changes are structural, so the current page
