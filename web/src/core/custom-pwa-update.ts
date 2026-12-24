@@ -1,3 +1,4 @@
+import '../styles/pwa-custom.css';
 import { t } from '../shared/i18n/index.ts';
 
 export const activatedUpdates = new WeakSet<ServiceWorkerRegistration>();
