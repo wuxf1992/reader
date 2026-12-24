@@ -76,16 +76,47 @@ git merge-tree --write-tree custom "$reader_target"
 
 | 维护范围 | 模块、状态归属与退场条件 | 验收 |
 | --- | --- | --- |
-| 定制文案 | 使用上游语言存储、翻译函数和英文延迟加载。两个语言目录各增加 `customApp`、`customReader`、`customSources`、`customMedia`，共 612 对词条。相同语义和参数优先复用上游键。后续上游补齐对应功能时迁回通用词条并删除两套词典中的旧键。 | 执行 `i18n.test.ts` 的键、占位符、非空和源码扫描，不能为整个定制目录豁免。再用英文布局脚本检查手机和桌面。 |
+| 定制文案 | 使用上游语言存储、翻译函数和英文延迟加载。两个语言目录各增加 `customApp`、`customReader`、`customSources`、`customMedia`，共 613 对词条（含 TV 导航）。相同语义和参数优先复用上游键。后续上游补齐对应功能时迁回通用词条并删除两套词典中的旧键。 | 执行 `i18n.test.ts` 的键、占位符、非空和源码扫描，不能为整个定制目录豁免。再用英文布局脚本检查手机和桌面。 |
 | 设备播放 | `features/video/tv-output.ts` 解析插件的稳定输出名，`use-playback-message.ts` 复用上游可随语言变化的提示。播放器仍控制授权、字幕、进度和全屏。上游具有等价的独立播放入口、插件输出标识与投屏能力后再收敛。 | `custom-video-i18n`、`custom-source-locale` 覆盖切换语言时的协议兼容。用 `react-app.mjs` 核实播放授权、实际播放、两种宽度全屏和回到详情，继续检查直播、字幕与投屏。 |
 | 双语阅读 | 翻译分段沿用上游 `ui/bilingual.ts`。译文插入或删除时取消拖动，清空分页缓存。TXT 和在线章节按行重算，EPUB 按列恢复。视图负责定位，阅读会话负责账号、书籍和中止请求。上游兼容逐行分页后再删除对应适配。 | `reader-view.test.ts` 检查三类正文、朗读、移除和迟到译文。另验离线、快速反向翻页、进度与选区。 |
-| AI 摘要 | `AiCompanionService.digestPrefix` 在原文版本前缀上应用上游 `localizedHash`。中文保留原有 raw 键，英文单独区分。精确查找与范围查询必须共用同一前缀。只有上游同时校验版本、语言、章节归属及原文隔离后才退场。 | `ai-locale.test.ts`、`ai-companion.test.ts` 和全文索引测试，覆盖切换语言、命中旧缓存和个人纠错隔离。 |
+| AI 摘要 | `custom-ai-digest.ts` 中的 `digestKeys` 在原文版本前缀上应用上游 `localizedHash`。中文保留原有 raw 键，英文单独区分。精确查找与范围查询必须共用同一前缀。只有上游同时校验版本、语言、章节归属及原文隔离后才退场。 | `ai-locale.test.ts`、`ai-companion.test.ts` 和全文索引测试，覆盖切换语言、命中旧缓存和个人纠错隔离。 |
 
 合并验收补充如下。
 
 - 合并前后分别记录 `git merge-tree` 结果和自动合并文件的行为差异。本次只回退双语阅读提交的预演仍有 43 个冲突文件，文本冲突块从 138 减到 134。拆分时看功能边界，不能仅凭提交数量判断风险。
 - 继续使用共享 `shared/theme`，不恢复已删除的影音独立主题页。语言和外观都有“跟随系统”按钮，浏览器测试须限定查询区域。切换语言后检查现有面板、通知、来源导航标题和主题名称是否更新。
 - 用生产配置验收时，在导航前限制测试地址并显式选择本机测试服务。上游新引入的登录脚本应先检查默认服务地址。执行 `node --check` 检查变更的 mjs，生产构建完成后再启动依赖 dist 的验收。真实迁移测试需同步 TV 运行时资源。
+
+### 定制模块与上游接入点（2026-12-24）
+
+后续合并先检查下表中的调用点。上游若有等价实现，先跑对应回归，再删除重复的本地实现。不要整体覆盖主线页面，也不要为减少文件数而复制上游控件。表中文件名相对于 `web/src`，服务端另注。
+
+| 主线调用点 | 定制代码与保留理由 | 合并时的验证 |
+| --- | --- | --- |
+| `ui/reader-chrome.tsx` | 主界面将现有控件传给 `custom-reader-settings.tsx`，设置只导入主界面的类型。换源列表、主备源和质量信息归 `custom-source-switch.tsx`，章节筛选归 `custom-alternative-sheet.tsx`。 | 上游改控件参数时核对 `SettingsControls`。运行 `reader-chrome`，用中英文检查设置返回按钮和换源按钮的点击范围。 |
+| `ui/reader-view.ts` | `custom-page-drag.ts` 管理页面快照、拖动帧和动画取消。`custom-text-pagination.ts` 管理 TXT、在线正文的行测量、末页补白与字符定位。视图保留 EPUB 分栏、模式选择和跨布局的锚点。 | 正文变动、翻译开关、字体和窗口尺寸改变时先停止旧动画并让测量缓存失效。跑 `reader-view`、`reader-page-reflow` 和 `reader-touch.mjs`。 |
+| `ui/reader-screen.tsx` | `custom-page-turn.ts` 串行处理翻页，取消后新书无需等待旧请求。页面负责章节边界、进度落盘和销毁。`custom-reader-offline.ts` 统一正文、预热和检索的缓存读取顺序，MOBI 优先使用离线资源。 | 跑 `custom-page-turn`、`chapter-reader`、`reader-preload-pwa`。验证快速翻页、跨章、取消和切书后迟到的响应。 |
+| `features/sources/pages` | `SourceSubscriptionList` 处理检查间隔、启停与刷新，页签徽标仍使用页面查询。`SourceResultGroupSheet` 复用当前书架操作。`ExtensionSelection` 展示链接和批量操作，跨页选择、确认、请求和搜索会话仍由页面持有。 | 跑 `sources-flow`、`source-search-bridge` 和 `source-search`，核对切源、续搜、跨页选择、加入及移出书架。 |
+| TV 页面与直播抽屉 | `features/video/live-page-cache.ts` 限制各自的内存缓存为 12 组，复用淘汰规则，缓存数据保持隔离。抽屉不将收藏列表写成普通频道组。 | 跑 `tv-page`、`live-player-view`，核对写入第 13 组、切换来源、收藏与直播播放。 |
+| 样式与词典 | `styles/shelf-custom.css` 放书架网格、筛选与卡片样式。`reader-custom.css` 放状态、通知、封面定位与换源按钮样式。TV 导航使用 `custom.tvTitle`，随两套 `customApp.ts` 加载。 | 保持主样式在前。验证手机和桌面、独立播放器、语言切换，避免用翻译后的标签作为样式选择器。 |
+| 服务端 `server/src/services/ai-companion.ts` | `custom-ai-digest.ts` 的 `digestKeys` 使用相同的版本及语言前缀生成精确键和查询模式。伴读服务仍校验章节 href、提取版本和可见进度范围。 | 跑 `ai-locale`、`ai-companion`、`book-search`。上游合并不得用个人纠错写入共享摘要。 |
+
+#### 本轮差异与合并预演
+
+使用 `git diff --shortstat --diff-filter=MD 6933d78 <版本> -- web/src server/src` 只统计改动或删除的上游生产源码。新增模块、第三方运行库和测试不计入。重构不改变数据库结构或依赖。
+
+| 相对上游 6933d78 | 重构前 6b28731 | 重构后 83b4e70 |
+| --- | ---: | ---: |
+| 已有主线源码文件 | 117 | 112 |
+| 已有主线源码新增 / 删除行 | 5898 / 3757 | 5323 / 3906 |
+| 阅读器 screen、view、chrome 合计增删行 | 3146 | 2879 |
+| 书源目录已有文件合计增删行 | 1508 | 1488 |
+
+恢复为上游原样的文件为 `app/app.css`、`features/home/styles/home.css`、`styles/notifications.css` 和两种语言的 `nav.ts`。主线增删行总数下降约 4.4%。分离组件会增加上游原文件的删除行，后续遇到上游修改旧位置，须把相关修复带到独立模块。
+
+最近六次实际合并以各自两个父提交运行 `git merge-tree --write-tree --name-only`，由旧到新为 5、0、5、8、10、43 个冲突文件。最近一次有 138 个文本冲突块。重构建立在合并后的双语版本之上，无法原样应用到旧投屏版。为比较相同变动的重叠范围，另用 `git merge-tree --write-tree --name-only --merge-base=6933d78 <版本> b2b7330` 模拟逆向变更，按结果树中冲突文件的起始标记计数。重构前后从 59 个文件、145 块降到 57 个文件、139 块。此项只衡量上次变更反向应用的重叠，不能用于预测下一次正向合并。
+
+本地验收使用 Node 22.23.1。前后端类型检查和生产构建通过，服务端伴读、语言和检索 12 项、Web Node 23 项通过。Web 全量 Vitest 运行 1924 项，1923 项首轮通过。图片点击用例首轮失败，单独连续三轮均为 8/8，未修改手势阈值或断言。导航词条调整后复跑语言和媒体导航 42 项通过。最终构建通过触控翻页、中英文界面（中文 68 张截图、英文 73 个页面）、直播抽屉及缓存续读浏览器验收。未跑服务端全量或实体设备投屏。本记录仅对应本地重构。
 
 ## 必须保留或验证的定制
 
