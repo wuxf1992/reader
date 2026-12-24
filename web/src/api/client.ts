@@ -1,3 +1,4 @@
+import { cachedCover } from './custom-cover-cache.ts';
 import { abortedError, abortFailure, combineAbortSignals, isAbortError } from '../core/abort.ts';
 import type { ChapterQuality, CredentialStatus, McpCredential, McpScope, OpdsCredential } from './sources.ts';
 import type { ReadingOverrides } from './types.ts';
@@ -1015,50 +1016,18 @@ export class ReaderApi {
       if (options.signal?.aborted) throw new ApiError('aborted', 'request aborted');
     };
     const key = 'reader.cover.v1:' + encodeURIComponent(JSON.stringify([this.baseUrl, this.session.user.id, coverUrl]));
-    let etag: string | null = null;
-    let cached: Uint8Array | null = null;
-    try {
-      etag = await this.platform.kv.get(key);
-      if (etag) cached = await this.platform.blobs.get(key + ':' + etag);
-    } catch {
-      /* A cache failure must not prevent downloading a cover. */
-    }
-    assertCurrent();
-    // Display the account's saved image while its validator is checked in the background.
-    if (cached?.byteLength) {
-      onCached?.(cached);
-      const offline = (await this.platform.connectivity()) === 'offline';
-      assertCurrent();
-      if (offline) return cached;
-    }
-    try {
-      const response = await this.request(coverUrl, 'GET', undefined, {
+    return cachedCover(
+      this.platform,
+      key,
+      assertCurrent,
+      (etag) => this.request(coverUrl, 'GET', undefined, {
         ...options,
         binary: true,
         cache: 'no-cache',
-        ...(cached && etag ? { headers: { 'if-none-match': etag } } : {}),
-      });
-      assertCurrent();
-      if (response.status === 304 && cached) return cached;
-      const bytes = response.bytes ?? new Uint8Array();
-      const nextEtag = response.headers.etag;
-      if (nextEtag && bytes.byteLength) {
-        try {
-          // Publish the validator only after its matching image is durable.
-          await this.platform.blobs.put(key + ':' + nextEtag, bytes);
-          await this.platform.kv.set(key, nextEtag);
-          if (etag && etag !== nextEtag) await this.platform.blobs.remove(key + ':' + etag);
-        } catch {
-          /* Storage quota/private browsing may disable persistence. */
-        }
-      }
-      assertCurrent();
-      return bytes;
-    } catch (error) {
-      assertCurrent();
-      if (cached && error instanceof ApiError && (error.isConnectivity || error.kind === 'server')) return cached;
-      throw error;
-    }
+        ...(etag ? { headers: { 'if-none-match': etag } } : {}),
+      }),
+      onCached,
+    );
   }
 
   // ---- sync ----

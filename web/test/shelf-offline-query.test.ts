@@ -183,7 +183,9 @@ it.each(['server', 'account'])('does not use a stale local placeholder after cha
     options = shelfQuery(value);
   if (scope === 'server') (value.api as any).baseUrl = 'https://other.test';
   else value.api.currentSession = () => ({ user: { id: 'other' } }) as any;
-  expect((options.placeholderData as Function)(undefined, undefined)).toBeUndefined();
+  const placeholder = options.placeholderData as Function;
+  expect(placeholder(undefined, undefined)).toBeUndefined();
+  expect(placeholder({ items: books, total: 2, page: 1, pageSize: 60 }, { queryKey: options.queryKey })).toBeUndefined();
 });
 
 it('returns fresh books without waiting for the local disk write', async () => {

@@ -10,7 +10,7 @@ import { BookGridSkeleton } from '../../../ui/book-grid-skeleton.tsx';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { LIBRARY_PATH } from '../../../shared/library-link.ts';
 import { useScrollMemory } from '../../../shared/ui/use-scroll-memory.ts';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { Book, ContinueReadingItem, ReadingState } from '../../../api/types.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useSettingsStore } from '../../../shared/stores/settings.store.ts';
@@ -20,7 +20,7 @@ import { SHELF_SORTS, ShelfSettingsSheet } from '../../../ui/shelf-settings.tsx'
 import { IconButton, Callout, Icon } from '../../../ui/toolkit.tsx';
 import { DialogView, type Dialog } from '../../../ui/dialog.tsx';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
-import { animateShelfPositions, captureShelfPositions, resetShelfMotion, type ShelfSnapshot } from '../shelf-motion.ts';
+import { useShelfMotion } from '../use-shelf-motion.ts';
 import { useSwipeTabs } from '../../../shared/ui/use-swipe-tabs.ts';
 import { notify } from '../../../ui/notifications.ts';
 import { Pager } from '../../../ui/pager.tsx';
@@ -143,9 +143,6 @@ export function ShelfPage() {
   const [removeTarget, setRemoveTarget] = useState<Book | ContinueReadingItem | null>(null);
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [actionError, setActionError] = useState('');
-  const gridRef = useRef<HTMLDivElement>(null);
-  const motionAnimations = useRef(new Map<string, Animation>());
-  const pendingMotion = useRef<{ key: string; before: ShelfSnapshot } | null>(null);
   const [coverBook, setCoverBook] = useState<Book | null>(null);
   const [editBook, setEditBook] = useState<string | null>(null);
   // 在读 / 想读 / 已读 and one 分组 (a series or a tag), all in the URL like the page and sort.
@@ -160,60 +157,10 @@ export function ShelfPage() {
   const filtered = !!(status || series || tag);
   const groups = useShelfGroups(groupsOpen);
   const query = useShelf(page, sort, queryText, filters);
-  const identity = (view: {
-    page: number;
-    sort: string;
-    search: string;
-    status?: ReadingState | undefined;
-    series?: string | undefined;
-    tag?: string | undefined;
-  }) =>
-    JSON.stringify([
-      runtime.api.baseUrl,
-      runtime.api.currentSession()?.user.id,
-      view.page,
-      view.sort,
-      view.search.trim(),
-      view.status ?? '',
-      view.series ?? '',
-      view.tag ?? '',
-    ]);
-  const currentIdentity = identity({ page, sort, search: queryText, status, series, tag });
-  useLayoutEffect(() => {
-    const grid = gridRef.current;
-    const pending = pendingMotion.current;
-    if (!grid) {
-      if (
-        pending &&
-        (pending.key !== currentIdentity ||
-          (query.error && !query.isFetching) ||
-          (query.data && !query.isPlaceholderData))
-      )
-        pendingMotion.current = null;
-      return;
-    }
-    if (pending && pending.key !== currentIdentity) {
-      pendingMotion.current = null;
-      resetShelfMotion(grid, motionAnimations.current);
-    } else if (pending && query.error && !query.isFetching) {
-      pendingMotion.current = null;
-      resetShelfMotion(grid, motionAnimations.current);
-    } else if (pending && pending.key === currentIdentity && query.data && !query.isPlaceholderData) {
-      pendingMotion.current = null;
-      animateShelfPositions(
-        grid,
-        pending.before,
-        motionAnimations.current,
-        matchMedia('(prefers-reduced-motion: reduce)').matches,
-      );
-    }
-  }, [currentIdentity, query.data, query.error, query.isPlaceholderData]);
-  useEffect(
-    () => () => {
-      for (const animation of motionAnimations.current.values()) animation.cancel();
-      motionAnimations.current.clear();
-    },
-    [],
+  const { gridRef, prepareMotion } = useShelfMotion(
+    runtime,
+    { page, sort, search: queryText, status, series, tag },
+    query,
   );
   useEffect(
     () =>
@@ -257,33 +204,17 @@ export function ShelfPage() {
       nextTag = next.tag === undefined ? tag : (next.tag ?? undefined);
     const nextPage = next.page ?? 1,
       nextSort = next.sort ?? sort;
-    const targetIdentity = identity({
-      page: nextPage,
-      sort: nextSort,
-      search: q,
-      status: nextStatus,
-      series: nextSeries,
-      tag: nextSeries ? undefined : nextTag,
-    });
-    if (targetIdentity !== currentIdentity) {
-      const grid = gridRef.current;
-      if (animate) {
-        const scroller = grid?.closest<HTMLElement>('.shelf') ?? document.querySelector<HTMLElement>('.shelf-screen');
-        const before = grid
-          ? captureShelfPositions(grid, motionAnimations.current)
-          : {
-              positions: new Map<string, { left: number; top: number; opacity: number }>(),
-              scrollLeft: scroller?.scrollLeft ?? 0,
-              scrollTop: scroller?.scrollTop ?? 0,
-            };
-        pendingMotion.current = { key: targetIdentity, before };
-      } else {
-        pendingMotion.current = null;
-        if (grid) {
-          resetShelfMotion(grid, motionAnimations.current);
-        }
-      }
-    }
+    prepareMotion(
+      {
+        page: nextPage,
+        sort: nextSort,
+        search: q,
+        status: nextStatus,
+        series: nextSeries,
+        tag: nextSeries ? undefined : nextTag,
+      },
+      animate,
+    );
     skipRestore();
     setParams(
       {
