@@ -1,3 +1,4 @@
+import { rememberLivePage } from '../../video/live-page-cache.ts';
 import { findTvOutput } from '../../video/tv-output.ts';
 import { usePlaybackMessage, liveText } from '../../video/use-playback-message.ts';
 import type { LiveText } from '../../media/services/localized-text.ts';
@@ -93,12 +94,6 @@ function ruleTypeLabel(rule: RuleStatusItem): string {
 }
 
 const MAX_LIVE_CACHE_ENTRIES = 6;
-
-export function rememberLivePage(cache: Map<string, CachedPage>, key: string, entry: CachedPage) {
-  cache.delete(key);
-  cache.set(key, entry);
-  if (cache.size > 12) cache.delete(cache.keys().next().value!);
-}
 
 function readJson<T>(key: string): T | undefined {
   try {

@@ -1,3 +1,4 @@
+import { rememberLivePage } from './live-page-cache.ts';
 import type { LiveText } from '../media/services/localized-text.ts';
 import { usePlaybackMessage, liveText } from './use-playback-message.ts';
 import { t, useI18n } from '../../shared/i18n/index.ts';
@@ -412,8 +413,8 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
       const grp = String(state.values?.group ?? '');
       const favOnly = state.values?.favoritesOnly === true;
       const q = String(state.values?.query ?? '');
-      if (src && !q && nextItems.length > 0) {
-        groupCacheRef.current.set(`${src}|${favOnly ? 'fav' : grp}`, {
+      if (src && !q && !favOnly && nextItems.length > 0) {
+        rememberLivePage(groupCacheRef.current, `${src}|${grp}`, {
           page: state.page,
           items: nextItems,
           at: Date.now(),
@@ -519,7 +520,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
           try {
             const state = await client.prefetch({ id: 'live', values: target.values }, abort.signal);
             if (!state || abort.signal.aborted || !alive.current) return;
-            groupCacheRef.current.set(target.key, {
+            rememberLivePage(groupCacheRef.current, target.key, {
               page: state.page,
               items: workspaceItems(state.page),
               at: Date.now(),

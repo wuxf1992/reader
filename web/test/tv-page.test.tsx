@@ -6,7 +6,8 @@ import { MemoryRouter } from 'react-router-dom';
 import { render } from '../src/shared/ui/render-root.ts';
 import { RuntimeContext } from '../src/app/providers/runtime-context.tsx';
 import { useAuthStore } from '../src/shared/stores/auth.store.ts';
-import { TvPage, rememberLivePage } from '../src/features/tv/pages/TvPage.tsx';
+import { rememberLivePage } from '../src/features/video/live-page-cache.ts';
+import { TvPage } from '../src/features/tv/pages/TvPage.tsx';
 vi.mock('../src/features/sources/components/SourcePlaybackPlayer.tsx', () => ({
   SourcePlaybackPlayer: ({ playback }: { playback: { title: string } }) => <div data-player>{playback.title}</div>,
 }));
