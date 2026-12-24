@@ -1,8 +1,8 @@
-import { formatApiError, useI18n } from '../../../shared/i18n/index.ts';
+import { t, formatApiError, useI18n } from '../../../shared/i18n/index.ts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, useParams, useSearchParams } from 'react-router-dom';
-import type { ExtensionField, ExtensionForm, ExtensionPage } from '../../../api/sources.ts';
+import type { ExtensionContent, ExtensionField, ExtensionForm, ExtensionPage } from '../../../api/sources.ts';
 import { ApiError } from '../../../api/errors.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useAuthStore } from '../../../shared/stores/auth.store.ts';
@@ -12,8 +12,161 @@ import { FloatingNotice } from '../../../ui/floating-notice.tsx';
 import { Button } from '../../../ui/toolkit.tsx';
 import { SourcesHeader } from '../components/SourcesHeader.tsx';
 import { FormView, initialValues, type FormValues } from '../components/ExtensionFormView.tsx';
-import { ExtensionContentView } from '../components/ExtensionContentView.tsx';
+import { DescriptionText, ExtensionSelection } from '../components/ExtensionSelection.tsx';
 import { SourcePlaybackPlayer } from '../components/SourcePlaybackPlayer.tsx';
+
+function ContentView({
+  content,
+  scope,
+  values,
+  busy,
+  selected,
+  onChange,
+  onSubmit,
+  onSelectAction,
+  onEdit,
+  onToggleSelected,
+  onSelectAll,
+  onClearSelected,
+}: {
+  content: ExtensionContent;
+  scope: string;
+  values: Record<string, FormValues>;
+  busy: boolean;
+  selected: Set<string>;
+  onChange(form: ExtensionForm, scope: string, key: string, value: unknown): void;
+  onSubmit(form: ExtensionForm, values: FormValues, formKey: string): void;
+  onSelectAction(field: ExtensionField, value: string, form: ExtensionForm, formKey: string): void;
+  onEdit(form: ExtensionForm, formKey: string, title: string): void;
+  onToggleSelected(key: string): void;
+  onSelectAll(keys: string[]): void;
+  onClearSelected(): void;
+}) {
+  useI18n();
+  const editor = (
+    <>
+      <ExtensionSelection
+        content={content}
+        busy={busy}
+        selected={selected}
+        onSelectAll={onSelectAll}
+        onClearSelected={onClearSelected}
+      />
+      {content.forms
+        .filter((form) => !form.selectionOnly || selected.size > 0)
+        .map((form) => {
+          const key = `${scope}:form:${form.id}`;
+          return (
+            <section className="sources-card" key={key}>
+              <FormView
+                form={form}
+                formKey={key}
+                values={values[key] ?? initialValues(form)}
+                busy={busy}
+                selected={selected}
+                onChange={(field, value) => onChange(form, key, field, value)}
+                onSubmit={onSubmit}
+                onSelectAction={onSelectAction}
+              />
+            </section>
+          );
+        })}
+    </>
+  );
+  const output = (
+    <>
+      {content.sections?.map((section, sectionIndex) => (
+        <section className="extension-section" key={`${scope}:section:${sectionIndex}`}>
+          <h2>{section.title}</h2>
+          {!section.items.length && section.emptyText && <p className="extension-empty">{section.emptyText}</p>}
+          {section.items.map((item, itemIndex) => {
+            const key = `${scope}:item:${sectionIndex}:${item.key ? `id:${item.key}` : itemIndex}`;
+            const formKey = (form: ExtensionForm) => `${key}:form:${form.id}`;
+            // A collapsible item's forms are its row actions: a ⋯ menu, never an in-place expansion.
+            // A form with fields opens in a Sheet; a bare button form submits (confirming first if asked).
+            const menu = item.collapsible
+              ? (item.forms ?? []).map((form) =>
+                  form.fields.length
+                    ? {
+                        label: form.title || form.submit,
+                        disabled: busy,
+                        onSelect: () => onEdit(form, formKey(form), item.title),
+                      }
+                    : {
+                        label: form.submit,
+                        danger: !!form.confirm,
+                        disabled: busy,
+                        onSelect: () => onSubmit(form, values[formKey(form)] ?? initialValues(form), formKey(form)),
+                      },
+                )
+              : [];
+            return (
+              <article className="sources-card extension-item" key={key}>
+                <div className="extension-item-heading">
+                  <div>
+                    {item.selectable && item.key && (
+                      <input
+                        type="checkbox"
+                        aria-label={t('sources.extension.select', { title: item.title })}
+                        checked={selected.has(item.key)}
+                        onChange={() => onToggleSelected(item.key!)}
+                      />
+                    )}
+                    <h3>{item.title}</h3>
+                    {item.description && <DescriptionText text={item.description} />}
+                  </div>
+                  {item.collapsible && (
+                    <ActionMenu
+                      label={t('sources.manage')}
+                      title={t('sources.manageTitle', { name: item.title })}
+                      items={menu}
+                    />
+                  )}
+                </div>
+                {!item.collapsible && !!item.forms?.length && (
+                  <div className="extension-actions">
+                    {item.forms.map((form) => (
+                      <FormView
+                        key={formKey(form)}
+                        form={form}
+                        formKey={formKey(form)}
+                        values={values[formKey(form)] ?? initialValues(form)}
+                        busy={busy}
+                        selected={selected}
+                        onChange={(field, value) => onChange(form, formKey(form), field, value)}
+                        onSubmit={onSubmit}
+                        onSelectAction={onSelectAction}
+                      />
+                    ))}
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </section>
+      ))}
+      {content.outputs?.map((output) => (
+        <details className="sources-card extension-output" open key={`${scope}:output:${output.title}`}>
+          <summary>{output.title}</summary>
+          <pre tabIndex={0} aria-label={output.title} data-format={output.format}>
+            {output.text}
+          </pre>
+        </details>
+      ))}
+    </>
+  );
+  return content.layout === 'workbench' ? (
+    <div className="extension-workbench">
+      <div className="extension-workbench-editor">{editor}</div>
+      <div className="extension-workbench-output">{output}</div>
+    </div>
+  ) : (
+    <>
+      {editor}
+      {output}
+    </>
+  );
+}
 
 export function SourceExtensionPage({ embedded }: { embedded?: { sourceId: string; pageId: string } } = {}) {
   useI18n();
@@ -278,7 +431,7 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
         {page.playback && (
           <SourcePlaybackPlayer key={page.playback.path} playback={page.playback} baseUrl={api.baseUrl} />
         )}
-        <ExtensionContentView
+        <ContentView
           content={page}
           scope="page"
           values={values}
@@ -302,7 +455,7 @@ function SourceExtensionScreen({ embedded }: { embedded?: { sourceId: string; pa
           >
             {selectedTab.purpose === 'tool' && <h2>{selectedTab.title}</h2>}
             {selectedTab.description && <p className="extension-description">{selectedTab.description}</p>}
-            <ExtensionContentView
+            <ContentView
               content={selectedTab}
               scope={`tab:${selectedTab.id}`}
               values={values}

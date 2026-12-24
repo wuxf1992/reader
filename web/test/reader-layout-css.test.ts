@@ -221,3 +221,9 @@ describe('touch on the page', () => {
     expect(declaration(rule('.book-host[data-layout="fixed"]'), 'touch-action')).toBe('pinch-zoom');
   });
 });
+
+it('keeps custom reader control layout independent of translated labels', () => {
+  const custom = readFileSync(join(process.cwd(), 'src/styles/reader-custom.css'), 'utf8');
+  expect(custom).toMatch(/\.source-switch > \.segmented button\s*\{[^}]*min-height: 44px/);
+  expect(custom).toMatch(/\.reader-settings-back\s*\{[^}]*order: -1/);
+});
