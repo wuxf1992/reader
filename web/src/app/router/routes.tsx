@@ -7,7 +7,6 @@ import { ShelfPage } from '../../features/shelf/pages/ShelfPage.tsx';
 import { HomePage } from '../../features/home/pages/HomePage.tsx';
 import { SearchPage } from '../../features/search/pages/SearchPage.tsx';
 import {
-  ReaderPage,
   TvPage,
   MediaCatalogPage,
   MediaSearchPage,
@@ -20,6 +19,9 @@ import {
   AccountPage,
   OpdsPage,
   McpPage,
+} from './custom-lazy-pages.tsx';
+import {
+  ReaderPage,
   MediaLibrariesPage,
   MediaLibraryCreatePage,
   MediaLibraryEditPage,

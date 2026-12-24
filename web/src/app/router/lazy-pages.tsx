@@ -19,14 +19,6 @@ function Fallback() {
   return <FloatingNotice message={t('common.state.loadingPage')} busy />;
 }
 const fallback = <Fallback />;
-const Tv = deferred(() => import('../../features/tv/pages/TvPage.tsx'), 'TvPage');
-export function TvPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Tv />
-    </Suspense>
-  );
-}
 
 const reader = () => import('../../features/reader/pages/ReaderPage.tsx');
 const libraries = () => import('../../features/media/pages/MediaLibrariesPage.tsx');
@@ -253,108 +245,6 @@ export function SourceCatalogPage() {
   return (
     <Suspense fallback={fallback}>
       <SourceCatalog />
-    </Suspense>
-  );
-}
-
-const Catalog = deferred(() => import('../../features/media/pages/MediaCatalogPage.tsx'), 'MediaCatalogPage');
-export function MediaCatalogPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Catalog />
-    </Suspense>
-  );
-}
-
-const Search = deferred(() => import('../../features/media/pages/MediaSearchPage.tsx'), 'MediaSearchPage');
-export function MediaSearchPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Search />
-    </Suspense>
-  );
-}
-
-const Favorites = deferred(() => import('../../features/media/pages/MediaFavoritesPage.tsx'), 'MediaFavoritesPage');
-export function MediaFavoritesPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Favorites />
-    </Suspense>
-  );
-}
-
-const History = deferred(() => import('../../features/media/pages/MediaHistoryPage.tsx'), 'MediaHistoryPage');
-export function MediaHistoryPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <History />
-    </Suspense>
-  );
-}
-
-const Queue = deferred(() => import('../../features/media/pages/MediaQueuePage.tsx'), 'MediaQueuePage');
-export function MediaQueuePage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Queue />
-    </Suspense>
-  );
-}
-
-const Mine = deferred(() => import('../../features/account/pages/MinePage.tsx'), 'MinePage');
-export function MinePage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Mine />
-    </Suspense>
-  );
-}
-
-const Settings = deferred(() => import('../../features/account/pages/SettingsPage.tsx'), 'SettingsPage');
-export function SettingsPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Settings />
-    </Suspense>
-  );
-}
-
-const LegacySettings = deferred(
-  () => import('../../features/account/pages/SettingsPage.tsx'),
-  'LegacySettingsRedirect',
-);
-export function LegacySettingsRedirect() {
-  return (
-    <Suspense fallback={fallback}>
-      <LegacySettings />
-    </Suspense>
-  );
-}
-
-const Account = deferred(() => import('../../features/account/pages/AccountPages.tsx'), 'AccountPage');
-export function AccountPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Account />
-    </Suspense>
-  );
-}
-
-const Opds = deferred(() => import('../../features/account/pages/AccountPages.tsx'), 'OpdsPage');
-export function OpdsPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Opds />
-    </Suspense>
-  );
-}
-
-const Mcp = deferred(() => import('../../features/account/pages/AccountPages.tsx'), 'McpPage');
-export function McpPage() {
-  return (
-    <Suspense fallback={fallback}>
-      <Mcp />
     </Suspense>
   );
 }

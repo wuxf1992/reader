@@ -1,3 +1,4 @@
+import '../styles/extension-selection.css';
 import { useI18n } from '../../../shared/i18n/index.ts';
 import type { ExtensionContent } from '../../../api/sources.ts';
 import { Button } from '../../../ui/toolkit.tsx';

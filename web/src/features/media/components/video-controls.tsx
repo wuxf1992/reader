@@ -1,4 +1,3 @@
-import { t } from '../../../shared/i18n/index.ts';
 import { Icon } from '../../../ui/icon.tsx';
 import { VideoEpisodeRail } from './video-episode-rail.tsx';
 import { SleepTimerOptions } from './sleep-timer.tsx';
@@ -9,7 +8,7 @@ import type { Detail, MediaApi } from '../api/media-api.ts';
 import { MediaLoading } from './loading.tsx';
 import { MediaScreenError } from './screen-error.tsx';
 import { PlaybackProblem } from './playback-problem.tsx';
-import { SourceCastControls } from '../../sources/components/SourceCastControls.tsx';
+import { VideoCastSection } from './VideoCastSection.tsx';
 import { useI18n } from '../../../shared/i18n/index.ts';
 import { errorLiveText, resolveLiveText, type LiveText } from '../services/localized-text.ts';
 
@@ -194,41 +193,6 @@ function Volume({ player }: { player: MediaPlayer }) {
   const host = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => (host.current ? player.mountVolumeControl(host.current) : undefined), [player]);
   return <div ref={host} />;
-}
-
-function VideoCastSection({ player, title }: { player: MediaPlayer; title: string }) {
-  useSyncExternalStore(
-    (notify) => {
-      player.addEventListener('change', notify);
-      player.subtitleControls?.addEventListener('change', notify);
-      return () => {
-        player.removeEventListener('change', notify);
-        player.subtitleControls?.removeEventListener('change', notify);
-      };
-    },
-    () =>
-      `${player.castStreamUrl ?? ''}|${player.castSubtitle?.url ?? ''}|${Boolean(player.video?.disableRemotePlayback)}`,
-  );
-  const mediaRef = useRef<HTMLVideoElement | null>(player.video ?? null);
-  mediaRef.current = player.video ?? null;
-  const streamUrl = player.castStreamUrl;
-  if (!player.isWebVideo || !streamUrl || !player.video) return null;
-  const subtitle = player.castSubtitle;
-  return (
-    <div className="media-video-cast">
-      <p className="media-video-more-label">{t('customMedia.cast')}</p>
-      <SourceCastControls
-        media={mediaRef}
-        url={streamUrl}
-        kind={player.castStreamKind ?? 'file'}
-        title={title}
-        subtitleUrl={subtitle?.url}
-        subtitleLabel={subtitle?.label}
-        subtitleLanguage={subtitle?.language}
-        remoteDisabled={Boolean(player.video.disableRemotePlayback)}
-      />
-    </div>
-  );
 }
 
 function ToolSheet({
