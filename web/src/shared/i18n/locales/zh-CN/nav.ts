@@ -1,7 +1,6 @@
 /** Navigation, page titles and landmark labels. */
 export const nav = {
   'nav.title.home': '首页',
-  'nav.title.tv': 'TV',
   'nav.title.shelf': '书架',
   'nav.title.search': '搜索',
   'nav.title.files': '文件管理',

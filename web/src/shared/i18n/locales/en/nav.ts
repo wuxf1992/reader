@@ -2,7 +2,6 @@ import type { DomainMessages } from '../../types.ts';
 
 export const nav = {
   'nav.title.home': 'Home',
-  'nav.title.tv': 'TV',
   'nav.title.shelf': 'Shelf',
   'nav.title.search': 'Search',
   'nav.title.files': 'Files',

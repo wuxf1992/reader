@@ -798,3 +798,15 @@ body,
   font-weight: 400;
   white-space: nowrap;
 }
+
+.reader-route-host {
+  min-height: 0;
+}
+
+.home-resume-cover {
+  position: relative;
+}
+
+.notyf .global-notice {
+  overscroll-behavior: contain;
+}

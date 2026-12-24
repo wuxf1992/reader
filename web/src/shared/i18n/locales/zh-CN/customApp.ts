@@ -1,4 +1,5 @@
 export const customApp = {
+  'nav.title.tv': 'TV',
   'custom.tvSummary': '点播、直播',
   'custom.calendarFailed': '阅读日历暂时无法读取。',
   'custom.paperName': '{name}纸色',

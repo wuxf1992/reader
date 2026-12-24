@@ -1,4 +1,5 @@
 export const customApp = {
+  'nav.title.tv': 'TV',
   'custom.tvSummary': 'On demand and live',
   'custom.calendarFailed': 'The reading calendar is currently unavailable.',
   'custom.paperName': '{name} paper',
