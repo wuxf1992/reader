@@ -1,0 +1,122 @@
+.shelf-screen .book-grid {
+  --shelf-cover-min: 7rem;
+  gap: 0.9rem 0.55rem;
+}
+.shelf-screen .book-grid[data-density="compact"] {
+  --shelf-cover-min: 6.75rem;
+  gap: 0.75rem 0.45rem;
+}
+.shelf-screen .book-grid[data-density="comfortable"] {
+  --shelf-cover-min: 8.5rem;
+  gap: 1.1rem 0.7rem;
+}
+
+@media (min-width: 40rem) {
+  .shelf-screen .book-grid[data-density="compact"] {
+    --shelf-cover-min: 8.125rem;
+  }
+  .shelf-screen .book-grid:not([data-density="compact"]):not([data-density="comfortable"]) {
+    --shelf-cover-min: 9.375rem;
+  }
+  .shelf-screen .book-grid[data-density="comfortable"] {
+    --shelf-cover-min: 11.25rem;
+  }
+}
+
+.shelf-screen .shelf-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0.15rem 0 0.55rem;
+}
+.shelf-screen .shelf-state-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.shelf-screen .shelf-state-filter .chip,
+.shelf-screen .shelf-group,
+.shelf-screen .shelf-group-active {
+  min-height: 44px;
+  padding: 0.35rem 0.6rem;
+  font-size: var(--text-meta);
+}
+.shelf-screen .shelf-group-active {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1rem;
+  min-width: 0;
+  max-width: 12rem;
+}
+.shelf-screen .shelf-group-active > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-screen .shelf-toolbar {
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.shelf-screen .shelf-count {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.shelf-screen .book-card .title {
+  min-height: 2.6em;
+}
+.shelf-screen .book-card .author {
+  font-size: var(--text-meta);
+}
+.shelf-screen .book-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  min-height: 44px;
+}
+.shelf-screen .book-state {
+  min-width: 0;
+  padding: 0.15rem 0.4rem;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--reader-accent) 10%, var(--reader-paper));
+  color: var(--reader-accent);
+  font-size: var(--text-meta);
+  line-height: 1.4;
+}
+.shelf-screen .book-card .book-more {
+  position: static;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--reader-muted);
+  opacity: 1;
+  backdrop-filter: none;
+  box-shadow: none;
+  transition: background-color var(--motion-duration) var(--motion-ease);
+}
+/* The shelf button is already 44px; its old touch overlay covers the whole card. */
+.shelf-screen .book-card .book-more::before {
+  content: none;
+}
+.shelf-screen .book-card .book-more:focus-visible {
+  background: color-mix(in srgb, var(--reader-accent) 8%, transparent);
+}
+@media (hover: hover) and (pointer: fine) {
+  .shelf-screen .book-card .book-more:hover {
+    background: color-mix(in srgb, var(--reader-accent) 8%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .shelf-screen .book-open:active .cover {
+    transform: none;
+  }
+}

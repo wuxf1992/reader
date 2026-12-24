@@ -25,9 +25,8 @@ import {
   SliderRow,
   SpeechSettings,
   TapZoneEditor,
-  type ChromeHandlers,
-  type ChromeState,
-} from './reader-chrome.tsx';
+} from './custom-reader-controls.tsx';
+import type { ChromeHandlers, ChromeState } from './reader-chrome.tsx';
 
 const FONT_SIZE_BASE = 20;
 
@@ -70,6 +69,7 @@ export function ReaderSettings({ state, handlers }: { state: ChromeState; handle
       actions={
         section !== 'quick' ? (
           <IconButton
+            className="reader-settings-back"
             icon="arrow-left"
             label={t('custom.reader.backToReadingSettings')}
             onClick={() => {

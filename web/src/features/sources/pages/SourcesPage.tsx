@@ -1,19 +1,19 @@
-import { formatApiError, formatDateTime, useI18n } from '../../../shared/i18n/index.ts';
+import { formatApiError, useI18n } from '../../../shared/i18n/index.ts';
 import { useSourceShelf } from '../hooks/useSourceShelf.ts';
-import { Select } from '../../../ui/select.tsx';
+import { SourceSubscriptionList } from '../components/SourceSubscriptionList.tsx';
 import { describeError } from '../../../api/errors.ts';
 import { Icon } from '../../../ui/icon.tsx';
-import { Sheet } from '../../../ui/sheet.tsx';
+import { SourceResultGroupSheet } from '../components/SourceResultGroupSheet.tsx';
 import { ActionMenu } from '../../../ui/action-menu.tsx';
 import { notify } from '../../../ui/notifications.ts';
 import { LazyCover } from '../../../ui/lazy-cover.tsx';
 import { SourceExplore } from '../components/SourceExplore.tsx';
 import { sourceCoverUrl } from '../source-search-bridge.ts';
-import { Button, Callout, IconTextButton } from '../../../ui/toolkit.tsx';
+import { Callout, IconTextButton } from '../../../ui/toolkit.tsx';
 import { SourcesHeader } from '../components/SourcesHeader.tsx';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import type { ExtensionField, SourceEntry, SourcePage } from '../../../api/sources.ts';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
@@ -41,7 +41,6 @@ export function SourcesPage() {
   const runtime = useRuntime();
   const navigate = useNavigate();
   const { t } = useI18n();
-  const queryClient = useQueryClient();
   const admin = useAuthStore((state) => state.verifiedUser?.role === 'admin');
   // /sources/plugins opens the hub on its 插件管理 tab.
   // The tab is part of the URL (?tab=), so back from a source's editor or a reload
@@ -81,7 +80,6 @@ export function SourcesPage() {
   const searchSession = useRef<string | null>(null);
   const searchRequest = useRef<{ query: string; filters: Record<string, string> } | null>(null);
   const searchRun = useRef<AbortController | null>(null);
-  const catalogEpoch = useRef(0);
   const sources = useSources();
   const subscriptions = useQuery({
     queryKey: ['subscriptions', runtime.api.baseUrl],
@@ -162,7 +160,6 @@ export function SourcesPage() {
     try {
       run = new AbortController();
       searchRun.current = run;
-      ++catalogEpoch.current;
       if (!append) {
         setCatalogPage(undefined);
         searchSession.current = newId();
@@ -200,30 +197,6 @@ export function SourcesPage() {
       }
     }
   };
-  const mutateSubscription = async (id: string, patch?: { enabled?: boolean; intervalMinutes?: number }) => {
-    setBusy(id);
-    try {
-      if (patch) await runtime.api.configureSubscription(id, patch);
-      else await runtime.api.refreshPublication(id);
-      await queryClient.invalidateQueries({ queryKey: ['subscriptions'] });
-      notify(
-        patch
-          ? patch.enabled === undefined
-            ? t('customSources.updates.intervalUpdated')
-            : patch.enabled
-              ? t('customSources.updates.enabled')
-              : t('customSources.updates.disabled')
-          : t('customSources.updates.checked'),
-        { kind: 'success' },
-      );
-    } catch (reason) {
-      notify(reason instanceof Error ? formatApiError(reason) : t('customSources.updates.actionFailed'), {
-        kind: 'error',
-      });
-    } finally {
-      setBusy(null);
-    }
-  };
   const updateSource = async (id: string, patch: { enabled?: boolean; isDefault?: boolean }) => {
     setBusy(id);
     try {
@@ -238,7 +211,6 @@ export function SourcesPage() {
     }
   };
   useEffect(() => {
-    ++catalogEpoch.current;
     searchRun.current?.abort();
     searchRun.current = null;
     setAcquired(null);
@@ -254,7 +226,6 @@ export function SourcesPage() {
     setResultGroupQuery('');
     searchRequest.current = null;
     return () => {
-      ++catalogEpoch.current;
       searchRun.current?.abort();
       searchRun.current = null;
     };
@@ -630,121 +601,22 @@ export function SourcesPage() {
           </>
         )}
         {tab === 'updates' && (
-          <section className="sources-card">
-            <h2>{t('sources.tab.updates')}</h2>
-            <p className="notice">{t('sources.updates.notice')}</p>
-            {subscriptions.isPending && <FloatingNotice message={t('sources.updates.loading')} busy />}
-            {subscriptions.error && (
-              <Callout tone="error">
-                {describeError(subscriptions.error)}
-                <button className="button" type="button" onClick={() => void subscriptions.refetch()}>
-                  {t('mediaAdmin.folders.reload')}
-                </button>
-              </Callout>
-            )}
-            {subscriptions.isSuccess && !subscriptions.data.length && <p>{t('sources.updates.empty')}</p>}
-            {(subscriptions.data ?? []).map((item) => (
-              <article className="sources-row" key={item.bookId}>
-                <div>
-                  <strong>{item.title}</strong>
-                  <small>
-                    {item.newChapters ? t('sources.updates.newChapters', { count: item.newChapters }) : ''}
-                    {t('sources.updates.lastSuccess', {
-                      time: item.lastSuccessAt ? formatDateTime(item.lastSuccessAt) : t('sources.updates.neverChecked'),
-                    })}
-                  </small>
-                  <small>
-                    {item.enabled
-                      ? t('sources.updates.nextCheck', { time: formatDateTime(item.nextCheckAt) })
-                      : t('sources.updates.off')}
-                    {item.lastError ? t('sources.updates.lastError', { error: item.lastError }) : ''}
-                  </small>
-                </div>
-                <div className="sources-actions">
-                  <label className="source-interval">
-                    {t('sources.updates.interval')}
-                    <Select
-                      aria-label={t('sources.updates.intervalLabel', { title: item.title })}
-                      value={item.intervalMinutes}
-                      disabled={!!busy}
-                      onChange={(event) =>
-                        void mutateSubscription(item.bookId, { intervalMinutes: Number(event.currentTarget.value) })
-                      }
-                    >
-                      <option value="15">{t('sources.updates.interval.15m')}</option>
-                      <option value="60">{t('sources.updates.interval.1h')}</option>
-                      <option value="360">{t('sources.updates.interval.6h')}</option>
-                      <option value="1440">{t('sources.updates.interval.1d')}</option>
-                    </Select>
-                  </label>
-                  <button
-                    className="button"
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() => void mutateSubscription(item.bookId, { enabled: !item.enabled })}
-                  >
-                    {item.enabled ? t('sources.updates.turnOff') : t('sources.updates.turnOn')}
-                  </button>
-                  <button
-                    className="button"
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() => void mutateSubscription(item.bookId)}
-                  >
-                    {t('sources.updates.checkNow')}
-                  </button>
-                  <Link className="button" to={'/book/' + encodeURIComponent(item.bookId)}>
-                    {t('sources.action.read')}
-                  </Link>
-                </div>
-              </article>
-            ))}
-          </section>
+          <SourceSubscriptionList subscriptions={subscriptions} busy={busy} setBusy={setBusy} />
         )}
         {tab === 'plugins' &&
           (admin ? <PluginManager /> : <Callout tone="warning">{t('sources.plugins.adminOnly')}</Callout>)}
       </main>
       {activeGroup && (
-        <Sheet onClose={() => setResultGroupKey(null)} title={t('sources.search.groupSheetTitle')}>
-          <div className="sheet-form">
-            <p>
-              {t('customSources.groupSummary', { title: activeGroup.entry.title, count: activeGroup.entries.length })}
-            </p>
-            {activeGroup.entries.map((entry) => {
-              const option = entry.options?.[0];
-              const shelfBookId = bookIdFor(entry);
-              return (
-                <article className="catalog-source-item" key={entry.ref}>
-                  <div>
-                    <strong>{entry.sourceName ?? selectedSource?.name}</strong>
-                    <p className="source-description">
-                      {hasChapters && <>{sourceChapterLabel(entry)} · </>}
-                      {t('customSources.latestChapter', { chapter: entry.latestChapter || t('sources.search.noInfo') })}
-                    </p>
-                  </div>
-                  <div className="sources-actions">
-                    <Button className="button" onClick={() => setDetail(entry)}>
-                      {t('sources.action.details')}
-                    </Button>
-                    {shelfBookId ? (
-                      <Button className="primary" onClick={() => navigate(`/book/${encodeURIComponent(shelfBookId)}`)}>
-                        {t('stats.kind.reading')}
-                      </Button>
-                    ) : (
-                      <Button
-                        className="primary"
-                        disabled={option?.available === false || acquiring}
-                        onClick={() => acquireEntry(entry, option?.id)}
-                      >
-                        {option?.label ?? t('sources.action.addToShelf')}
-                      </Button>
-                    )}
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </Sheet>
+        <SourceResultGroupSheet
+          activeGroup={activeGroup}
+          sourceName={selectedSource?.name}
+          hasChapters={hasChapters}
+          onClose={() => setResultGroupKey(null)}
+          setDetail={setDetail}
+          bookIdFor={bookIdFor}
+          acquireEntry={acquireEntry}
+          acquiring={acquiring}
+        />
       )}
       {detail && (
         <SourceBookDetailSheet

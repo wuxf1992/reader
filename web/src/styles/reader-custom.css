@@ -306,7 +306,7 @@ body,
   white-space: nowrap;
   font-size: var(--text-label);
 }
-.reader-settings .sheet-header > button[aria-label="返回阅读设置"] {
+.reader-settings .sheet-header > .reader-settings-back {
   order: -1;
 }
 @media (max-width: 700px) {
@@ -785,4 +785,16 @@ body,
   .reader-screen .progress-scrubber:active::-moz-range-thumb {
     transform: none;
   }
+}
+
+.source-switch > .segmented button {
+  min-height: 44px;
+}
+
+.toc-cached {
+  flex: 0 0 auto;
+  color: var(--reader-muted);
+  font-size: var(--text-meta);
+  font-weight: 400;
+  white-space: nowrap;
 }
