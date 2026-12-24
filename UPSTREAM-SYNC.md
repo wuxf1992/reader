@@ -118,6 +118,24 @@ git merge-tree --write-tree custom "$reader_target"
 
 本地验收使用 Node 22.23.1。前后端类型检查和生产构建通过，服务端伴读、语言和检索 12 项、Web Node 23 项通过。Web 全量 Vitest 运行 1924 项，1923 项首轮通过。图片点击用例首轮失败，单独连续三轮均为 8/8，未修改手势阈值或断言。导航词条调整后复跑语言和媒体导航 42 项通过。最终构建通过触控翻页、中英文界面（中文 68 张截图、英文 73 个页面）、直播抽屉及缓存续读浏览器验收。未跑服务端全量或实体设备投屏。本记录仅对应本地重构。
 
+### 第二轮定制模块拆分（2026-12-24）
+
+第一轮 `761fc76` 已推送并上线，标签为 `custom-release-refactor-20261224`。镜像 `reader-github:refactor-20261224-761fc76`，冷备 `/opt/reader/backups/refactor-20261224-761fc76-20261224-081009`。备份数据库校验通过，业务表计数与切换前一致，公网入口、客户端脚本、播放器、伴读模块和健康检查通过。
+
+第二轮只涉及 Web。相对同一主线 `6933d78`，已有生产源码的差异从 112 个文件、9229 行降到 110 个文件、8487 行（4596 行新增，3891 行删除）。两轮合计减少 1168 行，约 12.1%。相同的逆向预演从 57 个文件、139 块变为 56 个文件、138 块，减少的一处在 `app/router/lazy-pages.tsx`。新增模块仍须维护，不能把此数字当作净删代码量或包体积降幅。
+
+| 合并时的入口 | 模块与核对项目 |
+| --- | --- |
+| `app/router/routes.tsx` | TV、账户、媒体页面由 `custom-lazy-pages.tsx` 按需加载，保留具名组件和本地化加载提示。上游若采用相同加载方式，优先删除已重复的封装。上游 `lazy-pages.tsx` 已恢复原样。 |
+| `core/pwa.ts`、`ui/sheet.tsx` | `custom-pwa-update.ts` 统一手动检查、保存当前进度、等待切换与超时清理。`custom-sheet-interaction.ts` 负责嵌套弹窗返回、关闭动画和滚动边界。检查多标签页升级、断网启动和弹窗写入期间的关闭保护。 |
+| `features/shelf`、`api/client.ts` | `custom-offline-shelf.ts` 处理离线回退和占位数据，`use-shelf-motion.ts` 管理书架位置快照和动画，`custom-cover-cache.ts` 管理封面字节与 ETag。切换服务、账号或页码时不得复用不匹配的占位数据。 |
+| `ui/reader-screen.tsx`、`store/settings.ts` | `custom-reader-offline.ts` 的 ChapterPrefetch 负责去重、暂停与取消。请求完成时只清除运行状态，换章或离开时仍要取消旧信号。`custom-reader-preferences.ts` 负责偏好校验、页边距和昼夜主题记忆。 |
+| 书源、媒体 | `custom-source-results.ts` 保留分页合并、检索排序与章节计数，原分组入口仍用上游逻辑。`VideoCastSection.tsx` 桥接播放器和投屏控件。插件页样式已恢复上游原样，播放和批量操作样式随各自组件加载。 |
+
+第二轮发布提交 `58d6c9b`，标签 `custom-release-modules-20261224`。Web 类型检查、生产构建和 23 项 Node 测试通过。Vitest 全量首轮 1923/1924，离开章节时旧预加载信号未取消，修复后章节和预加载复测 111/111。最终构建通过 PWA 升级、断网启动、封面缓存、小说续读、触屏翻页、中文应用和英文布局七组浏览器验收。未做实体设备投屏测试。
+
+沿用第一轮镜像和网页挂载目录 `/opt/reader/web-refactor-20261224-761fc76`，该目录已在线更新至第二轮。前端回滚使用 `/opt/reader/backups/web-modules-20261224-58d6c9b-20261224-083031` 中的 web 和 player 两个目录。保留老资源，按资源、入口、服务工作线程的顺序替换，未重启后端。源站 336 个文件逐一比对通过，独立播放器 HTTP 入口与公网 HTTPS 三个入口及两个 JS 入口一致。健康检查正常，业务表计数一致。index.html、sw.js、device-player.html 的 SHA-256 前 12 位依次为 `ef4966e6340a`、`9dc6a974aa71`、`895af3bc8d22`。
+
 ## 必须保留或验证的定制
 
 | 定制 | 维护入口与验证重点 |
