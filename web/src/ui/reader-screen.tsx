@@ -1,3 +1,4 @@
+import { watchReaderViewport } from './custom-reader-viewport.ts';
 import { PageTurnQueue } from './custom-page-turn.ts';
 import type { OfflineDownloads } from '../core/offline-downloads.ts';
 import {
@@ -271,8 +272,7 @@ export class ReaderScreen {
   private readonly recentTocWrites = new Set<string>();
   private prefetchReady = false;
   private readonly warmer = new ChapterWarmer();
-  private lastViewportHeight = 0;
-  private viewportTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly viewport: ReturnType<typeof watchReaderViewport>;
   private manualDownloadRunning = false;
   private prefetchMessage = '';
   private detachGestures: (() => void) | null = null;
@@ -374,14 +374,20 @@ export class ReaderScreen {
     const active = (): void => this.readingTime.activity();
     this.stage.addEventListener('pointerdown', active, { passive: true });
     this.stage.addEventListener('wheel', active, { passive: true });
-    this.lastViewportHeight = this.viewportHeight();
-    const scheduleViewportStabilize = (): void => {
-      if (this.viewportTimer) clearTimeout(this.viewportTimer);
-      this.viewportTimer = setTimeout(() => {
-        this.viewportTimer = null;
-        this.stabilizeViewport();
-      }, 120);
-    };
+    this.viewport = watchReaderViewport(
+      () =>
+        !this.disposed &&
+        this.positionReady &&
+        !!this.view &&
+        !this.followingDrag &&
+        !this.navigating &&
+        !this.chrome.refreshing &&
+        !this.chrome.switching,
+      () => {
+        this.view?.animatePage('none');
+        this.view?.reanchor();
+      },
+    );
     const onHide = (): void => {
       void this.readingTime.flush();
       if (this.positionReady && !this.disposed) void this.flushProgress().catch(() => undefined);
@@ -391,7 +397,7 @@ export class ReaderScreen {
     const onShow = (persisted = false): void => {
       if (this.disposed || !this.positionReady) return;
       this.readingTime.activity();
-      this.stabilizeViewport(persisted);
+      this.viewport.stabilize(persisted);
       this.startPrefetch();
       this.warmAdjacentChapters();
     };
@@ -405,20 +411,13 @@ export class ReaderScreen {
     document.addEventListener('visibilitychange', visibility);
     window.addEventListener('pagehide', onHide);
     window.addEventListener('pageshow', onPageShow);
-    window.visualViewport?.addEventListener('resize', scheduleViewportStabilize);
-    window.addEventListener('orientationchange', scheduleViewportStabilize);
     this.listeners.push(() => {
-      if (this.viewportTimer) {
-        clearTimeout(this.viewportTimer);
-        this.viewportTimer = null;
-      }
+      this.viewport.dispose();
       this.stage.removeEventListener('pointerdown', active);
       this.stage.removeEventListener('wheel', active);
       document.removeEventListener('visibilitychange', visibility);
       window.removeEventListener('pagehide', onHide);
       window.removeEventListener('pageshow', onPageShow);
-      window.visualViewport?.removeEventListener('resize', scheduleViewportStabilize);
-      window.removeEventListener('orientationchange', scheduleViewportStabilize);
     });
 
     this.element = document.createElement('div');
@@ -1101,7 +1100,7 @@ export class ReaderScreen {
         await this.restorePosition(book, token, budget, !!cached);
         if (token !== this.loadingToken) return;
         this.prefetchReady = true;
-        this.lastViewportHeight = this.viewportHeight();
+        this.viewport.reset();
         this.startPrefetch();
         this.warmAdjacentChapters();
         if (this.chrome.statusState === 'loading') this.hideStatus();
@@ -1639,31 +1638,6 @@ export class ReaderScreen {
           };
       }
     }
-  }
-
-  private viewportHeight(): number {
-    return Math.round(window.visualViewport?.height ?? window.innerHeight ?? 0);
-  }
-
-  private stabilizeViewport(force = false): void {
-    if (
-      this.disposed ||
-      !this.positionReady ||
-      !this.view ||
-      this.followingDrag ||
-      this.navigating ||
-      this.chrome.refreshing ||
-      this.chrome.switching ||
-      document.visibilityState === 'hidden'
-    )
-      return;
-    const vv = window.visualViewport;
-    if (vv && typeof vv.scale === 'number' && vv.scale > 1.01) return;
-    const height = this.viewportHeight();
-    if (!force && height > 0 && Math.abs(height - this.lastViewportHeight) < 2) return;
-    if (height > 0) this.lastViewportHeight = height;
-    this.view.animatePage('none');
-    this.view.reanchor();
   }
 
   private warmAdjacentChapters(position = this.view?.position()): void {

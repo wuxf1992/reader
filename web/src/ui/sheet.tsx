@@ -35,6 +35,7 @@ import { placeNotifications } from './notifications.ts';
 import { registerBackLayer, restoreOpener } from './back-layers.ts';
 import { startSheetDrag } from './sheet-drag.ts';
 import '../styles/sheet.css';
+import '../styles/sheet-custom.css';
 
 export type SheetSize = 'regular' | 'compact' | 'wide';
 export type SheetCloseRequest = (afterClose?: () => void) => void;

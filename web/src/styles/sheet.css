@@ -33,11 +33,7 @@
 .sheet[open] {
   display: flex;
   flex-direction: column;
-  animation: sheet-rise 290ms var(--motion-ease);
-}
-
-.sheet[open]::backdrop {
-  animation: sheet-backdrop-enter 220ms ease-out both;
+  animation: sheet-rise var(--motion-duration) var(--motion-ease);
 }
 
 /* The fallback colour is for WebViews whose ::backdrop does not inherit custom properties. */
@@ -273,7 +269,7 @@
 
 @keyframes sheet-rise {
   from {
-    transform: translate3d(0, 100%, 0);
+    transform: translateY(100%);
   }
   to {
     transform: none;
@@ -299,15 +295,6 @@
   to {
     opacity: 1;
     transform: none;
-  }
-}
-
-@keyframes sheet-backdrop-enter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
   }
 }
 
@@ -349,9 +336,9 @@
 
 @media (min-width: 701px) {
   .sheet {
-    inset: max(1rem, var(--safe-top)) max(1rem, var(--safe-right)) max(1rem, var(--safe-bottom)) auto;
-    width: min(30rem, calc(100vw - max(1rem, var(--safe-left)) - max(1rem, var(--safe-right))));
-    max-height: calc(100dvh - max(1rem, var(--safe-top)) - max(1rem, var(--safe-bottom)));
+    inset: 1rem 1rem 1rem auto;
+    width: min(30rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
     border-bottom: 1px solid var(--reader-line);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-lg);
@@ -402,29 +389,6 @@
   }
 }
 
-.sheet[data-closing] {
-  pointer-events: none;
-}
-.sheet[data-closing]::backdrop {
-  animation: sheet-backdrop-exit 150ms ease-in forwards;
-}
-
-@keyframes sheet-backdrop-exit {
-  to {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .sheet[open],
-  .sheet[open]::backdrop {
-    animation-duration: 0.001s !important;
-  }
-  .sheet[data-closing]::backdrop {
-    animation-duration: 80ms !important;
-  }
-}
-
 /* 编辑信息: a field's label carries its manual badge and 恢复 on one line. */
 .book-metadata-label {
   display: flex;
@@ -455,8 +419,6 @@
   }
 
   .sheet[data-dragging] {
-    transition: none;
-    -webkit-user-select: none;
     user-select: none;
   }
 

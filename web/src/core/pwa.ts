@@ -1,4 +1,5 @@
 import '../styles/pwa.css';
+import '../styles/pwa-custom.css';
 import { t } from '../shared/i18n/index.ts';
 
 import { activatedUpdates, activatePwaUpdate, saveBeforeUpdate } from './custom-pwa-update.ts';
