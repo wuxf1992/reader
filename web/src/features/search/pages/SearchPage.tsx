@@ -39,6 +39,7 @@ export function SearchPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const query = (params.get('q') ?? '').trim();
+  const [composing, setComposing] = useState(false);
   const [input, setInput] = useState(query);
   const [sourceSearch, setSourceSearch] = useState<{ query: string } | null>(null);
   // The URL is the query; the field follows it (Back, a sidebar search, a recent one),
@@ -50,10 +51,10 @@ export function SearchPage() {
   // letter is one history entry and Back leaves the page instead of un-typing it.
   useEffect(() => {
     const q = input.trim();
-    if (q === query) return;
+    if (composing || q === query) return;
     const timer = window.setTimeout(() => setParams(q ? { q } : {}, { replace: true }), SEARCH_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, [input, query, setParams]);
+  }, [composing, input, query, setParams]);
   const scope = runtime.mediaApi.preferenceScope();
   const [recent, setRecent] = useState(() => readRecentSearches(scope));
   // A query is worth remembering once the reader committed to it: pressed Enter, or
@@ -84,6 +85,7 @@ export function SearchPage() {
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (composing) return;
     const q = input.trim();
     setParams(q ? { q } : {}, { replace: true });
     if (q) {
@@ -109,8 +111,25 @@ export function SearchPage() {
           placeholder={t(mediaEnabled ? 'common.search.placeholderAll' : 'common.search.placeholderBooks')}
           value={input}
           maxLength={200}
+          onCompositionStart={() => setComposing(true)}
+          onCompositionEnd={() => setComposing(false)}
           onInput={(event) => setInput(event.currentTarget.value)}
         />
+        {input && (
+          <button
+            type="button"
+            className="media-icon-button"
+            aria-label={t('shelf.search.clear')}
+            onClick={() => {
+              setInput('');
+              setSourceSearch(null);
+              if (query) setParams({}, { replace: true });
+              field.current?.focus();
+            }}
+          >
+            <Icon name="close" size={18} />
+          </button>
+        )}
         <button type="submit" className="media-primary" disabled={!input.trim()}>
           {t('common.search.submit')}
         </button>

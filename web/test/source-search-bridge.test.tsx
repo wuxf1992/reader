@@ -563,6 +563,29 @@ describe('cross-homepage source search UI', () => {
     await vi.waitFor(() => expect(root.querySelector('a[href="/book/first-book"]')).not.toBeNull());
   });
 
+  it('waits for Chinese composition and clears the search without losing focus', async () => {
+    const runtime = createRuntime();
+    mount(<SearchPage />, runtime, '/search');
+    const input = root.querySelector<HTMLInputElement>('.search-page-form input')!;
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      input.value = 'san';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 400)));
+    expect(runtime.api.listBooks).not.toHaveBeenCalled();
+    await act(async () => {
+      input.value = '三体';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    });
+    await vi.waitFor(() => expect(runtime.api.listBooks).toHaveBeenCalledTimes(1));
+    await act(async () => root.querySelector<HTMLButtonElement>('[aria-label="清除搜索"]')!.click());
+    expect(input.value).toBe('');
+    expect(document.activeElement).toBe(input);
+    expect(runtime.api.searchSource).not.toHaveBeenCalled();
+  });
+
   it('keeps global source search manual after a source was selected', async () => {
     const runtime = createRuntime();
     mount(<SearchPage />, runtime, '/search?q=三体');
