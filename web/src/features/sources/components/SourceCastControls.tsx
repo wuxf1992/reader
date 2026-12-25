@@ -1,9 +1,13 @@
 import { t, useI18n } from '../../../shared/i18n/index.ts';
-import { useEffect, useState, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Button } from '../../../ui/toolkit.tsx';
 import '../styles/playback.css';
 
-type CastSession = { loadMedia(request: unknown): Promise<void>; endSession(stop: boolean): void };
+type CastSession = {
+  loadMedia(request: unknown): Promise<void>;
+  endSession(stop: boolean): void;
+  getMediaSession?(): { media?: { contentId?: string } } | null;
+};
 type CastContext = {
   setOptions(options: unknown): void;
   requestSession(): Promise<void>;
@@ -46,6 +50,7 @@ type RemoteVideo = HTMLVideoElement & {
 };
 const castWindow = () => window as CastWindow;
 let loading: Promise<void> | undefined;
+let configuredCast: CastContext | undefined;
 
 function httpUrl(value?: string): string | undefined {
   if (!value || !/^https?:\/\//i.test(value)) return undefined;
@@ -115,7 +120,8 @@ export function SourceCastControls({
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const [connected, setConnected] = useState(false);
+  const [connected, setConnected] = useState<CastSession | null>(null);
+  const generation = useRef(0);
   const ios =
     /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const chromeBrowser = !ios && /Chrome|Chromium|CriOS/.test(navigator.userAgent);
@@ -132,7 +138,7 @@ export function SourceCastControls({
       (castSubtitleUrl ? `&subtitle=${encodeURIComponent(castSubtitleUrl)}` : '')
     : '';
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const video = media.current as RemoteVideo | null;
     if (video && !remoteDisabled && !video.disableRemotePlayback && !video.hasAttribute('x-webkit-airplay')) {
       video.setAttribute('x-webkit-airplay', 'allow');
@@ -140,8 +146,13 @@ export function SourceCastControls({
     setAirplay(typeof video?.webkitShowPlaybackTargetPicker === 'function');
     setRemote(typeof video?.remote?.prompt === 'function');
     setMessage('');
-    setConnected(false);
-  }, [media, url, remoteDisabled]);
+    setBusy(false);
+    const session = configuredCast?.getCurrentSession();
+    setConnected(castUrl && session?.getMediaSession?.()?.media?.contentId === castUrl ? session : null);
+    return () => {
+      generation.current++;
+    };
+  }, [media, castUrl, remoteDisabled]);
 
   const failed = () => setMessage(t('customSources.cast.connectionFailed'));
 
@@ -187,21 +198,33 @@ export function SourceCastControls({
         <Button
           disabled={busy}
           onClick={() => {
+            const attempt = generation.current;
+            const video = media.current;
+            const current = () => generation.current === attempt && media.current === video;
+            const onFailure = () => {
+              if (current()) failed();
+            };
+            const finish = () => {
+              if (generation.current === attempt) setBusy(false);
+            };
             if (!ready) {
               setBusy(true);
               setMessage(t('customSources.cast.preparingGoogle'));
               void loadCastSdk()
                 .then(() => {
+                  if (!current()) return;
                   const w = castWindow();
-                  w.cast!.framework.CastContext.getInstance().setOptions({
+                  const context = w.cast!.framework.CastContext.getInstance();
+                  context.setOptions({
                     receiverApplicationId: w.chrome!.cast.media.DEFAULT_MEDIA_RECEIVER_APP_ID,
                     autoJoinPolicy: w.chrome!.cast.AutoJoinPolicy.ORIGIN_SCOPED,
                   });
+                  configuredCast = context;
                   setReady(true);
                   setMessage(t('customSources.cast.googleReady'));
                 })
-                .catch(failed)
-                .finally(() => setBusy(false));
+                .catch(onFailure)
+                .finally(finish);
               return;
             }
             const context = castWindow().cast!.framework.CastContext.getInstance();
@@ -210,6 +233,7 @@ export function SourceCastControls({
             void context
               .requestSession()
               .then(async () => {
+                if (!current()) return;
                 const session = context.getCurrentSession();
                 if (!session || !castUrl) throw new Error('no session');
                 const sdk = castWindow().chrome!.cast.media;
@@ -233,12 +257,13 @@ export function SourceCastControls({
                 request.autoplay = true;
                 if (castSubtitleUrl) request.activeTrackIds = [1];
                 await session.loadMedia(request);
-                media.current?.pause();
-                setConnected(true);
+                if (!current() || context.getCurrentSession() !== session) return;
+                video?.pause();
+                setConnected(session);
                 setMessage(t('customSources.cast.sentToTv'));
               })
-              .catch(failed)
-              .finally(() => setBusy(false));
+              .catch(onFailure)
+              .finally(finish);
           }}
         >
           {busy
@@ -265,8 +290,11 @@ export function SourceCastControls({
       {connected && (
         <Button
           onClick={() => {
-            castWindow().cast?.framework.CastContext.getInstance().getCurrentSession()?.endSession(true);
-            setConnected(false);
+            const session = configuredCast?.getCurrentSession();
+            const content = session?.getMediaSession?.()?.media?.contentId;
+            setConnected(null);
+            if (session !== connected || (content && content !== castUrl)) return failed();
+            connected.endSession(true);
             setMessage(t('customSources.cast.stopped'));
           }}
         >

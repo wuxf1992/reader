@@ -14,7 +14,8 @@ it('Google Cast sends the original HLS URL and current position, without Reader 
   const pause = vi.spyOn(media.current, 'pause').mockImplementation(() => {});
   const loadMedia = vi.fn().mockResolvedValue(undefined),
     endSession = vi.fn();
-  const session = { loadMedia, endSession },
+  const getMediaSession = vi.fn();
+  const session = { loadMedia, endSession, getMediaSession },
     requestSession = vi.fn().mockResolvedValue(undefined);
   const context = { setOptions: vi.fn(), requestSession, getCurrentSession: () => session };
   vi.stubGlobal('isSecureContext', true);
@@ -58,8 +59,30 @@ it('Google Cast sends the original HLS URL and current position, without Reader 
       autoplay: true,
     });
     expect(pause).toHaveBeenCalledOnce();
+    // Closing and reopening the settings sheet must preserve the stop control.
+    getMediaSession.mockReturnValue({ media: { contentId: 'https://cdn.test/master.m3u8?token=keep' } });
+    await act(async () => render(null, root));
+    await act(async () => render(
+      <SourceCastControls media={media} url="https://cdn.test/master.m3u8?token=keep" kind="hls" title="样片" />, root,
+    ));
     await act(async () => [...root.querySelectorAll('button')].find((b) => b.textContent === '停止投屏')!.click());
     expect(endSession).toHaveBeenCalledWith(true);
+    await act(async () => button().click());
+    let complete!: () => void;
+    requestSession.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+    await act(async () => button().click());
+    await act(async () => render(
+      <SourceCastControls media={media} url="https://cdn.test/next.mp4" kind="file" title="下一集" />, root,
+    ));
+    await act(async () => complete());
+    expect(loadMedia).toHaveBeenCalledOnce();
+    expect(root.textContent).not.toContain('停止投屏');
+    loadMedia.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+    await act(async () => button().click());
+    expect(loadMedia).toHaveBeenCalledTimes(2);
+    await act(async () => render(null, root));
+    await act(async () => complete());
+    expect(pause).toHaveBeenCalledOnce();
   } finally {
     await act(async () => render(null, root));
     root.remove();
