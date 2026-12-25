@@ -810,3 +810,12 @@ body,
 .notyf .global-notice {
   overscroll-behavior: contain;
 }
+
+@media (max-width: 480px) {
+  .sources-hub .sources-tabs [role="tab"] {
+    flex-basis: auto;
+    padding-inline: 2px;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+}

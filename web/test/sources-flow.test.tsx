@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { RuntimeContext } from '../src/app/providers/runtime-context.tsx';
 import { render } from '../src/shared/ui/render-root.ts';
 import { SourcesPage } from '../src/features/sources/pages/SourcesPage.tsx';
@@ -65,7 +65,7 @@ const closeDirectory = async () => {
   await settle();
 };
 
-async function mount(capabilities = ['search', 'browse', 'content.manifest']) {
+async function mount(capabilities = ['search', 'browse', 'content.manifest'], path = '/sources') {
   let subscription = {
     bookId: 'book/id',
     title: '测试小说',
@@ -111,7 +111,8 @@ async function mount(capabilities = ['search', 'browse', 'content.manifest']) {
     render(
       <RuntimeContext value={{ api } as any}>
         <QueryClientProvider client={client}>
-          <MemoryRouter initialEntries={['/sources']}>
+          <MemoryRouter initialEntries={[path]}>
+            <Link to="/sources?source=demo">清空链接</Link>
             <Routes>
               <Route path="/sources" element={<SourcesPage />} />
               <Route path="/book/:id" element={<p>书籍页面</p>} />
@@ -126,6 +127,29 @@ async function mount(capabilities = ['search', 'browse', 'content.manifest']) {
   await settle();
   return api;
 }
+
+it('runs a linked query once when the search tab opens, including after editing it', async () => {
+  const api = await mount(undefined, '/sources?tab=explore&source=demo&q=三体');
+  expect(api.searchSource).not.toHaveBeenCalled();
+  await act(async () => button(root, '搜书').click());
+  await settle();
+  expect(root.querySelector<HTMLInputElement>('.source-keyword input')!.value).toBe('三体');
+  expect(api.searchSource).toHaveBeenCalledTimes(1);
+  await search();
+  await act(async () => button(root, '浏览').click());
+  await act(async () => button(root, '搜书').click());
+  expect(root.querySelector<HTMLInputElement>('.source-keyword input')!.value).toBe('测试小说');
+  expect(api.searchSource).toHaveBeenCalledTimes(2);
+  await act(async () => root.querySelector<HTMLAnchorElement>('a[href="/sources?source=demo"]')!.click());
+  expect(root.querySelector<HTMLInputElement>('.source-keyword input')!.value).toBe('');
+  expect(root.textContent).not.toContain('测试小说');
+});
+
+it('does not send a missing source’s query to the default source', async () => {
+  const api = await mount(undefined, '/sources?source=missing&q=三体');
+  expect(api.searchSource).not.toHaveBeenCalled();
+  expect(root.querySelector<HTMLButtonElement>('.sources-search [type=submit]')!.disabled).toBe(true);
+});
 
 it.each(['暂停', '设为默认'])('reports failed %s updates and leaves the source usable for retry', async (action) => {
   useAuthStore.getState().verify({ id: 'fixture', role: 'admin' } as any);

@@ -50,19 +50,17 @@ export function SourcesPage() {
   const pluginsPath = location.pathname === '/sources/plugins';
   const requested = params.get('tab') as SourceTab | null;
   const tab: SourceTab = requested && SOURCE_TABS.includes(requested) ? requested : pluginsPath ? 'plugins' : 'search';
-  const setTab = (next: SourceTab) =>
-    setParams(
-      (previous) => {
-        const merged = new URLSearchParams(previous);
-        if (next === 'search' && !pluginsPath) merged.delete('tab');
-        else merged.set('tab', next);
-        return merged;
-      },
-      { replace: true, state: location.state },
-    );
-  // A link may name the source and the keyword (?source=&q=): 书库's search arrives this way.
-  const [sourceId, setSourceId] = useState(() => params.get('source') ?? '');
-  const linkedQuery = useRef(params.get('q')?.trim() ?? '');
+  const replaceParams = (changes: Record<string, string>) => {
+    const next = new URLSearchParams(params);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setParams(next, { replace: true, state: location.state });
+  };
+  const setTab = (next: SourceTab) => replaceParams({ tab: next === 'search' && !pluginsPath ? '' : next });
+  const sourceId = params.get('source');
+  const linkedQuery = params.get('q')?.trim() ?? '';
   const [keyword, setKeyword] = useState('');
   const [catalogPage, setCatalogPage] = useState<SourcePage>();
   const [catalogError, setCatalogError] = useState('');
@@ -91,14 +89,11 @@ export function SourcesPage() {
     (source) => source.enabled && source.descriptor?.capabilities.length,
   );
   // `local` names the built-in library whatever id an old database gave it; an id that is not an enabled source falls back to the default.
-  const selectedSourceId =
-    (
-      enabledSources.find((source) => source.id === sourceId) ??
-      (sourceId === 'local' ? enabledSources.find((source) => source.pluginId === 'reader.local') : undefined) ??
-      enabledSources.find((source) => source.isDefault) ??
-      enabledSources[0]
-    )?.id ?? '';
-  const selectedSource = enabledSources.find((source) => source.id === selectedSourceId);
+  const requestedSource =
+    enabledSources.find((source) => source.id === sourceId) ??
+    (sourceId === 'local' ? enabledSources.find((source) => source.pluginId === 'reader.local') : undefined);
+  const selectedSource = requestedSource ?? enabledSources.find((source) => source.isDefault) ?? enabledSources[0];
+  const selectedSourceId = selectedSource?.id ?? '';
   const sourceFilters = useQuery({
     queryKey: ['source-filters', runtime.api.baseUrl, selectedSourceId],
     queryFn: () => runtime.api.sourceFilters(selectedSourceId),
@@ -138,9 +133,6 @@ export function SourcesPage() {
       (option) => !parent || !option.parentValues || option.parentValues.includes(parent),
     );
   };
-  useEffect(() => {
-    if (selectedSourceId && sourceId !== selectedSourceId) setSourceId(selectedSourceId);
-  }, [selectedSourceId, sourceId]);
   const stopSearch = () => {
     searchRun.current?.abort();
     searchRun.current = null;
@@ -151,7 +143,9 @@ export function SourcesPage() {
     const request = append
       ? searchRequest.current
       : { query: linked ?? keyword.trim(), filters: linked ? {} : { ...catalogFilters } };
-    if (!request?.query || !selectedSource || catalogBusy || (append && !canResume)) return;
+    if (!request?.query || !selectedSource || (catalogBusy && !linked) || (append && !canResume)) return;
+    if (linked) searchRun.current?.abort();
+    if (!append && (!linked || !sourceId)) replaceParams({ source: selectedSource.id, q: request.query });
     let run: AbortController | null = null;
     const current = () => searchRun.current === run;
     setCatalogBusy(true);
@@ -210,7 +204,7 @@ export function SourcesPage() {
       setBusy(null);
     }
   };
-  useEffect(() => {
+  const resetSearch = () => {
     searchRun.current?.abort();
     searchRun.current = null;
     setAcquired(null);
@@ -225,6 +219,9 @@ export function SourcesPage() {
     setResultGroupKey(null);
     setResultGroupQuery('');
     searchRequest.current = null;
+  };
+  useEffect(() => {
+    resetSearch();
     return () => {
       searchRun.current?.abort();
       searchRun.current = null;
@@ -233,14 +230,14 @@ export function SourcesPage() {
   useEffect(() => {
     if (detail && detailQuery.data) setDetail({ ...detail, ...detailQuery.data });
   }, [detailQuery.data]);
-  // After the reset above: a linked keyword is searched once, on the source it arrived for.
+  // A link can arrive on another tab. Never forward its query to a fallback source.
   useEffect(() => {
-    const query = linkedQuery.current;
-    if (!query || !selectedSource || tab !== 'search') return;
-    linkedQuery.current = '';
-    setKeyword(query);
-    void searchSources(false, query);
-  }, [selectedSourceId]);
+    if (!linkedQuery && searchRequest.current) resetSearch();
+    if (!linkedQuery || tab !== 'search' || searchRequest.current?.query === linkedQuery) return;
+    if ((sourceId && !requestedSource) || !selectedSource?.descriptor?.capabilities.includes('search')) return;
+    setKeyword(linkedQuery);
+    void searchSources(false, linkedQuery);
+  }, [selectedSourceId, sourceId, linkedQuery, tab]);
 
   const exploreSources = enabledSources.filter(
     (source) =>
@@ -307,7 +304,7 @@ export function SourcesPage() {
                     value: source.id,
                     label: source.name + (source.isDefault ? t('sources.defaultSuffix') : ''),
                   }))}
-                  onChange={setSourceId}
+                  onChange={(source) => replaceParams({ source, q: '' })}
                 />
               )}
               {!selectedSourceId && (
@@ -374,8 +371,8 @@ export function SourcesPage() {
                         />
                       ))}
                     <label className="source-keyword">
-                      {t('sources.search.label')}
                       <input
+                        aria-label={t('sources.search.label')}
                         type="search"
                         placeholder={t('sources.search.placeholder')}
                         required
@@ -390,7 +387,7 @@ export function SourcesPage() {
                       </button>
                     ) : (
                       <div className="search-split">
-                        <button className="button primary" type="submit" disabled={catalogBusy}>
+                        <button className="button primary" type="submit" disabled={catalogBusy || !keyword.trim()}>
                           <Icon name="search" size={16} />
                           {resume ? t('sources.search.resume') : t('sources.search.submit')}
                         </button>
