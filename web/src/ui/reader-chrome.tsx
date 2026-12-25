@@ -11,7 +11,7 @@ import type { ChapterQuality } from '../api/sources.ts';
 import { Sheet } from './sheet.tsx';
 import type { SourcePage } from '../api/sources.ts';
 import { FloatingNotice } from './floating-notice.tsx';
-import { BILINGUAL_LANGUAGES, type BilingualPreferences } from './bilingual.ts';
+import { BILINGUAL_CSS_LIMIT, BILINGUAL_LANGUAGES, type BilingualPreferences } from './bilingual.ts';
 /**
  * The reader's chrome: everything around the page.
  *
@@ -35,7 +35,7 @@ import { ReaderIndicators } from './reader-indicators.tsx';
 import { ReaderSettings } from './custom-reader-settings.tsx';
 import { SourceSwitch } from './custom-source-switch.tsx';
 import type { SpeechEngineKind } from '../render/speech.ts';
-import { Fragment, type CSSProperties, type ReactNode, type JSX, useLayoutEffect, useRef, useState } from 'react';
+import { Fragment, type CSSProperties, type ReactNode, type JSX, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Button, IconButton, SwitchRow } from './toolkit.tsx';
 import { Icon, type IconName } from './icon.tsx';
 import { ActionMenu } from './action-menu.tsx';
@@ -91,6 +91,7 @@ export interface ChromeState {
   bilingualAvailable?: boolean;
   bilingualOpen?: boolean;
   bilingualPreferences?: BilingualPreferences | null;
+  bilingualCss?: string;
   bilingualStatus?: 'idle' | 'loading' | 'error' | 'empty';
   /** 阅读记录 in 书籍信息: where this account has been in the book, newest first. */
   historyState?: 'loading' | 'ready' | 'offline' | 'error';
@@ -452,6 +453,10 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
             checked={bilingual.polish}
             onChange={(polish) => handlers.onBilingualSetting?.({ polish })}
           />
+          <BilingualCssEditor
+            saved={state.bilingualCss ?? ''}
+            onSave={(bilingualCss) => handlers.onSetting({ bilingualCss })}
+          />
           {state.bilingualStatus === 'loading' && <p role="status">{t('reader.bilingual.loading')}</p>}
           {state.bilingualStatus === 'empty' && <p role="status">{t('reader.bilingual.empty')}</p>}
           {state.bilingualStatus === 'error' && (
@@ -660,6 +665,33 @@ export function ReaderChrome({ state, stage, handlers, tools }: ReaderChromeProp
         <ReaderSettings controls={settingsControls} key={`${state.settingsTab}-${state.layout}`} state={state} handlers={handlers} />
       )}
     </>
+  );
+}
+
+function BilingualCssEditor({ saved, onSave }: { saved: string; onSave(css: string): void }): JSX.Element {
+  const id = useId();
+  const [draft, setDraft] = useState(saved);
+  return (
+    <div className="field is-stacked">
+      <label htmlFor={id}>{t('reader.bilingual.css')}</label>
+      <textarea
+        id={id}
+        aria-describedby={`${id}-hint`}
+        rows={3}
+        maxLength={BILINGUAL_CSS_LIMIT}
+        value={draft}
+        placeholder="color: var(--reader-accent);"
+        spellCheck={false}
+        dir="ltr"
+        onChange={(event) => setDraft(event.currentTarget.value)}
+      />
+      <small id={`${id}-hint`} className="muted">
+        {t('reader.bilingual.cssHint')}
+      </small>
+      <Button disabled={draft.trim() === saved} onClick={() => onSave(draft.trim())}>
+        {t('common.action.save')}
+      </Button>
+    </div>
   );
 }
 

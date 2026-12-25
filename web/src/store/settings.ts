@@ -108,6 +108,7 @@ export interface AppSettings extends ViewSettings {
   txtEncoding: string;
   autoCache: boolean;
   autoCacheChapters: number;
+  bilingualCss: string;
   /** Only meaningful for fixed-layout books. */
   comicDirection: 'ltr' | 'rtl';
   /**
@@ -183,6 +184,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   txtEncoding: '',
   autoCache: true,
   autoCacheChapters: 3,
+  bilingualCss: '',
   comicDirection: 'ltr',
   focus: false,
   paper: 'theme',
@@ -215,6 +217,7 @@ export class SettingsStore {
         delete parsed.liquidGlass;
         this.settings = { ...DEFAULT_APP_SETTINGS, ...parsed };
         normalizeReaderPreferences(this.settings, parsed, DEFAULT_APP_SETTINGS);
+        if (typeof this.settings.bilingualCss !== 'string') this.settings.bilingualCss = '';
         for (const { key } of READOUT_FIELDS) {
           if (!READOUT_OPTIONS.some((option) => option.value === this.settings[key])) {
             this.settings[key] = DEFAULT_APP_SETTINGS[key];

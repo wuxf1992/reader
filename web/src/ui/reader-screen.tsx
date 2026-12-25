@@ -2542,6 +2542,7 @@ export class ReaderScreen {
       },
     });
     this.view.applySettings(this.viewSettings());
+    this.view.setBilingualCss(this.settings.bilingualCss);
 
     if (doc.layout === 'reflowable') {
       // On the *scroll container*, which is the host element and not the stage
@@ -3659,6 +3660,7 @@ export class ReaderScreen {
     patch = withThemeMemory(this.settings, patch);
     this.options.onSettingsChange(patch);
     Object.assign(this.settings, patch);
+    if (patch.bilingualCss !== undefined) this.view?.setBilingualCss(patch.bilingualCss);
     if ('readingTheme' in patch || 'paper' in patch || 'paperFollowsDark' in patch) this.applyReadingTheme();
     // Reading information changes only the chrome, never the book's pagination.
     if (
@@ -3673,6 +3675,7 @@ export class ReaderScreen {
             'autoCacheChapters',
             'lastDayTheme',
             'lastNightTheme',
+            'bilingualCss',
           ].includes(key) && !READOUT_FIELDS.some((field) => field.key === key),
       )
     ) {
@@ -4185,6 +4188,7 @@ export class ReaderScreen {
     this.chrome = {
       ...this.chrome,
       ...patch,
+      bilingualCss: this.settings.bilingualCss,
       sourceName: this.content?.sourceName ?? '',
       chapterUrl:
         this.content?.items.find((item) => item.href === (patch.currentSectionId ?? this.chrome.currentSectionId))

@@ -1,4 +1,5 @@
 import { digestKeys, sha256 } from './custom-ai-digest.ts';
+import { finalAiText, requestAiCompletion } from './ai-response.ts';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AppContext } from '../http/context.ts';
 import type { AssetPayload, ContentItem, Manifest } from '../indexer/formats/index.ts';
@@ -440,8 +441,9 @@ export class AiCompanionService {
         digestHash,
         c.model,
       );
-      if (hit) {
-        recap = hit.recap;
+      const cached = finalAiText(hit?.recap);
+      if (cached) {
+        recap = cached;
         recapCached = true;
       } else {
         recap = await this.synthesizeRecap(
@@ -884,20 +886,28 @@ export class AiCompanionService {
     const feature = meta.feature ?? 'companion_digest';
     let response: Response;
     try {
-      response = await fetch(url, {
-        method: 'POST',
-        redirect: 'error',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${c.apiKey}` },
-        body: JSON.stringify({
-          model: c.model,
-          temperature: 0.2,
-          messages: [
-            { role: 'system', content: system },
-            { role: 'user', content: prompt },
-          ],
-        }),
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
-      });
+      const requestSignal = signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(120_000)])
+        : AbortSignal.timeout(120_000);
+      response = await requestAiCompletion(
+        (extra) =>
+          fetch(url, {
+            method: 'POST',
+            redirect: 'error',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${c.apiKey}` },
+            body: JSON.stringify({
+              model: c.model,
+              temperature: 0.2,
+              ...extra,
+              messages: [
+                { role: 'system', content: system },
+                { role: 'user', content: prompt },
+              ],
+            }),
+            signal: requestSignal,
+          }),
+        c.thinkingMode,
+      );
     } catch (error) {
       this.log?.error({ err: error, url: parsed.origin + parsed.pathname }, 'ai companion request failed');
       this.usage.record({
@@ -938,8 +948,8 @@ export class AiCompanionService {
       usage?: Record<string, unknown>;
     };
     const tokens = extractTokenUsage(body);
-    const text = body.choices?.[0]?.message?.content;
-    if (typeof text !== 'string' || !text.trim()) {
+    const text = finalAiText(body.choices?.[0]?.message?.content);
+    if (!text) {
       this.usage.record({
         userId,
         bookId: meta.bookId ?? null,
@@ -962,7 +972,7 @@ export class AiCompanionService {
       status: 200,
       elapsedMs,
     });
-    return text.trim();
+    return text;
   }
 }
 
