@@ -166,6 +166,17 @@ git merge-tree --write-tree custom "$reader_target"
 
 已推送并发布 `custom-release-back-20261225`。保留旧资源，源站 336 个文件逐一核对通过，公网三个入口、两份脚本和样式一致。后端健康且未重启。前端回滚使用 `/opt/reader/backups/web-back-20261225-df6e76a-20261225-033906` 下的 web 和 player。
 
+### 阅读器、TV 与播放器返回路径（2026-12-25）
+
+整合分支提交 `abb39ad`、`dbf6d6c`，基于 `9906d9a`，上游基线仍为 `6933d78`。服务端、数据和插件不变。
+
+- 阅读器正常关闭和开书失败都用 `usePageBack('/shelf')`，进度刷新仍由 ReaderPage 卸载处理。播放器歌词、队列和章节复用 `registerBackLayer`，先退到当前曲目或章节的主播放器，再退出。验证 `reader-page-leave`、`custom-page-back`、`custom-player-back`、`back-layers`。
+- TV 选集页的按钮和浏览器后退共享关闭逻辑。关闭时递增现有请求序号，忽略迟到的播放地址。重复点当前标签不压入历史。媒体服务在保存和取播放授权之后都核对发起页面地址。MediaFoldersPage 只为音频打开内嵌播放器，视频直接交给独立播放器。验证 `tv-page`、`media-player`、`media-folders`。
+- 独立播放器不挂主站路由。同源跳转用一次性随机标记关联当前标签页，sessionStorage 只保存标记。也可通过浏览器提供的上一条 Reader 地址确认来源。无法确认时按原有媒体库、TV 点播或直播地址返回。跨站 HTTP 播放器不附加标记。验证 `video-player-client` 与真实浏览器的书源 → 播放器 → 原书源。
+- 上游若已支持相同的页面返回、面板退层或异步取消，先跑上述回归，通过后删除对应定制。唯一新增的上游生产文件接入点是 MediaFoldersPage。已有文件差异从 110 个、8444 行增至 111 个、8491 行。历史逆向预演仍为 59 个文件、143 块，不推断未来冲突数量。
+
+本地验证通过。Web 类型检查、生产构建、21 个测试文件共 186 项、Chromium 与 WebKit 的开书返回和同站书源返回、应用回归 68 张截图。未重跑全量测试，未验证真机投屏、Android APK 或真实跨站 HTTP 播放。此条记录为整合分支验证，未发布。
+
 ## 必须保留或验证的定制
 
 | 定制 | 维护入口与验证重点 |
