@@ -153,6 +153,19 @@ git merge-tree --write-tree custom "$reader_target"
 
 线上沿用第一轮挂载目录，回滚使用 `/opt/reader/backups/web-modules-20261224-f14673c-20261225-032453` 下的 web 和 player。源站 336 个文件与构建产物逐一一致，独立播放器入口、公网入口、服务工作线程、两个脚本和样式已核验，后端健康且未重启。
 
+### Web 返回路径与离线更新（2026-12-25）
+
+修复提交 `df6e76a`，沿用上游 `6933d78`。只修改 Web，服务端、数据和插件不变。上一个正式版本为 `custom-release-viewport-20261224`。
+
+- `shared/ui/custom-page-back.tsx` 统一书源、文件管理、搜索、影音详情和媒体库表单的返回。路由根挂载一次 PageBackScope，最多记住 100 个历史索引对应的路径，不持久化搜索词和表单。页面箭头跳过本次会话已知的同路径筛选项，浏览器前后退保留单步行为。显式父页只在上一页路径匹配时退栈，否则替换当前条目。刷新后无法推断此前各筛选项的路径。旧页面保存结束时核对路由键，避免带走新页面。
+- `LayerBackBoundary` 仍负责弹窗逐层返回。删除书源完成后先卸载确认框。媒体库新建后进入任务页替换创建表单。核对书架 → 搜索 → 详情、我的 → 设置、书源、目录、媒体库取消与保存、深链及浏览器前进后退。上游若提供统一返回组件，先在上游实现上跑 `custom-page-back`、`back-layers`、`media-list-return` 和 `media-tasks-route` 再退场。
+- `custom-pwa-update.ts` 允许另一标签已经激活新版时离线保存并刷新。手动和横幅入口都在保存未超时时才提示启用，回归在 `pwa.test.ts`。移除播放器五个未引用变量。
+- 对比上轮，已有上游生产文件差异从 107 个、8395 行变为 110 个、8444 行。新增三个上游接入点是 LibraryPage、MediaLibrariesPage 和 MediaLibraryEditorPages。同基线逆向预演由 56 个文件 138 块变为 59 个文件 143 块，增量在 LibraryPage、MediaPageFrame、MediaPlayerPage、SearchPage。合并时保留上游文案和页面结构，核对上述返回入口。该历史预演不预测下次冲突数。
+
+类型检查、生产构建、26 个文件共 230 项相关测试、Chromium 与 WebKit 手机和桌面返回路径、根路径和子路径 PWA 离线更新、应用界面 68 张截图检查通过。未运行全量测试、真机投屏和 Android APK 测试。
+
+已推送并发布 `custom-release-back-20261225`。保留旧资源，源站 336 个文件逐一核对通过，公网三个入口、两份脚本和样式一致。后端健康且未重启。前端回滚使用 `/opt/reader/backups/web-back-20261225-df6e76a-20261225-033906` 下的 web 和 player。
+
 ## 必须保留或验证的定制
 
 | 定制 | 维护入口与验证重点 |
