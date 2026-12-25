@@ -192,4 +192,19 @@ it('pairs WebKit returns only once in the same tab without forwarding the source
   expect(history.back).toHaveBeenCalledOnce();
   navigateToVideo('http://player.example/device-player.html'+fragment);
   expect(assign.mock.calls[1]![0]).not.toContain('handoff');
+  const replace = vi.fn();
+  vi.stubGlobal('location', { origin: 'https://reader.example', hash: '#/media/video/player?item=a&part=b', assign, replace });
+  navigateToVideo('https://reader.example/device-player.html'+fragment, { replace: true });
+  expect(replace).toHaveBeenCalledOnce();
+  expect(replace.mock.calls[0]![0]).not.toContain('handoff');
+  const restored = new LibraryPlayerClient(
+    '#' +
+      new URLSearchParams({
+        library: 'https://reader.example/reader',
+        grant,
+        part: 'part-1',
+        back: 'https://reader.example/reader/#/media/video/player?item=a&part=b',
+      }),
+  );
+  expect(restored.back).toBe('https://reader.example/reader/#/media/video');
 });

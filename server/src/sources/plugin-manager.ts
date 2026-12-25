@@ -1,5 +1,5 @@
 import { extensionPage, extensionValues, type PluginExtensions } from './extensions.ts';
-import { realpath, stat } from 'node:fs/promises';
+import { realpath, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { Db } from '../db/index.ts';
 import { AppError } from '../lib/errors.ts';
@@ -42,6 +42,8 @@ export interface PluginInfo {
   runtime: PluginRuntimeStatus | null;
   error?: { code: string; message: string };
 }
+
+const INSTALLED_FOLDER = /^installed:([a-f0-9-]{36}):((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)$/;
 
 function pluginError(status: number, code: string, message: string): AppError {
   return new AppError(status, code, message);
@@ -260,7 +262,8 @@ export class PluginManager {
       }
     }
     try {
-      if (oldPlugin?.manifest.version === plugin.manifest.version) {
+      const previousVersion = oldPlugin?.manifest.version;
+      if (previousVersion === plugin.manifest.version) {
         throw pluginError(
           409,
           'PLUGIN_ALREADY_INSTALLED',
@@ -308,10 +311,15 @@ export class PluginManager {
         throw error;
       }
       await previous?.plugin?.close();
+      if (oldPlugin && oldPlugin !== previous?.plugin) {
+        await oldPlugin.close();
+        oldPlugin = undefined;
+      }
+      await this.removeSupersededFolder(row.folder);
       return {
         ...this.info({ ...row, folder, enabled: 1 }),
         updated: true,
-        previousVersion: oldPlugin?.manifest.version,
+        previousVersion: previousVersion,
       };
     } finally {
       if (oldPlugin && oldPlugin !== previous?.plugin) await oldPlugin.close();
@@ -426,8 +434,25 @@ export class PluginManager {
     }
   }
 
+  private async removeSupersededFolder(folder: string): Promise<void> {
+    const installed = INSTALLED_FOLDER.exec(folder);
+    if (!installed) return;
+    const prefix = `installed:${installed[1]!}:`;
+    if (this.rows().some((row) => row.folder.startsWith(prefix))) return;
+    try {
+      const data = await realpath(this.dataDir);
+      const root = await realpath(join(data, 'plugins'));
+      const workspace = await realpath(join(root, installed[1]!));
+      if (inside(data, root) && inside(root, workspace)) {
+        await rm(workspace, { recursive: true, force: true });
+      }
+    } catch {
+      /* Cleanup failure must not affect an already committed plugin upgrade. */
+    }
+  }
+
   private async packageDirectory(folder: string): Promise<string> {
-    const installed = /^installed:([a-f0-9-]{36}):((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)$/.exec(folder);
+    const installed = INSTALLED_FOLDER.exec(folder);
     if (installed) {
       const data = await realpath(this.dataDir);
       const root = await realpath(join(data, 'plugins'));

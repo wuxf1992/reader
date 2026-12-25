@@ -87,6 +87,10 @@ test('uploading a new version upgrades the existing plugin and retains source co
   assert.equal(upgraded.version, '1.1.0');
   assert.equal(upgraded.enabled, true);
   assert.notEqual(upgraded.folder, old.folder);
+  const oldUuid = old.folder!.split(':')[1]!;
+  const newUuid = upgraded.folder!.split(':')[1]!;
+  assert.deepEqual(await readdir(join(f.root, 'plugins')), [newUuid]);
+  await assert.rejects(access(join(f.root, 'plugins', oldUuid)));
   assert.equal(f.db.all('SELECT * FROM installed_plugins').length, 1);
   assert.equal(
     f.db.get<{ config_json: string }>("SELECT config_json FROM source_instances WHERE id = 'keep'")?.config_json,
@@ -193,6 +197,7 @@ test('npm name installs through a registry and auto-enables the downloaded scope
     assert.equal(updated.version, version);
     assert.equal(updated.updated, true);
     assert.equal(f.manager.list().length, 1);
+    assert.deepEqual(await readdir(join(f.root, 'plugins')), [updated.folder!.split(':')[1]!]);
   } finally {
     if (previous === undefined) delete process.env.npm_config_registry;
     else process.env.npm_config_registry = previous;

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createHashRouter, RouterProvider, useLocation } from 'react-router-dom';
 import { expect, it, vi } from 'vitest';
-import { PageBackScope, usePageBack } from '../src/shared/ui/custom-page-back.tsx';
+import { PageBackLink, PageBackScope, usePageBack } from '../src/shared/ui/custom-page-back.tsx';
 import { MediaPageFrame } from '../src/features/media/components/MediaPageFrame.tsx';
 import { render } from '../src/shared/ui/render-root.ts';
 
@@ -77,6 +77,39 @@ it('returns through search results and skips filter entries without duplicating 
     });
     expect(location.hash).toBe('#/me');
     expect(history.state.idx).toBe(2);
+  } finally {
+    act(() => render(null, root));
+    router.dispose();
+    root.remove();
+    history.replaceState(null, '', '/');
+  }
+});
+
+it('forwards caller onClick on PageBackLink and respects preventDefault', async () => {
+  history.replaceState(null, '', '#/shelf');
+  const clicked = vi.fn((event: React.MouseEvent<HTMLAnchorElement>) => event.preventDefault());
+  const router = createHashRouter([
+    {
+      path: '*',
+      element: (
+        <PageBackScope>
+          <PageBackLink to="/" onClick={clicked}>
+            back
+          </PageBackLink>
+        </PageBackScope>
+      ),
+    },
+  ]);
+  const root = document.createElement('div');
+  document.body.append(root);
+  try {
+    await act(async () => render(<RouterProvider router={router} />, root));
+    await act(async () => {
+      root.querySelector<HTMLAnchorElement>('a')!.click();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(clicked).toHaveBeenCalledOnce();
+    expect(router.state.location.pathname).toBe('/shelf');
   } finally {
     act(() => render(null, root));
     router.dispose();

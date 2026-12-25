@@ -62,8 +62,12 @@ export function libraryPlaybackUrl(
 // WebKit may hide the previous entry. Pair a same-tab handoff without storing its URL or ticket.
 const handoffKey = 'reader.video.handoff';
 
-export function navigateToVideo(url: string) {
+export function navigateToVideo(url: string, options?: { replace?: boolean }) {
   const target = new URL(url);
+  if (options?.replace) {
+    window.location.replace(target.href);
+    return;
+  }
   if (target.origin === location.origin && location.hash.startsWith('#/')) {
     try {
       const id = newId();

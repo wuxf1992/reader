@@ -1008,7 +1008,7 @@ export class MediaPlayer extends EventTarget {
     parts: Array<{ part: Part; title: string; video: boolean; credit?: string }>,
     index = 0,
     nativeVideo = false,
-    options: { autoplay?: boolean; signal?: AbortSignal; openControls?: boolean } = {},
+    options: { autoplay?: boolean; signal?: AbortSignal; openControls?: boolean; replaceVideo?: boolean } = {},
   ): Promise<void> {
     if (options.signal?.aborted) return;
     this.restoreNative = false;
@@ -1026,8 +1026,10 @@ export class MediaPlayer extends EventTarget {
         selected.part.id,
         options.signal,
       );
-      if (generation === this.generation && !options.signal?.aborted && window.location.href === origin)
-        navigateToVideo(url);
+      if (generation === this.generation && !options.signal?.aborted && window.location.href === origin) {
+        if (options.replaceVideo) navigateToVideo(url, { replace: true });
+        else navigateToVideo(url);
+      }
       return;
     }
     const session = await (options.signal
