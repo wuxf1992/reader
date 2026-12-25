@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { topBackLayer } from '../src/ui/back-layers.ts';
 import { act } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -554,4 +555,25 @@ it('switches local TV history with the account and ignores unscoped history', as
     localStorage.removeItem(key);
     localStorage.removeItem('reader.tv.vodHistory');
   }
+});
+
+it.each(['button', 'browser'])('ignores a late playback ticket after returning via %s', async (method) => {
+  const api = mount();
+  await vi.waitFor(() => expect(root.querySelector('.tv-results button')).toBeTruthy());
+  await act(async () => root.querySelector<HTMLButtonElement>('.tv-results button')!.click());
+  let release!: () => void;
+  const play = api.sourcePage.getMockImplementation()!;
+  api.sourcePage.mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => { release = resolve; });
+    return play(...args);
+  });
+  await act(async () => root.querySelector<HTMLButtonElement>('.tv-episodes button')!.click());
+  await act(async () => {
+    if (method === 'browser') topBackLayer()!.back();
+    else root.querySelector<HTMLButtonElement>('.tv-list-section > header button')!.click();
+  });
+  expect(root.querySelector('.tv-results')).toBeTruthy();
+  await act(async () => release());
+  expect(root.querySelector('[data-player]')).toBeNull();
+  expect(root.querySelector<HTMLButtonElement>('.tv-results button')?.disabled).toBe(false);
 });

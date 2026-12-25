@@ -12,6 +12,7 @@ import {
   LibraryPlayerClient,
   SourcePlayerClient,
   buildPlayerHash,
+  returnToReader,
   resolveHttpsFallback,
   workspaceItems,
   type Video,
@@ -649,13 +650,13 @@ export function VodPlayerView({
               if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
               event.preventDefault();
               if (!library) {
-                location.replace(back);
+                returnToReader(base, back);
                 return;
               }
               void persist()
                 .then(() => library.close())
                 .catch(() => {})
-                .finally(() => location.replace(back));
+                .finally(() => returnToReader(base, back));
             }}
           >
             <Icon name="chevron-left" size={20} />

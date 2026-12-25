@@ -7,7 +7,8 @@ import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { PlaybackControls, type PlaybackPanel } from '../components/playback-controls.tsx';
 import { VideoControls } from '../components/video-controls.tsx';
 import { restorePlaybackEntries } from '../services/restore-playback.ts';
-import { useEffect, useState } from 'react';
+import { registerBackLayer } from '../../../ui/back-layers.ts';
+import { useCallback, useEffect, useState } from 'react';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
 import { resolveAppTheme, themes } from '../../../shared/theme/theme.ts';
 import { useThemeState } from '../../../shared/theme/use-theme.ts';
@@ -94,17 +95,21 @@ export function MediaPlayerPage() {
       });
     return () => controller.abort();
   }, [runtime, params]);
-  // Legacy playback keeps the expanded player open when leaving queue/lyrics/
-  // chapter sub-panels; only the main player view exits back to the catalogue.
-  const back = () => {
-    if (requested !== 'main') {
-      navigate(here('main'), { replace: true });
-      return;
-    }
-    leave();
-  };
+  // Panel changes replace the URL. Browser Back must close the panel before leaving playback.
+  const mainPath = here('main');
+  const closePanel = useCallback(() => navigate(mainPath, { replace: true }), [mainPath, navigate]);
+  const panelRef = useCallback(
+    (node: HTMLDivElement | null) => (node ? registerBackLayer(node, closePanel) : undefined),
+    [closePanel],
+  );
+  const back = requested === 'main' ? leave : closePanel;
   return (
-    <div className={rootClassName} data-theme={immersiveTheme} data-mode={immersiveTheme ? 'dark' : undefined}>
+    <div
+      ref={active && !video && !restoreError && requested !== 'main' ? panelRef : undefined}
+      className={rootClassName}
+      data-theme={immersiveTheme}
+      data-mode={immersiveTheme ? 'dark' : undefined}
+    >
       {videoPage && (
         <header className="media-heading">
           <button

@@ -1015,16 +1015,19 @@ export class MediaPlayer extends EventTarget {
     const selected = parts[index];
     if (!selected) return;
     const generation = ++this.generation;
+    const origin = window.location.href;
     this.pause();
     await this.flush();
     if (generation !== this.generation || options.signal?.aborted) return;
     if (selected.video && !nativeVideo) {
+      if (window.location.href !== origin) return;
       const url = await this.api.videoPlayer(
         parts.filter((entry) => entry.video).map((entry) => entry.part.id),
         selected.part.id,
         options.signal,
       );
-      if (generation === this.generation && !options.signal?.aborted) navigateToVideo(url);
+      if (generation === this.generation && !options.signal?.aborted && window.location.href === origin)
+        navigateToVideo(url);
       return;
     }
     const session = await (options.signal

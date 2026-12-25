@@ -46,7 +46,7 @@ function setup() {
       path.startsWith('assets/') ? Promise.resolve({}) : request(path, ...args),
     streamUrl: (s: Playback) => s.streamUrl,
   } as unknown as MediaApi;
-  return { player: trackPlayer(new MediaPlayer(api)), request, playback };
+  return { player: trackPlayer(new MediaPlayer(api)), request, playback, videoPlayer: vi.mocked(api.videoPlayer) };
 }
 function ready(player: MediaPlayer) {
   player.audio.dispatchEvent(new Event('loadedmetadata'));
@@ -95,6 +95,26 @@ describe('media playback lifecycle', () => {
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
     expect(player.video.src).not.toContain('proxy=1');
     await player.stop();
+  });
+  it.each(['save', 'grant'])('does not open video when leaving during %s', async (stage) => {
+    vi.mocked(navigateToVideo).mockClear();
+    const { player, videoPlayer } = setup();
+    const before = location.href;
+    const leave = () => history.replaceState(null, '', '#/me');
+    videoPlayer.mockImplementationOnce(async () => {
+      leave();
+      return 'https://reader.example/reader/device-player.html#grant=scoped';
+    });
+    try {
+      const pending = player.play([{ ...part('film'), video: true }]);
+      if (stage === 'save') leave();
+      await pending;
+      expect(videoPlayer).toHaveBeenCalledTimes(stage === 'save' ? 0 : 1);
+      expect(navigateToVideo).not.toHaveBeenCalled();
+    } finally {
+      history.replaceState(null, '', before);
+      await player.stop();
+    }
   });
   it('saves audio progress before handing off a video', async () => {
     const { player, request } = setup();

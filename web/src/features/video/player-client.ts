@@ -105,6 +105,18 @@ export function workspaceItems(page: ExtensionPage): VideoItem[] {
       id: JSON.stringify(item.forms?.[0]?.values ?? item.title),
     }));
 }
+// The standalone player is outside React Router. Only pop a verified Reader entry.
+export function returnToReader(base: string, fallback: string) {
+  const navigation = (
+    window as Window & {
+      navigation?: { currentEntry: { index: number } | null; entries(): { url: string | null }[] };
+    }
+  ).navigation;
+  const previous = navigation?.entries()[(navigation.currentEntry?.index ?? 0) - 1]?.url;
+  if (previous?.startsWith(base.replace(/\/$/, '') + '/#/')) history.back();
+  else location.replace(fallback);
+}
+
 export function buildPlayerHash(title: string, url: string, kind: 'hls' | 'file', mode: 'live' | 'vod'): string {
   const params = new URLSearchParams(location.hash.replace(/^#/, ''));
   params.set('url', url);

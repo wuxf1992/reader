@@ -12,6 +12,7 @@ import { playSourceVideo, preloadVideoEngines, type SourceTracks } from '../sour
 import { playerEndpoint } from '../sources/device-playback.ts';
 import {
   buildPlayerHash,
+  returnToReader,
   parseLivePrefs,
   resolveHttpsFallback,
   workspaceItems,
@@ -1534,7 +1535,7 @@ export function LivePlayerView({ client, onSwitchToVod }: { client: SourcePlayer
                 onClick={(event) => {
                   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
                   event.preventDefault();
-                  location.replace(back);
+                  returnToReader(base, back);
                 }}
               >
                 <Icon name="chevron-left" size={20} />

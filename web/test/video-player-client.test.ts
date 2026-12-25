@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   LibraryPlayerClient,
+  returnToReader,
   SourcePlayerClient,
   parseLivePrefs,
   playerJson,
@@ -149,4 +150,27 @@ it('starts source playback immediately from fragment without blocking on /info H
     outputs: [{ title: '直播偏好', format: 'json', text: JSON.stringify({ version: 'abc123', favorites: ['CCTV1'], demoted: ['bad1'], preferred: { CCTV1: 'good1' } }) }],
   });
   expect(prefs).toEqual({ version: 'abc123', favorites: ['CCTV1'], demoted: ['bad1'], preferred: { CCTV1: 'good1' } });
+});
+
+it('returns to the actual Reader entry and falls back for new tabs and unrelated origins', () => {
+  const back = vi.fn(),
+    replace = vi.fn();
+  vi.stubGlobal('history', { back });
+  vi.stubGlobal('location', { replace });
+  const base = 'https://reader.example/reader';
+  const fallback = base + '/#/tv';
+  vi.stubGlobal('navigation', undefined);
+  returnToReader(base, fallback);
+  for (const url of [
+    null,
+    'https://reader.example.evil/reader/#/tv',
+    base + '/other/#/tv',
+    base + '/#/sources?q=book',
+  ]) {
+    vi.stubGlobal('navigation', { currentEntry: { index: 1 }, entries: () => [{ url }, {}] });
+    returnToReader(base, fallback);
+  }
+  expect(back).toHaveBeenCalledOnce();
+  expect(replace).toHaveBeenCalledTimes(4);
+  expect(replace).toHaveBeenCalledWith(fallback);
 });

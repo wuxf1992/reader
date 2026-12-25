@@ -282,16 +282,6 @@ function ScopedTvPage({
     (node: HTMLElement | null) => (node ? registerBackLayer(node, () => setSourceMgrOpen(false)) : undefined),
     [],
   );
-  const episodesRef = useCallback(
-    (node: HTMLElement | null) =>
-      node
-        ? registerBackLayer(node, () => {
-            setEpisodes(undefined);
-            setPlayback(undefined);
-          })
-        : undefined,
-    [],
-  );
   const [liveMenuOpen, setLiveMenuOpen] = useState(false);
   const [sourceMgrOpen, setSourceMgrOpen] = useState(false);
   const [customSources, setCustomSources] = useState<CustomLiveSourceItem[]>([]);
@@ -311,6 +301,18 @@ function ScopedTvPage({
   const [ruleFilter, setRuleFilter] = useState<RuleFilter>('supported');
   const [probeReport, setProbeReport] = useState<ProbeReport | undefined>();
   const generation = useRef(0);
+  const closeEpisodes = useCallback(() => {
+    // An outstanding play request must not reopen the player after Back.
+    generation.current++;
+    setBusy('');
+    setError('');
+    setEpisodes(undefined);
+    setPlayback(undefined);
+  }, [setBusy, setError]);
+  const episodesRef = useCallback(
+    (node: HTMLElement | null) => (node ? registerBackLayer(node, closeEpisodes) : undefined),
+    [closeEpisodes],
+  );
   const m3uTimer = useRef<number | undefined>(undefined);
   const liveSearchTimer = useRef<number | undefined>(undefined);
   const displayedLive = useRef<ExtensionPage | undefined>(undefined);
@@ -503,6 +505,7 @@ function ScopedTvPage({
     setEpisodes(undefined);
     setActiveChannelTitle('');
     setLiveMenuOpen(false);
+    setSourceMgrOpen(false);
     if (source && enabled && mode === 'live') {
       loadLive(liveSource, group, channelQuery, false, false, onlyFavorites);
     }
@@ -628,6 +631,7 @@ function ScopedTvPage({
   }, [mode, source, enabled, live, liveSource, group, api, liveCacheKey]);
 
   function tab(value: string) {
+    if (mode === value) return;
     setParams(value === 'vod' ? {} : { tab: value });
   }
   function choose(form: ExtensionForm) {
@@ -1762,12 +1766,7 @@ function ScopedTvPage({
           <header>
             <h2>{episodes ? episodes.title : (active.sections?.[0]?.title ?? t('customMedia.program'))}</h2>
             {episodes && (
-              <Button
-                onClick={() => {
-                  setEpisodes(undefined);
-                  setPlayback(undefined);
-                }}
-              >
+              <Button onClick={closeEpisodes}>
                 {t('customMedia.backList')}
               </Button>
             )}

@@ -48,11 +48,12 @@ export function MediaFoldersPage() {
     setParams(values, { replace: true });
   };
   const play = async (parts: Part[], index: number, title: string) => {
-    runtime.player.play(
+    const started = runtime.player.play(
       parts.map((part) => ({ part, title: `${title} · ${part.title}`, video: channel === 'video' })),
       index,
     );
-    navigate(`/media/${channel}/player`);
+    if (channel !== 'video') navigate(`/media/${channel}/player`);
+    await started;
   };
   return (
     <MediaPageFrame

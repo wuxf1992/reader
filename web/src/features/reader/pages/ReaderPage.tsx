@@ -1,7 +1,8 @@
 import { formatApiError, useI18n } from '../../../shared/i18n/index.ts';
 import { Button } from '../../../ui/toolkit.tsx';
 import { useEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { usePageBack } from '../../../shared/ui/custom-page-back.tsx';
+import { useLocation, useParams } from 'react-router-dom';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { ReaderScreen } from '../../../ui/reader-screen.tsx';
 import type { Book } from '../../../api/types.ts';
@@ -11,16 +12,11 @@ import { resolveReaderBook } from '../resolve-book.ts';
 export function ReaderPage() {
   const runtime = useRuntime();
   const { t } = useI18n();
-  const navigate = useNavigate();
   const { bookId = '' } = useParams();
   const location = useLocation();
-  // A deep link or a cold PWA start has no entry to go back to: 返回 goes to the shelf instead of leaving the app.
-  const firstEntry = (window.history.state?.idx ?? (location.key === 'default' ? 0 : 1)) === 0;
-  const back = useRef<() => void>(() => undefined);
-  back.current = () => {
-    if (firstEntry) navigate('/shelf', { replace: true });
-    else navigate(-1);
-  };
+  const leave = usePageBack('/shelf');
+  const back = useRef(leave);
+  back.current = leave;
   // 读书笔记 opens a book at one note: the place rides in the navigation state, read once.
   const openAt = useRef(typeof location.state?.openAt === 'string' ? (location.state.openAt as string) : '');
   const host = useRef<HTMLDivElement>(null);
@@ -91,7 +87,7 @@ export function ReaderPage() {
           void runtime.queryClient.invalidateQueries({ queryKey: ['shelf'] });
         });
     };
-  }, [runtime, book, navigate]);
+  }, [runtime, book]);
   if (error)
     return (
       <div className="page-state" role="alert">
