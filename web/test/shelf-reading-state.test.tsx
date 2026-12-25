@@ -101,6 +101,20 @@ afterEach(() => {
   });
 });
 
+it('skips an unchanged shelf and can clear the applied query after erasing the draft', async () => {
+  paint('/shelf?q=night');
+  await act(async () => root.querySelector<HTMLButtonElement>('.shelf-state-filter button')!.click());
+  expect(location).toBe('?q=night');
+  const input = root.querySelector<HTMLInputElement>('.shelf-search input')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(input.value).toBe('');
+  await act(async () => root.querySelector<HTMLButtonElement>('.search-clear')!.click());
+  expect(new URLSearchParams(location).has('q')).toBe(false);
+});
+
 it('filters by reading state and by one 分组, keeping both in the URL', async () => {
   paint('/shelf?status=want');
   expect(shelfCalls.at(-1)?.[3]).toEqual({ status: 'want' });

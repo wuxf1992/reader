@@ -204,7 +204,7 @@ export function ShelfPage() {
       nextTag = next.tag === undefined ? tag : (next.tag ?? undefined);
     const nextPage = next.page ?? 1,
       nextSort = next.sort ?? sort;
-    prepareMotion(
+    const changed = prepareMotion(
       {
         page: nextPage,
         sort: nextSort,
@@ -215,6 +215,7 @@ export function ShelfPage() {
       },
       animate,
     );
+    if (!changed) return;
     skipRestore();
     setParams(
       {
@@ -237,7 +238,7 @@ export function ShelfPage() {
   };
   const clearSearch = () => {
     setSearch('');
-    go({ q: '' });
+    if (queryText) go({ q: '' });
   };
   const clearFilters = () => go({ status: null, series: null, tag: null }, true);
   useEffect(() => {
@@ -370,7 +371,7 @@ export function ShelfPage() {
             value={search}
             onChange={(event) => setSearch(event.currentTarget.value)}
           />
-          {search && (
+          {(search || queryText) && (
             <button type="button" className="search-clear" aria-label={t('shelf.search.clear')} onClick={clearSearch}>
               <Icon name="close" />
             </button>

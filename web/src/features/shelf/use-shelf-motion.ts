@@ -65,7 +65,8 @@ export function useShelfMotion(runtime: AppRuntime, view: ShelfView, query: Retu
 
   function prepareMotion(next: ShelfView, animate: boolean) {
     const targetIdentity = identity(next);
-    if (targetIdentity !== currentIdentity) {
+    const changed = targetIdentity !== currentIdentity;
+    if (changed) {
       const grid = gridRef.current;
       if (animate) {
         const scroller = grid?.closest<HTMLElement>('.shelf') ?? document.querySelector<HTMLElement>('.shelf-screen');
@@ -84,6 +85,7 @@ export function useShelfMotion(runtime: AppRuntime, view: ShelfView, query: Retu
         }
       }
     }
+    return changed;
   }
   return { gridRef, prepareMotion };
 }
