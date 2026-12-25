@@ -260,7 +260,11 @@ export class LibraryPlayerClient {
     this.grant = grant;
     this.selected = selected;
     const back = safeHttpUrl(params.get('back'), 8192);
-    this.back = back && new URL(back).origin === new URL(base).origin ? back : this.base + '/#/media/video';
+    const backUrl = back ? new URL(back) : undefined;
+    this.back =
+      backUrl && backUrl.origin === new URL(base).origin && !/^#\/media\/video\/player(?:[/?]|$)/.test(backUrl.hash)
+        ? back!
+        : this.base + '/#/media/video';
   }
   request<T>(path: string, body?: unknown, method?: string, signal?: AbortSignal) {
     return playerJson<T>(

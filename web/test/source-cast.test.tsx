@@ -59,18 +59,19 @@ it('Google Cast sends the original HLS URL and current position, without Reader 
       autoplay: true,
     });
     expect(pause).toHaveBeenCalledOnce();
-    // Closing and reopening the settings sheet must preserve the stop control.
+    // Closing and reopening the settings sheet must preserve both ready state and the stop control.
     getMediaSession.mockReturnValue({ media: { contentId: 'https://cdn.test/master.m3u8?token=keep' } });
     await act(async () => render(null, root));
     await act(async () => render(
       <SourceCastControls media={media} url="https://cdn.test/master.m3u8?token=keep" kind="hls" title="样片" />, root,
     ));
+    expect(button().textContent).toBe('Google Cast 投屏');
     await act(async () => [...root.querySelectorAll('button')].find((b) => b.textContent === '停止投屏')!.click());
     expect(endSession).toHaveBeenCalledWith(true);
-    await act(async () => button().click());
     let complete!: () => void;
     requestSession.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
     await act(async () => button().click());
+    expect(requestSession).toHaveBeenCalledTimes(2);
     await act(async () => render(
       <SourceCastControls media={media} url="https://cdn.test/next.mp4" kind="file" title="下一集" />, root,
     ));
@@ -80,9 +81,21 @@ it('Google Cast sends the original HLS URL and current position, without Reader 
     loadMedia.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
     await act(async () => button().click());
     expect(loadMedia).toHaveBeenCalledTimes(2);
+    // Closing the settings sheet while loadMedia finishes still pauses the active local video.
     await act(async () => render(null, root));
     await act(async () => complete());
-    expect(pause).toHaveBeenCalledOnce();
+    expect(pause).toHaveBeenCalledTimes(2);
+    // Tearing down the player itself (clearing media.current) prevents a late loadMedia from pausing.
+    await act(async () => render(
+      <SourceCastControls media={media} url="https://cdn.test/next.mp4" kind="file" title="下一集" />, root,
+    ));
+    loadMedia.mockImplementationOnce(() => new Promise<void>((resolve) => { complete = resolve; }));
+    await act(async () => button().click());
+    expect(loadMedia).toHaveBeenCalledTimes(3);
+    media.current = null;
+    await act(async () => render(null, root));
+    await act(async () => complete());
+    expect(pause).toHaveBeenCalledTimes(2);
   } finally {
     await act(async () => render(null, root));
     root.remove();

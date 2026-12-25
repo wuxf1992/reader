@@ -92,6 +92,10 @@ describe('media playback lifecycle', () => {
     const { player, playback } = setup();
     await player.play([{ ...part('film'), video: true }]);
     expect(navigateToVideo).toHaveBeenCalledWith('https://reader.example/reader/device-player.html#grant=scoped');
+    await player.play([{ ...part('film'), video: true }], 0, false, { replaceVideo: true });
+    expect(navigateToVideo).toHaveBeenLastCalledWith('https://reader.example/reader/device-player.html#grant=scoped', {
+      replace: true,
+    });
     expect(playback).not.toHaveBeenCalled();
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
     expect(player.video.src).not.toContain('proxy=1');

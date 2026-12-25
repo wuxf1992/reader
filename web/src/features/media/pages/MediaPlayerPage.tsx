@@ -88,7 +88,11 @@ export function MediaPlayerPage() {
     setRestoreError('');
     void restorePlaybackEntries(runtime.mediaApi, itemId, partId, controller.signal)
       .then(({ entries, index }) =>
-        runtime.player.play(entries, Math.max(0, index), false, { autoplay: false, signal: controller.signal }),
+        runtime.player.play(entries, Math.max(0, index), false, {
+          autoplay: false,
+          signal: controller.signal,
+          replaceVideo: true,
+        }),
       )
       .catch((reason) => {
         if (!controller.signal.aborted) setRestoreError(errorLiveText(reason, () => t('media.restore.failed')));

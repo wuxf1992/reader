@@ -10,6 +10,7 @@ export function PageBackScope({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     const index = window.history.state?.idx;
     if (!Number.isInteger(index)) return;
+    paths.current.delete(index);
     paths.current.set(index, location.pathname);
     if (paths.current.size > 100) paths.current.delete(paths.current.keys().next().value!);
   }, [location]);
@@ -40,6 +41,7 @@ export function usePageBack(target: string, fixedParent = false) {
 export function PageBackLink({
   to,
   fixedParent,
+  onClick,
   ...props
 }: Omit<LinkProps, 'to'> & { to: string; fixedParent?: boolean }) {
   const back = usePageBack(to, fixedParent);
@@ -49,7 +51,16 @@ export function PageBackLink({
       to={to}
       replace
       onClick={(event) => {
-        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        onClick?.(event);
+        if (
+          event.defaultPrevented ||
+          event.button !== 0 ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey ||
+          event.altKey
+        )
+          return;
         event.preventDefault();
         back();
       }}
