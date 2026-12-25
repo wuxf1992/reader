@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { Select } from '../../../ui/select.tsx';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
@@ -237,6 +238,8 @@ export function SourceEditorPage() {
           onConfirm={async () => {
             try {
               await mutations.remove.mutateAsync(sourceId);
+              // Release the confirmation layer before the router handles Back.
+              flushSync(() => setRemoving(false));
               goBack();
             } catch (reason) {
               notify(reason instanceof Error ? reason.message : t('sources.explore.deleteFailed'), { kind: 'error' });

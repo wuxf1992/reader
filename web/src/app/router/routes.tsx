@@ -1,3 +1,4 @@
+import { PageBackScope } from '../../shared/ui/custom-page-back.tsx';
 import { LayerBackBoundary } from './LayerBackBoundary.tsx';
 import { Navigate, Outlet, useSearchParams, type RouteObject } from 'react-router-dom';
 import { LIBRARY_PATH, librarySearchPath } from '../../shared/library-link.ts';
@@ -61,7 +62,9 @@ export const routes = [
     element: (
       <>
         <LayerBackBoundary />
-        <AppShell />
+        <PageBackScope>
+          <AppShell />
+        </PageBackScope>
       </>
     ),
     errorElement: <RouteErrorBoundary />,

@@ -1,3 +1,4 @@
+import { usePageBack } from '../../../shared/ui/custom-page-back.tsx';
 import { Icon } from '../../../ui/icon.tsx';
 import { createPortal } from 'react-dom';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -20,6 +21,8 @@ export function MediaPlayerPage() {
   const { channel: routeChannel, panel } = useParams();
   const [params] = useSearchParams();
   const channel = routeChannel === 'music' || routeChannel === 'audiobook' ? routeChannel : 'video';
+  const leave = usePageBack(`/media/${channel}`);
+  const toChannel = usePageBack(`/media/${channel}`, true);
   const active = usePlaybackStore((state) => state.active);
   const video = usePlaybackStore((state) => state.video);
   const requested = panel === 'lyrics' || panel === 'queue' || panel === 'chapters' ? (panel as PlaybackPanel) : 'main';
@@ -98,8 +101,7 @@ export function MediaPlayerPage() {
       navigate(here('main'), { replace: true });
       return;
     }
-    if (window.history.state?.idx === 0) navigate(`/media/${channel}`, { replace: true });
-    else navigate(-1);
+    leave();
   };
   return (
     <div className={rootClassName} data-theme={immersiveTheme} data-mode={immersiveTheme ? 'dark' : undefined}>
@@ -121,7 +123,7 @@ export function MediaPlayerPage() {
         <div className="page-state" role="alert">
           <h2>{t('media.restore.failed')}</h2>
           <p>{resolveLiveText(restoreError)}</p>
-          <button type="button" onClick={() => navigate(`/media/${channel}`)}>
+          <button type="button" onClick={toChannel}>
             {t('media.back.channel')}
           </button>
         </div>
@@ -131,7 +133,7 @@ export function MediaPlayerPage() {
       ) : !active ? (
         <div className="media-player-empty">
           <p>{t('media.playerPage.empty')}</p>
-          <button type="button" onClick={() => navigate(`/media/${channel}`)}>
+          <button type="button" onClick={toChannel}>
             {t('media.playerPage.choose')}
           </button>
         </div>

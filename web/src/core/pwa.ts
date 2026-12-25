@@ -80,8 +80,7 @@ export function watchPwaUpdates(
     spinner.setAttribute('aria-hidden', 'true');
     button.prepend(spinner);
     message.textContent = t('common.update.saving');
-    void activatePwaUpdate(registration, async () => {
-      await save();
+    void activatePwaUpdate(registration, save, () => {
       message.textContent = t('common.update.updating');
     }).then(finish, failed);
   });

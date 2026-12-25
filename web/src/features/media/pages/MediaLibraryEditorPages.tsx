@@ -1,6 +1,7 @@
+import { usePageBack } from '../../../shared/ui/custom-page-back.tsx';
 import { Callout } from '../../../ui/toolkit.tsx';
 import type { ReactNode } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRuntime } from '../../../app/providers/runtime-context.tsx';
 import { useAuthStore } from '../../../shared/stores/auth.store.ts';
@@ -33,13 +34,13 @@ function AdminOnly({ children, title }: { children: ReactNode; title: string }) 
 export function MediaLibraryEditPage() {
   const { t } = useI18n();
   const runtime = useRuntime();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { channel: routeChannel, libraryId = '' } = useParams();
   const channel = channelOf(routeChannel);
   const query = useQuery(librariesQuery(runtime));
   const library = query.data?.items.find((item) => item.id === libraryId);
   const back = `/media/${channel}/settings/libraries`;
+  const leave = usePageBack(back, true);
   return (
     <AdminOnly title={t('mediaAdmin.pages.editLibrary')}>
       <MediaPageFrame
@@ -66,13 +67,13 @@ export function MediaLibraryEditPage() {
               );
               // A new directory starts a rescan; the list shows its progress.
               if (rootChanged) void queryClient.invalidateQueries({ queryKey: mediaKeys.root(runtime) });
-              navigate(back);
+              leave();
             }}
-            onCancel={() => navigate(back)}
+            onCancel={leave}
             onDeleted={() => {
               // Leave first so this page never renders 媒体库不存在, then drop the library and
               // re-fetch: its works, progress and favourites are gone everywhere in media.
-              navigate(back);
+              leave();
               queryClient.setQueryData(librariesQuery(runtime).queryKey, (value: { items: Library[] } | undefined) =>
                 value ? { items: value.items.filter((item) => item.id !== library.id) } : value,
               );
@@ -91,13 +92,13 @@ export function MediaLibraryEditPage() {
 export function MediaLibraryPermissionsPage() {
   const { t } = useI18n();
   const runtime = useRuntime();
-  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { channel: routeChannel, libraryId = '' } = useParams();
   const channel = channelOf(routeChannel);
   const query = useQuery(librariesQuery(runtime));
   const library = query.data?.items.find((item) => item.id === libraryId);
   const back = `/media/${channel}/settings/libraries`;
+  const leave = usePageBack(back, true);
   return (
     <AdminOnly title={t('mediaAdmin.pages.permissionsTitle')}>
       <MediaPageFrame
@@ -124,9 +125,9 @@ export function MediaLibraryPermissionsPage() {
                   ? { items: value.items.map((item) => (item.id === library.id ? { ...item, access } : item)) }
                   : value,
               );
-              navigate(back);
+              leave();
             }}
-            onCancel={() => navigate(back)}
+            onCancel={leave}
           />
         )}
         {!query.isPending && !query.error && !library && (

@@ -1,3 +1,4 @@
+import { usePageBack } from '../../../shared/ui/custom-page-back.tsx';
 import { Icon } from '../../../ui/icon.tsx';
 import { Callout } from '../../../ui/toolkit.tsx';
 import { FloatingNotice } from '../../../ui/floating-notice.tsx';
@@ -175,6 +176,7 @@ export function MediaLibraryCreatePage() {
   const navigate = useNavigate();
   const { channel: routeChannel } = useParams();
   const channel = safeChannel(routeChannel);
+  const leave = usePageBack(`/media/${channel}/settings/libraries`, true);
   const queryClient = useQueryClient();
   const role = useAuthStore((state) => state.verifiedUser?.role);
   if (role !== 'admin')
@@ -201,9 +203,10 @@ export function MediaLibraryCreatePage() {
             items: [...(value?.items ?? []).filter((item) => item.id !== library.id), library],
           }));
         }}
-        onCancel={() => navigate(`/media/${channel}/settings/libraries`)}
+        onCancel={leave}
         onJobs={async (id) => {
           navigate(`/media/${channel}/settings/tasks?library=${encodeURIComponent(id)}`, {
+            replace: true,
             state: { returnTo: `/media/${channel}/settings/libraries` },
           });
         }}

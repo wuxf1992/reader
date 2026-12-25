@@ -96,8 +96,8 @@ export function SearchPage() {
     <MediaPageFrame
       className="media-secondary-page search-page"
       title={t('nav.title.search')}
-      backTo="/"
-      backLabel={t('common.action.backHome')}
+      fallback="/"
+      backLabel={t('common.action.back')}
     >
       <form className="search-page-form" role="search" onSubmit={submit}>
         <Icon name="search" size={18} />

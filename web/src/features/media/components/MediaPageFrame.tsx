@@ -1,4 +1,5 @@
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { PageBackLink } from '../../../shared/ui/custom-page-back.tsx';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Callout, Icon } from '../../../ui/toolkit.tsx';
 import type { ReactNode } from 'react';
 import { useMediaChannel } from '../hooks/use-media-channel.ts';
@@ -18,6 +19,7 @@ export function MediaPageFrame({
   actions,
   className,
   backTo,
+  fallback,
   backLabel,
   hideHeader = false,
   emptyChannel = false,
@@ -28,6 +30,7 @@ export function MediaPageFrame({
   actions?: ReactNode;
   className?: string;
   backTo?: string;
+  fallback?: string;
   backLabel?: string;
   hideHeader?: boolean;
   emptyChannel?: boolean;
@@ -39,8 +42,12 @@ export function MediaPageFrame({
     typeof location.state?.returnTo === 'string' && location.state.returnTo.startsWith('/media/')
       ? location.state.returnTo
       : undefined;
-  const target = backTo ?? stateReturn ?? `/media/${channel}`;
-  const label = backLabel ?? (stateReturn ? t('media.back.previous') : t('media.back.channel'));
+  const target = backTo ?? stateReturn ?? fallback ?? `/media/${channel}`;
+  const fixedParent = !!backTo || !!stateReturn;
+  const label =
+    !fixedParent && window.history.state?.idx > 0
+      ? t('media.back.previous')
+      : (backLabel ?? (stateReturn ? t('media.back.previous') : t('media.back.channel')));
   const rootClassName = ['media-screen', 'media-page', className].filter(Boolean).join(' ');
   const catalog = className?.split(/\s+/).includes('media-catalog-page') ?? false;
   const navigate = useNavigate();
@@ -73,9 +80,15 @@ export function MediaPageFrame({
             </>
           ) : (
             <div className="media-page-heading">
-              <Link className="media-back-button" replace to={target} aria-label={label} title={label}>
+              <PageBackLink
+                className="media-back-button"
+                fixedParent={fixedParent}
+                to={target}
+                aria-label={label}
+                title={label}
+              >
                 <Icon name="chevron-left" />
-              </Link>
+              </PageBackLink>
               <h1>{title}</h1>
               {subtitle && <span className="media-heading-context">{subtitle}</span>}
             </div>

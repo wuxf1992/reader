@@ -1,8 +1,9 @@
+import { PageBackLink } from '../../../shared/ui/custom-page-back.tsx';
 import { FolderPicker, loadFolderChoices } from '../components/FolderPicker.tsx';
 import { ActionMenu } from '../../../ui/action-menu.tsx';
 import { Callout, Icon } from '../../../ui/toolkit.tsx';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { Navigate, useSearchParams } from 'react-router-dom';
 import { LIBRARY_PATH } from '../../../shared/library-link.ts';
 import { useCallback, useEffect, useState } from 'react';
 import type { BrowseEntry } from '../../../api/types.ts';
@@ -69,14 +70,14 @@ function CollectionHeader({
     <header className={'collection-header' + (className ? ` ${className}` : '')}>
       <div className="collection-heading">
         {backTo && (
-          <Link
+          <PageBackLink
             to={backTo}
             className="icon-button"
             aria-label={t('common.action.back')}
             title={t('common.action.back')}
           >
             <Icon name="chevron-left" />
-          </Link>
+          </PageBackLink>
         )}
         <div className="collection-heading-text">
           <h1>{title}</h1>

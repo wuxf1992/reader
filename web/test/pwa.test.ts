@@ -312,3 +312,45 @@ it('times out a stalled registration lookup and keeps the current page', async (
   expect(saveBeforeUpdate).not.toHaveBeenCalled();
   expect(reload).not.toHaveBeenCalled();
 });
+
+it('uses a version already activated by another tab even when offline', async () => {
+  const { reload, saveBeforeUpdate } = manualUpdate();
+  dispose = watchPwaUpdates(registration, saveBeforeUpdate, reload);
+  serviceWorker.dispatchEvent(new Event('controllerchange'));
+  Object.assign(navigator, { onLine: false });
+  await updatePwa();
+  expect(registration.update).not.toHaveBeenCalled();
+  expect(saveBeforeUpdate).toHaveBeenCalledOnce();
+  expect(reload).toHaveBeenCalledOnce();
+});
+
+it.each(['manual', 'banner'])('a late save cannot overwrite the %s timeout', async (entry) => {
+  const { reload, saveBeforeUpdate } = manualUpdate();
+  const post = pendingUpdate();
+  const status = vi.fn();
+  let finish!: () => void;
+  saveBeforeUpdate.mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  let failed;
+  if (entry === 'manual') failed = expect(updatePwa(status)).rejects.toThrow(/保存阅读进度超时/);
+  else {
+    dispose = watchPwaUpdates(registration, saveBeforeUpdate, reload);
+    document.querySelector<HTMLButtonElement>('.pwa-update button')!.click();
+  }
+  await vi.advanceTimersByTimeAsync(14999);
+  expect(saveBeforeUpdate).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await failed;
+  const banner = document.body.textContent;
+  status.mockClear();
+  finish();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(status).not.toHaveBeenCalled();
+  expect(document.body.textContent).toBe(banner);
+  expect(post).not.toHaveBeenCalled();
+  expect(reload).not.toHaveBeenCalled();
+});

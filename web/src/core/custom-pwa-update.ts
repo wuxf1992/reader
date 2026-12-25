@@ -23,8 +23,13 @@ export async function saveBeforeUpdate(): Promise<void> {
 }
 
 /** Both update controls save locally before allowing a worker to take over. */
-export async function activatePwaUpdate(registration: ServiceWorkerRegistration, save: () => Promise<void>): Promise<void> {
+export async function activatePwaUpdate(
+  registration: ServiceWorkerRegistration,
+  save: () => Promise<void>,
+  onSaved?: () => void,
+): Promise<void> {
   await waitForUpdate(save(), 15000, t('custom.saveTimeout'));
+  onSaved?.();
   const worker = registration.waiting;
   if (!worker) return;
   await new Promise<void>((resolve, reject) => {
@@ -61,7 +66,7 @@ export async function updatePwa(onStatus?: (message: string) => void): Promise<s
     t('custom.connectTimeout'),
   );
   if (!registration) return t('custom.notReady');
-  if (!registration.waiting) {
+  if (!registration.waiting && !activatedUpdates.has(registration)) {
     if (!navigator.onLine) return t('custom.online');
     onStatus?.(t('custom.checkNew'));
     await waitForUpdate(registration.update(), 60_000, t('custom.checkTimeout'));
@@ -92,11 +97,8 @@ export async function updatePwa(onStatus?: (message: string) => void): Promise<s
     }
   }
   if (!registration.waiting && !activatedUpdates.has(registration)) return t('custom.latest');
-  await activatePwaUpdate(registration, async () => {
-    onStatus?.(t('common.update.saving'));
-    await saveBeforeUpdate();
-    onStatus?.(t('custom.activating'));
-  });
+  onStatus?.(t('common.update.saving'));
+  await activatePwaUpdate(registration, saveBeforeUpdate, () => onStatus?.(t('custom.activating')));
   location.reload();
   return t('common.update.updating');
 }
