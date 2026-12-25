@@ -850,3 +850,10 @@ React 全流程浏览器回归已通过，40 张手机 / 桌面截图，无页�
 - 浏览器验收覆盖中英文布局、书源发现与插件安装、独立播放和全屏、直播、触控翻页、主题与状态栏、封面与小说缓存、后台下载、PWA 升级与离线启动。触控检查等待最后一帧，保留位移和页码断言。首次英文脚本误向线上发送一次测试登录，返回 401。已限制为本机服务并复测。未做实体设备投屏验收。
 - 镜像 `reader-github:upstream-20261223-529a4bb`，网页 `/opt/reader/web-upstream-20261223-529a4bb`，旧版本及静态资源保留。冷备 `/opt/reader/backups/upstream-20261223-529a4bb-20261223-151558` 含配置、独立播放页、数据和书库。备份数据库 quick_check 通过，切换前后业务表计数一致，插件保持 1.8.10。
 - 容器 healthy，重启 0 次。公网健康检查、独立 HTTP 播放入口、七个后端模块与公网 HTTPS 三个入口校验通过。index.html、sw.js、device-player.html 的 SHA-256 前 12 位依次为 `af2f500075c1`、`fbca108d6983`、`0194a7139fd7`。
+
+## 2026-12-25 审计修复与上游 152bb76 合并
+
+- 回退标签 `custom-before-20261225-release` 标记于 `b007e7e`。`main` 已 fast-forward 至 `upstream/main` `152bb76`（含 `3fe63c9` AI 思考参数与 `<think>` 剥离、`152bb76` 双语译文自定义 CSS）。
+- `custom` 依次合入 `refactor/custom-boundaries-20261224`（`e23396a`，移动端书架/书源/搜索修复）、`fix/audit-optimizations-20261225`（`1f3d062` → `4b1fd13`，插件升级后清理旧 UUID 目录、视频深链返回循环修复、Cast 面板 `ready`/在途投屏与 `VideoCastSection` 订阅修复、TXT 惰性 `<template>` 解析与 `PageBackScope` LRU/回调保留）及 `upstream/main` `152bb76`（合并提交 `4f75ba3`）。
+- 6 个冲突文件均保留双方能力：`ai-companion.ts` 保留 `custom-ai-digest` 原文隔离键并接入 `finalAiText`/`requestAiCompletion`；`settings.ts`、`reader-chrome.tsx` 与 `reader-screen.tsx` 保留 `autoCache`/主题记忆/本地设置模块并接入 `bilingualCss` 与 `BilingualCssEditor`；`reader-view.ts` 在 `reflowTranslations` 中保留 `cancelDrag()`、`pagination.invalidate()` 与 `usesTextPages()`/`usesColumns()` 分页恢复，同时支持 `setBilingualCss`；`reader-view.test.ts` 将 `setBilingualCss` 断言纳入 `epub`/`txt`/`chapters` 参数化分页用例。
+- 验证结果（Node 22.23.1）：`server` 类型检查、构建、706 项测试（699 通过、7 缺真实媒体跳过、0 失败）；`web` 类型检查、生产构建、206 文件 1943 项 Vitest（并发全跑 205/206 通过，`image-viewer.test.tsx` 负载下超时项单独复测 8/8 通过）与 23 项 Node 测试全部通过。待复核、推送并执行生产发布。
