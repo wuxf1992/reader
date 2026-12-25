@@ -1,3 +1,4 @@
+import { newId } from '../../core/id.ts';
 import { t } from '../../shared/i18n/index.ts';
 import { safeHttpUrl } from './source-search-bridge.ts';
 import type { ExtensionPage } from '../../api/sources.ts';
@@ -58,8 +59,33 @@ export function libraryPlaybackUrl(
   return url.href;
 }
 
+// WebKit may hide the previous entry. Pair a same-tab handoff without storing its URL or ticket.
+const handoffKey = 'reader.video.handoff';
+
 export function navigateToVideo(url: string) {
-  window.location.assign(url);
+  const target = new URL(url);
+  if (target.origin === location.origin && location.hash.startsWith('#/')) {
+    try {
+      const id = newId();
+      sessionStorage.setItem(handoffKey, id);
+      target.hash += '&handoff=' + id;
+    } catch {
+      // Storage may be disabled. The player still has a fallback route.
+    }
+  }
+  window.location.assign(target.href);
+}
+
+export function takeReaderHandoff(hash: string): boolean {
+  const id = new URLSearchParams(hash.slice(1)).get('handoff');
+  if (!id) return false;
+  try {
+    if (sessionStorage.getItem(handoffKey) !== id) return false;
+    sessionStorage.removeItem(handoffKey);
+    return history.length > 1;
+  } catch {
+    return false;
+  }
 }
 
 export function readDevicePlayback(hash: string): Playback & { info?: string; workspace?: string } {

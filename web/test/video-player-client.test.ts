@@ -8,7 +8,7 @@ import {
   playerJson,
   videoFromWorkspace,
 } from '../src/features/video/player-client.ts';
-import { libraryPlaybackUrl } from '../src/features/sources/device-playback.ts';
+import { libraryPlaybackUrl, navigateToVideo, takeReaderHandoff } from '../src/features/sources/device-playback.ts';
 const grant = 'g'.repeat(43);
 const client = () =>
   new LibraryPlayerClient(
@@ -159,8 +159,9 @@ it('returns to the actual Reader entry and falls back for new tabs and unrelated
   vi.stubGlobal('location', { replace });
   const base = 'https://reader.example/reader';
   const fallback = base + '/#/tv';
+  const source = { base, fromReader: false } as SourcePlayerClient;
   vi.stubGlobal('navigation', undefined);
-  returnToReader(base, fallback);
+  returnToReader(source, fallback);
   for (const url of [
     null,
     'https://reader.example.evil/reader/#/tv',
@@ -168,9 +169,27 @@ it('returns to the actual Reader entry and falls back for new tabs and unrelated
     base + '/#/sources?q=book',
   ]) {
     vi.stubGlobal('navigation', { currentEntry: { index: 1 }, entries: () => [{ url }, {}] });
-    returnToReader(base, fallback);
+    returnToReader(source, fallback);
   }
   expect(back).toHaveBeenCalledOnce();
   expect(replace).toHaveBeenCalledTimes(4);
   expect(replace).toHaveBeenCalledWith(fallback);
+});
+
+it('pairs WebKit returns only once in the same tab without forwarding the source query', () => {
+  const assign = vi.fn();
+  vi.stubGlobal('history', { length: 2, back: vi.fn() });
+  vi.stubGlobal('navigation', undefined);
+  vi.stubGlobal('location', { origin: 'https://reader.example', hash: '#/sources?q=private', assign });
+  const path = '/api/v1/sources/playback/' + 'a'.repeat(24) + '/' + 'b'.repeat(24);
+  const fragment = '#' + new URLSearchParams({ url: 'https://cdn.example/t.mp4', kind: 'file', info: 'https://reader.example'+path+'/info' });
+  navigateToVideo('https://reader.example/device-player.html'+fragment);
+  const hash = new URL(assign.mock.calls[0]![0]).hash;
+  expect(hash).not.toContain('private');
+  const client = new SourcePlayerClient(hash);
+  expect(takeReaderHandoff(hash)).toBe(false);
+  returnToReader(client, 'https://reader.example/#/tv');
+  expect(history.back).toHaveBeenCalledOnce();
+  navigateToVideo('http://player.example/device-player.html'+fragment);
+  expect(assign.mock.calls[1]![0]).not.toContain('handoff');
 });

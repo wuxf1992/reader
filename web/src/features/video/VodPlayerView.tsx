@@ -650,13 +650,13 @@ export function VodPlayerView({
               if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.button !== 0) return;
               event.preventDefault();
               if (!library) {
-                returnToReader(base, back);
+                returnToReader(client, back);
                 return;
               }
               void persist()
                 .then(() => library.close())
                 .catch(() => {})
-                .finally(() => returnToReader(base, back));
+                .finally(() => returnToReader(client, back));
             }}
           >
             <Icon name="chevron-left" size={20} />

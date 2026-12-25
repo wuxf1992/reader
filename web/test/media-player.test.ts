@@ -15,6 +15,7 @@ const part = (id: string) => ({
   title: id,
   video: false,
 });
+const videoPlayer = vi.fn();
 const session = (id: string): Playback => ({
   id,
   partId: id,
@@ -41,12 +42,12 @@ function setup() {
   const api = {
     preferenceScope: () => 'player-test',
     playback,
-    videoPlayer: vi.fn().mockResolvedValue('https://reader.example/reader/device-player.html#grant=scoped'),
+    videoPlayer: videoPlayer.mockReset().mockResolvedValue('https://reader.example/reader/device-player.html#grant=scoped'),
     request: (path: string, ...args: unknown[]) =>
       path.startsWith('assets/') ? Promise.resolve({}) : request(path, ...args),
     streamUrl: (s: Playback) => s.streamUrl,
   } as unknown as MediaApi;
-  return { player: trackPlayer(new MediaPlayer(api)), request, playback, videoPlayer: vi.mocked(api.videoPlayer) };
+  return { player: trackPlayer(new MediaPlayer(api)), request, playback };
 }
 function ready(player: MediaPlayer) {
   player.audio.dispatchEvent(new Event('loadedmetadata'));
@@ -98,7 +99,7 @@ describe('media playback lifecycle', () => {
   });
   it.each(['save', 'grant'])('does not open video when leaving during %s', async (stage) => {
     vi.mocked(navigateToVideo).mockClear();
-    const { player, videoPlayer } = setup();
+    const { player } = setup();
     const before = location.href;
     const leave = () => history.replaceState(null, '', '#/me');
     videoPlayer.mockImplementationOnce(async () => {

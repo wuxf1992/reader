@@ -3,7 +3,7 @@ import { t } from '../../shared/i18n/index.ts';
 import { combineAbortSignals } from '../../core/abort.ts';
 import type { ExtensionPage, ExtensionForm } from '../../api/sources.ts';
 import type { Playback, Progress } from '../media/api/media-api.ts';
-import { libraryPlaybackUrl, playerEndpoint, readDevicePlayback } from '../sources/device-playback.ts';
+import { libraryPlaybackUrl, playerEndpoint, readDevicePlayback, takeReaderHandoff } from '../sources/device-playback.ts';
 import { safeHttpUrl } from '../sources/source-search-bridge.ts';
 
 export type Video = {
@@ -106,14 +106,14 @@ export function workspaceItems(page: ExtensionPage): VideoItem[] {
     }));
 }
 // The standalone player is outside React Router. Only pop a verified Reader entry.
-export function returnToReader(base: string, fallback: string) {
+export function returnToReader(client: SourcePlayerClient | LibraryPlayerClient, fallback: string) {
   const navigation = (
     window as Window & {
       navigation?: { currentEntry: { index: number } | null; entries(): { url: string | null }[] };
     }
   ).navigation;
   const previous = navigation?.entries()[(navigation.currentEntry?.index ?? 0) - 1]?.url;
-  if (previous?.startsWith(base.replace(/\/$/, '') + '/#/')) history.back();
+  if (client.fromReader || previous?.startsWith(client.base + '/#/')) history.back();
   else location.replace(fallback);
 }
 
@@ -181,10 +181,12 @@ export function videoFromWorkspace(state: Workspace): Video {
   };
 }
 export class SourcePlayerClient {
+  readonly fromReader: boolean;
   readonly initial;
   readonly base;
   state: Workspace | undefined;
   constructor(hash: string) {
+    this.fromReader = takeReaderHandoff(hash);
     this.initial = readDevicePlayback(hash);
     this.base = this.initial.info?.replace(/\/api\/v1\/sources\/playback\/.*$/, '') ?? '';
   }
@@ -238,6 +240,7 @@ export class SourcePlayerClient {
   }
 }
 export class LibraryPlayerClient {
+  readonly fromReader: boolean;
   readonly base: string;
   readonly grant: string;
   readonly selected: string;
@@ -246,6 +249,7 @@ export class LibraryPlayerClient {
   private readonly sequences = new WeakMap<Playback, number>();
   private saves: Promise<void> = Promise.resolve();
   constructor(hash: string) {
+    this.fromReader = takeReaderHandoff(hash);
     const params = new URLSearchParams(hash.slice(1));
     const base = safeHttpUrl(params.get('library'), 8192);
     const grant = params.get('grant') ?? '',
